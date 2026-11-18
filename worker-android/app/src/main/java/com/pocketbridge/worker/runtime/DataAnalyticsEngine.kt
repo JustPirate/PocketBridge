@@ -23,6 +23,7 @@ object DataAnalyticsEngine {
         seed: Long,
         filterMin: Long,
         filterMax: Long,
+        startIndex: Long = 0L,
         onProgress: suspend (Float) -> Unit
     ): AnalyticsResult = coroutineScope {
         val tStart = System.currentTimeMillis()
@@ -41,7 +42,8 @@ object DataAnalyticsEngine {
                 var xorAcc = 0L
 
                 for (i in start until end) {
-                    val vRaw = (seed + (i * MULTIPLIER_A)) xor ((i * MULTIPLIER_B) ushr 17)
+                    val globalI = startIndex + i
+                    val vRaw = (seed + (globalI * MULTIPLIER_A)) xor ((globalI * MULTIPLIER_B) ushr 17)
                     val v = vRaw
                     if (v in filterMin..filterMax) {
                         byteList.add((v ushr 56).toByte())

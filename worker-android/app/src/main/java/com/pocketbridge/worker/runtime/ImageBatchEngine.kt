@@ -16,6 +16,7 @@ object ImageBatchEngine {
         height: Int,
         seed: Long,
         operation: String,
+        startImageIndex: Int = 0,
         onProgress: suspend (Float) -> Unit
     ): Triple<String, Long, Long> = coroutineScope {
         val tStart = System.currentTimeMillis()
@@ -23,7 +24,7 @@ object ImageBatchEngine {
 
         val deferredImages = (0 until imageCount).map { imgIdx ->
             async(Dispatchers.Default) {
-                processSingleImage(imgIdx, width, height, seed, operation)
+                processSingleImage(startImageIndex + imgIdx, width, height, seed, operation)
             }
         }
 

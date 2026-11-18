@@ -19,15 +19,28 @@ data class MobilePluginManifest(
 /**
  * Manages mobile plugin directory, manifest discovery, and execution gating.
  */
-class WorkerPluginManager(private val context: Context) {
+class WorkerPluginManager(private val context: Context? = null) {
     private val gson = Gson()
+
+    companion object {
+        val BUILT_IN_ADAPTERS = setOf(
+            "chunk_transform.v1",
+            "image_batch.v1",
+            "data_analytics.v1"
+        )
+
+        fun isBuiltInAdapter(adapterId: String): Boolean {
+            return adapterId in BUILT_IN_ADAPTERS
+        }
+    }
 
     /**
      * Local storage directory for downloaded plugins:
      * Priority: App private storage, fallback to app external files dir.
      */
     fun getPluginsDir(): File {
-        val dir = File(context.filesDir, "plugins")
+        val baseDir = context?.filesDir ?: File(System.getProperty("java.io.tmpdir"), "pocketbridge_plugins")
+        val dir = File(baseDir, "plugins")
         if (!dir.exists()) {
             dir.mkdirs()
         }
@@ -37,7 +50,7 @@ class WorkerPluginManager(private val context: Context) {
     fun getPluginSearchDirs(): List<File> {
         val list = mutableListOf<File>()
         list.add(getPluginsDir())
-        context.getExternalFilesDir(null)?.let {
+        context?.getExternalFilesDir(null)?.let {
             list.add(File(it, "plugins"))
         }
         list.add(File("/data/local/tmp/pocketbridge/plugins"))
@@ -46,10 +59,11 @@ class WorkerPluginManager(private val context: Context) {
 
     /**
      * Check if a plugin adapter is installed and ready.
-     * `chunk_transform.v1` is always true as the built-in baseline hardware benchmark.
+     * Standard built-in engines (chunk_transform.v1, image_batch.v1, data_analytics.v1)
+     * are always accepted.
      */
     fun isPluginInstalled(adapterId: String): Boolean {
-        if (adapterId == "chunk_transform.v1") return true
+        if (isBuiltInAdapter(adapterId)) return true
 
         for (dir in getPluginSearchDirs()) {
             if (!dir.exists()) continue

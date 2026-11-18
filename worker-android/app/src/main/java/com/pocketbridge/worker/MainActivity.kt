@@ -55,6 +55,13 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        if (intent?.action == android.hardware.usb.UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
+            val checkIntent = Intent(this, WorkerService::class.java).apply {
+                action = WorkerService.ACTION_CHECK_ACCESSORY
+            }
+            startService(checkIntent)
+        }
+
         // Request exemption from battery optimizations for uninterrupted background compute
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val pm = getSystemService(android.os.PowerManager::class.java)
@@ -106,6 +113,17 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == android.hardware.usb.UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
+            val checkIntent = Intent(this, WorkerService::class.java).apply {
+                action = WorkerService.ACTION_CHECK_ACCESSORY
+            }
+            startService(checkIntent)
         }
     }
 }

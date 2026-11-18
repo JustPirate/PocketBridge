@@ -54,7 +54,10 @@ data class BenchmarkEchoPayload(
     val binarySizeBytes: Long,
 
     @SerializedName("sent_at_unix_ms")
-    val sentAtUnixMs: Long
+    val sentAtUnixMs: Long,
+
+    @SerializedName("sha256")
+    val sha256: String? = null
 )
 
 data class BenchmarkEchoReplyPayload(
@@ -71,7 +74,10 @@ data class BenchmarkEchoReplyPayload(
     val workerReceivedAtUnixMs: Long,
 
     @SerializedName("worker_replied_at_unix_ms")
-    val workerRepliedAtUnixMs: Long
+    val workerRepliedAtUnixMs: Long,
+
+    @SerializedName("echoed_sha256")
+    val echoedSha256: String? = null
 )
 
 // Job Lifecycle Data Classes
@@ -96,14 +102,16 @@ data class ImageBatchParams(
     @SerializedName("width") val width: Int = 256,
     @SerializedName("height") val height: Int = 256,
     @SerializedName("seed") val seed: Long = -0x3501454121524111L, // 0xCAFEBABEDEADBEEFL
-    @SerializedName("operation") val operation: String = "grayscale_invert"
+    @SerializedName("operation") val operation: String = "grayscale_invert",
+    @SerializedName("start_image_index") val startImageIndex: Int = 0
 )
 
 data class DataAnalyticsParams(
     @SerializedName("record_count") val recordCount: Long = 500000,
     @SerializedName("seed") val seed: Long = -0x21524110FEDCBA99L, // 0xDEADBEEF01234567L
     @SerializedName("filter_min") val filterMin: Long = 0L,
-    @SerializedName("filter_max") val filterMax: Long = Long.MAX_VALUE
+    @SerializedName("filter_max") val filterMax: Long = Long.MAX_VALUE,
+    @SerializedName("start_index") val startIndex: Long = 0L
 )
 
 data class AiWhisperParams(

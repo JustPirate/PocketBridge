@@ -7,43 +7,241 @@ set -euo pipefail
 # Model:   Gemma 2 27B GGUF
 # ==============================================================================
 
-MODEL_PATH="${MODEL_PATH:-/usr/share/ollama/.ollama/models/blobs/sha256-d7e4b00a7d7a8d03d4eed9b0f3f61a427e9f0fc5dea6aeb414e41dee23dc8ecc}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+DEFAULT_VERIFIED_3B_MODEL="/media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
+DEFAULT_VERIFIED_MODEL="/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+if [ -f "$DEFAULT_VERIFIED_3B_MODEL" ]; then
+    MODEL_PATH="${MODEL_PATH:-$DEFAULT_VERIFIED_3B_MODEL}"
+elif [ -f "$DEFAULT_VERIFIED_MODEL" ]; then
+    MODEL_PATH="${MODEL_PATH:-$DEFAULT_VERIFIED_MODEL}"
+else
+    MODEL_PATH="${MODEL_PATH:-/usr/share/ollama/.ollama/models/blobs/sha256-d7e4b00a7d7a8d03d4eed9b0f3f61a427e9f0fc5dea6aeb414e41dee23dc8ecc}"
+fi
 ANDROID_DIR="/data/local/tmp/pocketbridge"
 RPC_PORT="${RPC_PORT:-50052}"
-MODE="${1:---preflight}"
-LAYERS_OFFLOAD="${2:-8}"
-PROMPT="${3:-Explain why distributed computing between a laptop and mobile phone is challenging. Provide a direct 2-sentence response.}"
+LAYERS_OFFLOAD="${LAYERS_OFFLOAD:-auto}"
+CTX_SIZE="${CTX_SIZE:-2048}"
+PROMPT="${PROMPT:-Explain why distributed computing between a laptop and mobile phone is challenging. Provide a direct 2-sentence response.}"
+LOG_DEST="${LOG_DEST:-$PROJECT_ROOT/rpc-server-device.log}"
+HOST_LOG_DEST="${HOST_LOG_DEST:-$PROJECT_ROOT/llama-cli-host.log}"
+MODE="${MODE:-}"
+SERVER_STARTED=0
 
 show_help() {
     cat << EOF
 PocketBridge: Real Distributed LLM Device Testing Runner
 
 Usage:
-  ./scripts/deploy_and_run.sh [MODE] [LAYERS_OFFLOAD] [PROMPT]
+  ./scripts/deploy_and_run.sh [OPTIONS] [MODE] [LAYERS_OFFLOAD] [PROMPT]
 
 Modes:
-  --preflight, preflight     Measure real hardware memory & thermals without starting inference
+  --preflight, preflight     Measure real hardware memory & thermals without starting inference (default)
   --smoke-test, smoke        Deploy ARM64 binaries and run CPU native smoke test on phone
   --run, run                 Deploy, start on-device RPC server, and execute distributed inference
   --help, -h                 Show this help message
+
+Options:
+  -m, --model-path PATH      Path to GGUF model file (env: MODEL_PATH)
+  -l, --layers N             Number of layers to offload to phone (or 'auto' for dynamic split, default: auto)
+  -p, --prompt TEXT          Inference prompt string (env: PROMPT)
+  -c, --ctx-size N           Context window length (env: CTX_SIZE, default: 2048)
+      --port PORT            TCP port for GGML RPC communication (env: RPC_PORT, default: 50052)
+      --log-dest PATH        Host destination for pulled on-device log (env: LOG_DEST)
+      --host-log-dest PATH   Host destination for host llama-cli log (env: HOST_LOG_DEST)
 
 Examples:
   ./scripts/deploy_and_run.sh --preflight
   ./scripts/deploy_and_run.sh --smoke-test
   ./scripts/deploy_and_run.sh --run 8
   ./scripts/deploy_and_run.sh --run 12 "What is pipeline parallelism in deep learning?"
+  MODEL_PATH=/path/to/model.gguf LAYERS_OFFLOAD=6 ./scripts/deploy_and_run.sh --run
 
 Prerequisites:
   1. Phone connected via USB-C with USB Debugging enabled.
   2. Laptop authorized on phone screen ('Always allow from this computer').
-  3. Gemma 2 27B model blob available at $MODEL_PATH.
+  3. GGUF model blob available at \$MODEL_PATH.
 EOF
 }
 
-if [ "$MODE" == "--help" ] || [ "$MODE" == "-h" ] || [ "$MODE" == "help" ]; then
-    show_help
-    exit 0
+POSITIONAL_ARGS=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --preflight|preflight)
+            MODE="--preflight"
+            shift
+            ;;
+        --smoke-test|smoke|--smoke)
+            MODE="--smoke-test"
+            shift
+            ;;
+        --run|run)
+            MODE="--run"
+            shift
+            ;;
+        --model-path|--model|-m)
+            if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
+                echo "ERROR: Option '$1' requires an argument." >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+            fi
+            MODEL_PATH="$2"
+            shift 2
+            ;;
+        --layers-offload|--layers|-l|-ngl)
+            if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
+                echo "ERROR: Option '$1' requires an argument." >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+            fi
+            if [ "$2" == "auto" ]; then
+                LAYERS_OFFLOAD="auto"
+            elif ! [[ "$2" =~ ^[0-9]+$ ]]; then
+                echo "ERROR: Option '$1' requires a non-negative integer or 'auto', got '$2'." >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+            else
+                LAYERS_OFFLOAD="$2"
+            fi
+            shift 2
+            ;;
+        --prompt|-p)
+            if [ $# -lt 2 ]; then
+                echo "ERROR: Option '$1' requires an argument." >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+            fi
+            PROMPT="$2"
+            shift 2
+            ;;
+        --ctx-size|-c)
+            if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
+                echo "ERROR: Option '$1' requires an argument." >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+            fi
+            if ! [[ "$2" =~ ^[0-9]+$ ]] || [ "$2" -lt 1 ]; then
+                echo "ERROR: Option '$1' requires a positive integer, got '$2'." >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+            fi
+            CTX_SIZE="$2"
+            shift 2
+            ;;
+        --rpc-port|--port)
+            if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
+                echo "ERROR: Option '$1' requires an argument." >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+            fi
+            if ! [[ "$2" =~ ^[0-9]+$ ]] || [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then
+                echo "ERROR: Option '$1' requires a valid port number (1-65535), got '$2'." >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+            fi
+            RPC_PORT="$2"
+            shift 2
+            ;;
+        --log-dest|--log)
+            if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
+                echo "ERROR: Option '$1' requires an argument." >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+            fi
+            LOG_DEST="$2"
+            shift 2
+            ;;
+        --host-log-dest)
+            if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
+                echo "ERROR: Option '$1' requires an argument." >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+            fi
+            HOST_LOG_DEST="$2"
+            shift 2
+            ;;
+        --help|-h|help)
+            show_help
+            exit 0
+            ;;
+        --)
+            shift
+            while [[ $# -gt 0 ]]; do
+                POSITIONAL_ARGS+=("$1")
+                shift
+            done
+            break
+            ;;
+        -*)
+            echo "ERROR: Unknown option '$1'" >&2
+            echo "" >&2
+            show_help >&2
+            exit 1
+            ;;
+        *)
+            POSITIONAL_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+if [ -z "$MODE" ]; then
+    if [ ${#POSITIONAL_ARGS[@]} -eq 0 ]; then
+        MODE="--preflight"
+    else
+        case "${POSITIONAL_ARGS[0]}" in
+            --preflight|preflight|--smoke-test|smoke|--smoke|--run|run)
+                MODE="${POSITIONAL_ARGS[0]}"
+                POSITIONAL_ARGS=("${POSITIONAL_ARGS[@]:1}")
+                ;;
+            *)
+                echo "ERROR: Unknown command or mode '${POSITIONAL_ARGS[0]}'" >&2
+                echo "" >&2
+                show_help >&2
+                exit 1
+                ;;
+        esac
+    fi
 fi
+
+if [ "$MODE" == "preflight" ]; then MODE="--preflight"; fi
+if [ "$MODE" == "smoke" ] || [ "$MODE" == "--smoke" ]; then MODE="--smoke-test"; fi
+if [ "$MODE" == "run" ]; then MODE="--run"; fi
+
+if [ "$MODE" == "--preflight" ] || [ "$MODE" == "--smoke-test" ]; then
+    if [ ${#POSITIONAL_ARGS[@]} -gt 0 ]; then
+        echo "ERROR: Mode '$MODE' does not accept positional arguments: '${POSITIONAL_ARGS[*]}'" >&2
+        echo "" >&2
+        show_help >&2
+        exit 1
+    fi
+fi
+
+if [ "$MODE" == "--run" ]; then
+    if [ ${#POSITIONAL_ARGS[@]} -ge 1 ]; then
+        if [[ "${POSITIONAL_ARGS[0]}" =~ ^[0-9]+$ ]] || [ "${POSITIONAL_ARGS[0]}" == "auto" ]; then
+            LAYERS_OFFLOAD="${POSITIONAL_ARGS[0]}"
+            if [ ${#POSITIONAL_ARGS[@]} -ge 2 ]; then
+                PROMPT="${POSITIONAL_ARGS[1]}"
+            fi
+        else
+            PROMPT="${POSITIONAL_ARGS[0]}"
+        fi
+    fi
+fi
+
 
 echo "=========================================================="
 echo "PocketBridge: Real Distributed LLM Device Testing Runner"
@@ -77,8 +275,8 @@ for bin_file in ggml-rpc-server libomp.so libggml-cpu.so libggml.so libggml-base
 done
 
 if [ ! -f "$MODEL_PATH" ]; then
-    echo "ERROR: Gemma 2 27B model file not found at $MODEL_PATH"
-    echo "Ensure gemma2:27b is pulled in Ollama or specify MODEL_PATH env var."
+    echo "ERROR: Model file not found at $MODEL_PATH"
+    echo "Ensure model is available or specify MODEL_PATH env var / --model-path argument."
     exit 1
 fi
 
@@ -87,10 +285,32 @@ MODEL_SIZE_GB=$(awk -v b="$MODEL_SIZE_BYTES" 'BEGIN {printf "%.2f", b/1000000000
 echo "✅ Local binaries, cross-compiled ARM64 runtime, and model ($MODEL_SIZE_GB GB) verified."
 
 # Cleanup handler
+CLEANUP_DONE=0
 cleanup() {
-    echo ""
-    echo "[Cleanup] Stopping any background RPC servers and cleaning up tunnels..."
-    if [ -n "${DEVICE_ID:-}" ]; then
+    if [ "$CLEANUP_DONE" -eq 1 ]; then
+        return
+    fi
+    CLEANUP_DONE=1
+    if [ "$SERVER_STARTED" -eq 1 ] && [ -n "${DEVICE_ID:-}" ]; then
+        echo ""
+        echo "[Cleanup] Stopping background RPC server and cleaning up tunnels..."
+        if [ -n "${LOG_DEST:-}" ]; then
+            if adb -s "$DEVICE_ID" shell "[ -f '$ANDROID_DIR/rpc-server.log' ]" 2>/dev/null; then
+                echo "[Cleanup] Pulling on-device log: $ANDROID_DIR/rpc-server.log -> $LOG_DEST"
+                mkdir -p "$(dirname "$LOG_DEST")"
+                adb -s "$DEVICE_ID" pull "$ANDROID_DIR/rpc-server.log" "$LOG_DEST" 2>/dev/null || true
+                if [ -f "$LOG_DEST" ]; then
+                    local lines_count
+                    lines_count=$(wc -l < "$LOG_DEST" 2>/dev/null || echo 0)
+                    echo "✅ On-device log preserved at $LOG_DEST ($lines_count lines)"
+                    local mirror_dest="$PROJECT_ROOT/.agents/teamwork/rpc-server-device.log"
+                    if [ "$LOG_DEST" != "$mirror_dest" ]; then
+                        mkdir -p "$(dirname "$mirror_dest")"
+                        cp -f "$LOG_DEST" "$mirror_dest" 2>/dev/null || true
+                    fi
+                fi
+            fi
+        fi
         adb -s "$DEVICE_ID" shell "pkill -f ggml-rpc-server" 2>/dev/null || true
         adb -s "$DEVICE_ID" forward --remove tcp:$RPC_PORT 2>/dev/null || true
     fi
@@ -107,7 +327,13 @@ if [ "$DEVICE_COUNT" -eq 0 ]; then
     exit 1
 fi
 
-DEVICE_ID=$(adb devices | grep -v "List" | grep "device$" | awk '{print $1}' | head -n 1)
+if [ -z "${DEVICE_ID:-}" ]; then
+    if [ -n "${ANDROID_SERIAL:-}" ]; then
+        DEVICE_ID="$ANDROID_SERIAL"
+    else
+        DEVICE_ID=$(adb devices | grep -v "List" | grep "device$" | awk '{print $1}' | head -n 1)
+    fi
+fi
 DEVICE_MODEL=$(adb -s "$DEVICE_ID" shell getprop ro.product.model | tr -d '\r')
 DEVICE_SOC=$(adb -s "$DEVICE_ID" shell getprop ro.soc.model 2>/dev/null | tr -d '\r' || true)
 echo "✅ Device Connected: $DEVICE_MODEL ($DEVICE_ID) [SoC: ${DEVICE_SOC:-Snapdragon 8 Elite}]"
@@ -153,12 +379,46 @@ fi
 
 # Calculate safe memory headroom (leave 1.2 GB Android system headroom to prevent lmkd kills)
 SAFE_LIMIT_MB=$((MEM_AVAIL_MB - 1200))
-MAX_SAFE_LAYERS=$((SAFE_LIMIT_MB / 319))
-if [ "$MAX_SAFE_LAYERS" -lt 1 ]; then
+if [ "$SAFE_LIMIT_MB" -lt 300 ]; then
     echo "ERROR: Insufficient available phone RAM (${MEM_AVAIL_MB} MB). At least 1.5 GB free RAM required."
     exit 1
 fi
-echo "  • Safe Headroom:  ${SAFE_LIMIT_MB} MB -> Max safe offload: ${MAX_SAFE_LAYERS} layers (leaves 1.2 GB OS buffer)"
+echo "  • Safe Headroom:  ${SAFE_LIMIT_MB} MB (leaves 1.2 GB Android system buffer)"
+
+# Invoke Rust partition planner for mathematically grounded layer allocation
+POCKETBRIDGE_BIN="$PROJECT_ROOT/host/target/release/pocketbridge"
+if [ ! -x "$POCKETBRIDGE_BIN" ]; then
+    POCKETBRIDGE_BIN="$PROJECT_ROOT/host/target/debug/pocketbridge"
+fi
+if [ ! -x "$POCKETBRIDGE_BIN" ]; then
+    echo "  • Compiling PocketBridge Rust planner..."
+    cargo build --quiet --manifest-path "$PROJECT_ROOT/host/Cargo.toml" --bin pocketbridge
+    POCKETBRIDGE_BIN="$PROJECT_ROOT/host/target/debug/pocketbridge"
+fi
+
+PLAN_JSON=$("$POCKETBRIDGE_BIN" model plan "$MODEL_PATH" --worker-ram-mb "$SAFE_LIMIT_MB" --ctx-size "$CTX_SIZE" --json)
+PLAN_FEASIBLE=$(echo "$PLAN_JSON" | jq -r '.can_execute_hybrid_distributed')
+TOTAL_BLOCKS=$(echo "$PLAN_JSON" | jq -r '.total_layers')
+PLAN_WORKER_LAYERS=$(echo "$PLAN_JSON" | jq -r '.worker_layers_count')
+RECOMMENDED_SPLIT=$(echo "$PLAN_JSON" | jq -r '.recommended_gpu_layers // (.worker_layers_count + 1)')
+PLAN_HOST_LAYERS=$(echo "$PLAN_JSON" | jq -r '.host_layers_count')
+PLAN_WORKER_RAM_FITS=$(echo "$PLAN_JSON" | jq -r '.worker_ram_fits')
+PLAN_WORKER_TOTAL_MB=$(echo "$PLAN_JSON" | jq -r '(.worker_total_bytes / 1048576) | round')
+PLAN_HOST_TOTAL_MB=$(echo "$PLAN_JSON" | jq -r '(.host_total_bytes / 1048576) | round')
+
+if [ "$PLAN_FEASIBLE" != "true" ] || [ "$PLAN_WORKER_RAM_FITS" != "true" ]; then
+    echo "❌ SAFETY GATE REJECTION: Rust partition planner determined hybrid distributed inference is infeasible."
+    echo "$PLAN_JSON" | jq -r '.execution_blockers[]' | sed 's/^/    • /'
+    exit 1
+fi
+
+if [ -z "${LAYERS_OFFLOAD:-}" ] || [ "$LAYERS_OFFLOAD" == "auto" ]; then
+    LAYERS_OFFLOAD="$RECOMMENDED_SPLIT"
+    echo "  • Dynamic Layer Allocation (Rust Planner): Auto-detected $PLAN_WORKER_LAYERS blocks to Phone (+1 output layer = $LAYERS_OFFLOAD gpu layers), $PLAN_HOST_LAYERS layers to Host (Total: $TOTAL_BLOCKS blocks)"
+    echo "  • Estimated Process Memory: Phone ~${PLAN_WORKER_TOTAL_MB} MB (safe limit: ${SAFE_LIMIT_MB} MB) | Host ~${PLAN_HOST_TOTAL_MB} MB (ctx: $CTX_SIZE)"
+else
+    echo "  • Manual Layer Allocation Specified: $LAYERS_OFFLOAD layers (Planner recommended: $RECOMMENDED_SPLIT layers [$PLAN_WORKER_LAYERS blocks + 1 output layer])"
+fi
 
 if [ "$MODE" == "--preflight" ] || [ "$MODE" == "preflight" ]; then
     echo ""
@@ -167,7 +427,7 @@ if [ "$MODE" == "--preflight" ] || [ "$MODE" == "preflight" ]; then
     echo "Physical device verified and ready for deployment."
     echo "Recommended next steps:"
     echo "  1. Smoke test:  ./scripts/deploy_and_run.sh --smoke-test"
-    echo "  2. Inference:   ./scripts/deploy_and_run.sh --run $(( MAX_SAFE_LAYERS < 8 ? MAX_SAFE_LAYERS : 8 ))"
+    echo "  2. Inference:   ./scripts/deploy_and_run.sh --run"
     echo "=========================================================="
     exit 0
 fi
@@ -200,7 +460,7 @@ if [ "$MODE" == "--smoke-test" ] || [ "$MODE" == "smoke" ]; then
     echo "SMOKE TEST SUCCESSFUL!"
     echo "The Android native runtime is 100% verified on device."
     echo "To run real distributed inference, execute:"
-    echo "  ./scripts/deploy_and_run.sh --run $(( MAX_SAFE_LAYERS < 8 ? MAX_SAFE_LAYERS : 8 ))"
+    echo "  ./scripts/deploy_and_run.sh --run"
     echo "=========================================================="
     exit 0
 fi
@@ -208,24 +468,25 @@ fi
 # 5. Starting ggml-rpc-server on Phone
 echo ""
 echo "[5/6] Starting ggml-rpc-server on Android device..."
-REQUIRED_MEM_MB=$((LAYERS_OFFLOAD * 319))
-echo "Requested offload: $LAYERS_OFFLOAD layers (~${REQUIRED_MEM_MB} MB)"
+REQUIRED_MEM_MB="$PLAN_WORKER_TOTAL_MB"
+echo "Partition assigned to phone: $LAYERS_OFFLOAD GPU layers ($PLAN_WORKER_LAYERS blocks + output layer, ~${REQUIRED_MEM_MB} MB total memory required)"
 if [ "$REQUIRED_MEM_MB" -gt "$SAFE_LIMIT_MB" ]; then
-    echo "⚠️  WARNING: Requested $LAYERS_OFFLOAD layers (${REQUIRED_MEM_MB} MB) exceeds safe headroom (${SAFE_LIMIT_MB} MB)."
-    echo "    Dynamically clamping offload layers to prevent Android low-memory killer (lmkd) kill..."
-    LAYERS_OFFLOAD=$MAX_SAFE_LAYERS
-    echo "    Adjusted safe layer count: $LAYERS_OFFLOAD layers ($((LAYERS_OFFLOAD * 319)) MB)"
+    echo "⚠️  WARNING: Assigned partition (${REQUIRED_MEM_MB} MB) exceeds safe headroom (${SAFE_LIMIT_MB} MB)."
+    echo "    Clamping to planner recommendation ($RECOMMENDED_SPLIT layers) to prevent Android LMK kill..."
+    LAYERS_OFFLOAD="$RECOMMENDED_SPLIT"
 fi
 
-# Kill any stale server instance on phone and reset port forwarding
+# Kill any stale server instance on phone, clear previous log, and reset port forwarding
 adb -s "$DEVICE_ID" shell "pkill -f ggml-rpc-server" 2>/dev/null || true
+adb -s "$DEVICE_ID" shell "rm -f $ANDROID_DIR/rpc-server.log" 2>/dev/null || true
 adb -s "$DEVICE_ID" forward --remove tcp:$RPC_PORT 2>/dev/null || true
 sleep 1
 
 adb -s "$DEVICE_ID" forward tcp:$RPC_PORT tcp:$RPC_PORT
 echo "Port forwarding active: localhost:$RPC_PORT -> phone:$RPC_PORT"
 
-adb -s "$DEVICE_ID" shell "nohup sh -c 'LD_LIBRARY_PATH=$ANDROID_DIR $ANDROID_DIR/ggml-rpc-server -H 127.0.0.1 -p $RPC_PORT -t 6 > $ANDROID_DIR/rpc-server.log 2>&1' &"
+SERVER_STARTED=1
+adb -s "$DEVICE_ID" shell "nohup sh -c 'GGML_RPC_DEBUG=2 LD_LIBRARY_PATH=$ANDROID_DIR $ANDROID_DIR/ggml-rpc-server -H 127.0.0.1 -p $RPC_PORT -t 6 > $ANDROID_DIR/rpc-server.log 2>&1' </dev/null >/dev/null 2>&1 &"
 sleep 2
 
 if ! adb -s "$DEVICE_ID" shell "pgrep -f ggml-rpc-server" > /dev/null; then
@@ -234,26 +495,46 @@ if ! adb -s "$DEVICE_ID" shell "pgrep -f ggml-rpc-server" > /dev/null; then
     exit 1
 fi
 SERVER_PID=$(adb -s "$DEVICE_ID" shell pgrep -f ggml-rpc-server | tr -d '\r')
-echo "✅ ggml-rpc-server active on Android (PID: $SERVER_PID)"
+echo "✅ ggml-rpc-server active on Android (PID: $SERVER_PID) with GGML_RPC_DEBUG=2"
 
 # 6. Distributed Inference Execution
 echo ""
-echo "[6/6] Executing distributed inference with Gemma 2 27B..."
+echo "[6/6] Executing distributed inference..."
 echo "  • Model path: $MODEL_PATH"
-echo "  • Layers on phone: $LAYERS_OFFLOAD layers"
-echo "  • Layers on host:  $((46 - LAYERS_OFFLOAD)) layers + embedding table"
+echo "  • Layers offloaded to phone: $LAYERS_OFFLOAD layers"
+echo "  • Split mode: layer"
 echo "  • Prompt: \"$PROMPT\""
+echo "  • Host telemetry log: $HOST_LOG_DEST"
+echo "  • Telemetry: GGML_RPC_DEBUG=2, -v (--log-verbose), --show-timings enabled"
 echo "----------------------------------------------------------"
+
+export GGML_RPC_DEBUG="${GGML_RPC_DEBUG:-2}"
+
+mkdir -p "$(dirname "$HOST_LOG_DEST")"
 
 "$HOST_LLAMA_CLI" \
     --model "$MODEL_PATH" \
     --rpc "127.0.0.1:$RPC_PORT" \
     --gpu-layers "$LAYERS_OFFLOAD" \
+    --ctx-size "$CTX_SIZE" \
     --split-mode layer \
     --threads 6 \
     --prompt "$PROMPT" \
     --n-predict 48 \
-    --verbose-prompt
+    --single-turn \
+    --verbose-prompt \
+    -v \
+    --show-timings < /dev/null 2>&1 | tee "$HOST_LOG_DEST"
+
+if [ -f "$HOST_LOG_DEST" ]; then
+    HOST_LINES=$(wc -l < "$HOST_LOG_DEST" 2>/dev/null || echo 0)
+    echo "✅ Host execution telemetry preserved at $HOST_LOG_DEST ($HOST_LINES lines)"
+    MIRROR_HOST_LOG="$PROJECT_ROOT/.agents/teamwork/llama-cli-host.log"
+    if [ "$HOST_LOG_DEST" != "$MIRROR_HOST_LOG" ]; then
+        mkdir -p "$(dirname "$MIRROR_HOST_LOG")"
+        cp -f "$HOST_LOG_DEST" "$MIRROR_HOST_LOG" 2>/dev/null || true
+    fi
+fi
 
 echo "----------------------------------------------------------"
 echo "Distributed inference execution completed successfully!"
