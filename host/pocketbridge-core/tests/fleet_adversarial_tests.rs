@@ -192,16 +192,28 @@ async fn test_adversarial_hardware_serial_resolution_fallbacks() {
 #[tokio::test]
 async fn test_adversarial_reconnect_with_active_os_port_collision() {
     let serial = "RECONNECT_COLLISION_SERIAL";
-    let base_port = common::get_free_port_block(3).await;
+    let mut base_port = 0;
+    let mut listener_1 = None;
+    let mut listener_2 = None;
+    for _ in 0..10 {
+        let candidate = common::get_free_port_block(3).await;
+        if let Ok(l1) = TcpListener::bind(("127.0.0.1", candidate)) {
+            if let Ok(l2) = TcpListener::bind(("127.0.0.1", candidate + 1)) {
+                base_port = candidate;
+                listener_1 = Some(l1);
+                listener_2 = Some(l2);
+                break;
+            }
+        }
+    }
+    let listener_1 = listener_1.expect("Bind base_port");
+    let listener_2 = listener_2.expect("Bind base_port + 1");
+
     let mut fleet = FleetManager::new(base_port);
     fleet.add_node(serial.to_string(), base_port);
 
     let initial_session = fleet.get_node(serial).unwrap().session.clone().unwrap();
     assert_eq!(initial_session.forwarded_port, base_port);
-
-    // 1. Simulate port collision: occupy base_port and base_port + 1 with genuine OS listeners
-    let listener_1 = TcpListener::bind(("127.0.0.1", base_port)).expect("Bind base_port");
-    let listener_2 = TcpListener::bind(("127.0.0.1", base_port + 1)).expect("Bind base_port + 1");
 
     // 2. Perform port allocation with active OS port collisions
     let active_forwards = FleetManager::query_active_adb_forwards().await.unwrap_or_default();
