@@ -991,9 +991,10 @@ impl InferenceSupervisor {
             progress: 0.65,
         });
 
+        let host_bin_dir = host_llama_cli.parent().unwrap_or(&project_root);
         let ld_library_path = match std::env::var("LD_LIBRARY_PATH") {
-            Ok(existing) if !existing.is_empty() => format!("/usr/lib:{}", existing),
-            _ => "/usr/lib".to_string(),
+            Ok(existing) if !existing.is_empty() => format!("{}:{}", host_bin_dir.display(), existing),
+            _ => format!("{}", host_bin_dir.display()),
         };
 
         let mut llama_cmd = tokio::process::Command::new(&host_llama_cli);
