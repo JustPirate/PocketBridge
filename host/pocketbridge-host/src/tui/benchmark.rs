@@ -143,7 +143,7 @@ fn render_progress_banner(f: &mut Frame, app: &App, area: Rect) {
     if app.benchmark_running {
         let (done, total) = app.benchmark_progress;
         let ratio = if total > 0 {
-            done as f64 / total as f64
+            (done as f64 / total as f64).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -396,4 +396,31 @@ fn render_results_table(f: &mut Frame, app: &App, area: Rect) {
     );
 
     f.render_widget(table, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    #[test]
+    fn test_benchmark_progress_ratio_clamp() {
+        let _guard = THEME_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::new();
+        app.benchmark_running = true;
+        // Simulating tokens done > total tokens: ratio must clamp without panic
+        app.benchmark_progress = (100, 50);
+        app.benchmark_stage = "Streaming tokens...".to_string();
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("Terminal init failed");
+        let draw_res = terminal.draw(|f| render(f, &app, f.area()));
+        assert!(draw_res.is_ok(), "Render must not panic when done > total");
+
+        // Also test zero total
+        app.benchmark_progress = (0, 0);
+        let draw_res = terminal.draw(|f| render(f, &app, f.area()));
+        assert!(draw_res.is_ok(), "Render must not panic when total == 0");
+    }
 }

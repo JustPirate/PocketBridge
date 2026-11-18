@@ -488,8 +488,8 @@ pub fn render_action_palette(f: &mut Frame, app: &App, area: Rect) {
         let sel = app
             .selected_action_index
             .min(filtered.len().saturating_sub(1));
-        let scroll_offset = if sel >= max_visible {
-            sel.saturating_sub(max_visible - 1)
+        let scroll_offset = if max_visible > 0 && sel >= max_visible {
+            sel.saturating_sub(max_visible.saturating_sub(1))
         } else {
             0
         };
@@ -546,4 +546,24 @@ pub fn render_action_palette(f: &mut Frame, app: &App, area: Rect) {
         .title(" COMMAND & ACTION PALETTE ");
 
     f.render_widget(Paragraph::new(lines).block(block), popup_area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    #[test]
+    fn test_render_action_palette_tiny_canvas_no_overflow() {
+        let _guard = THEME_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let app = App::new();
+        // Test tiny heights (e.g. 1..=15) to verify no arithmetic underflow on saturating_sub
+        for h in 1..=15 {
+            let backend = TestBackend::new(50, h);
+            let mut terminal = Terminal::new(backend).expect("Terminal init failed");
+            let draw_res = terminal.draw(|f| render_action_palette(f, &app, f.area()));
+            assert!(draw_res.is_ok(), "Failed at height {}", h);
+        }
+    }
 }
