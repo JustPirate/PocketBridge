@@ -1,21 +1,21 @@
 use anyhow::Result;
 use pocketbridge_core::{
-    AdbTransport, AgentRole, CostModel, DeviceProfile, Envelope, MessageKind,
-    Scheduler, SchedulerConfig, read_envelope, write_envelope,
-    profiler::build_worker_profile_from_props,
+    profiler::build_worker_profile_from_props, read_envelope, write_envelope, AdbTransport,
+    AgentRole, CostModel, DeviceProfile, Envelope, MessageKind, Scheduler, SchedulerConfig,
 };
 
-pub async fn run(
-    records: u32,
-    rounds: u32,
-    host_load: f64,
-    margin: f64,
-    port: u16,
-) -> Result<()> {
+pub async fn run(records: u32, rounds: u32, host_load: f64, margin: f64, port: u16) -> Result<()> {
     println!("PocketBridge Explainable Scheduler — Task Planning & Decision Analysis");
     println!("==========================================================================");
-    println!("Target Workload:     {} records, {} rounds per record", records, rounds);
-    println!("Simulated Host Load: {:.0}% available capacity (factor: {:.2})", host_load * 100.0, host_load);
+    println!(
+        "Target Workload:     {} records, {} rounds per record",
+        records, rounds
+    );
+    println!(
+        "Simulated Host Load: {:.0}% available capacity (factor: {:.2})",
+        host_load * 100.0,
+        host_load
+    );
     println!("Required Margin:     {:.2}x speedup threshold\n", margin);
 
     let config = SchedulerConfig {
@@ -31,7 +31,13 @@ pub async fn run(
     let mut rtt_ms: Option<f64> = None;
 
     if transport.check_device().await.is_ok() {
-        if let Ok(props) = transport.query_getprop().await {
+        if let Ok(mut props) = transport.query_getprop().await {
+            if let Some(mem) = transport.query_mem_total_bytes().await {
+                props.insert("PB_MEM_TOTAL_BYTES".to_string(), mem.to_string());
+            }
+            if let Some(storage) = transport.query_storage_available_bytes().await {
+                props.insert("PB_STORAGE_AVAIL_BYTES".to_string(), storage.to_string());
+            }
             let mut profile = build_worker_profile_from_props(&props);
             if transport.setup_forwarding().await.is_ok() {
                 if let Ok(mut stream) = transport.connect_tcp().await {
@@ -41,7 +47,11 @@ pub async fn run(
                         if reply.kind == MessageKind::Hello {
                             // Ping for live RTT
                             let t_ping = std::time::Instant::now();
-                            let ping_env = Envelope::benchmark_echo(1, 0, pocketbridge_core::protocol::current_unix_ms());
+                            let ping_env = Envelope::benchmark_echo(
+                                1,
+                                0,
+                                pocketbridge_core::protocol::current_unix_ms(),
+                            );
                             let _ = write_envelope(&mut stream, &ping_env).await;
                             if let Ok(ping_reply) = read_envelope(&mut stream).await {
                                 if ping_reply.kind == MessageKind::BenchmarkEchoReply {
@@ -63,13 +73,21 @@ pub async fn run(
                             let _ = write_envelope(&mut stream, &hb).await;
                             if let Ok(hb_reply) = read_envelope(&mut stream).await {
                                 if hb_reply.kind == MessageKind::Heartbeat {
-                                    if let Ok(worker_hb) = serde_json::from_value::<pocketbridge_core::HeartbeatPayload>(hb_reply.payload) {
+                                    if let Ok(worker_hb) = serde_json::from_value::<
+                                        pocketbridge_core::HeartbeatPayload,
+                                    >(
+                                        hb_reply.payload
+                                    ) {
                                         profile.battery_percent = worker_hb.battery_percent;
                                         profile.battery_charging = worker_hb.battery_charging;
                                         profile.thermal_status = worker_hb.thermal_status;
-                                        if let (Some(used), Some(total)) = (worker_hb.memory_used_bytes, worker_hb.memory_total_bytes) {
+                                        if let (Some(used), Some(total)) = (
+                                            worker_hb.memory_used_bytes,
+                                            worker_hb.memory_total_bytes,
+                                        ) {
                                             profile.ram_total_bytes = total;
-                                            profile.ram_available_bytes = Some(total.saturating_sub(used));
+                                            profile.ram_available_bytes =
+                                                Some(total.saturating_sub(used));
                                         }
                                     }
                                 }
@@ -83,7 +101,7 @@ pub async fn run(
     }
 
     if worker_profile.is_none() {
-        println!("Note: No physical phone detected over ADB. Evaluating using Snapdragon 8 Elite hardware baseline.\n");
+        println!("Note: No physical phone detected over ADB. Evaluating analytical cost model using default hardware baseline estimates.\n");
     }
 
     let input_bytes = (records as usize) * 8;

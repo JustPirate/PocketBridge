@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use pocketbridge_core::{
-    collect_host_profile, find_catalog_plugin, AdbTransport, DeviceProfile,
-    PluginManager, ADAPTER_ID, DEFAULT_PORT,
+    collect_host_profile, find_catalog_plugin, AdbTransport, DeviceProfile, PluginManager,
+    ADAPTER_ID, DEFAULT_PORT,
 };
 
 #[derive(Subcommand, Debug)]
@@ -39,7 +39,10 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
             println!("Plugins Directory: {}\n", manager.plugins_dir().display());
 
             println!("[Built-in Core Hardware Engine] (Zero-download offline link verification)");
-            println!("  * {:<16} {:<10} SIMD Micro-Kernel Hardware Calibration & Benchmark", ADAPTER_ID, "[BUILT-IN]");
+            println!(
+                "  * {:<16} {:<10} SIMD Micro-Kernel Hardware Calibration & Benchmark",
+                ADAPTER_ID, "[BUILT-IN]"
+            );
             println!();
 
             let installed = manager.list_installed();
@@ -60,14 +63,21 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
             println!("[Available Community & Official Catalog]");
             let catalog = manager.list_catalog();
             for (p, is_installed) in catalog {
-                let status_str = if is_installed { "[INSTALLED]" } else { "[AVAILABLE]" };
+                let status_str = if is_installed {
+                    "[INSTALLED]"
+                } else {
+                    "[AVAILABLE]"
+                };
                 let size_mb = p.size_bytes as f64 / (1024.0 * 1024.0);
                 println!(
                     "  {:<12} {:<16} v{:<7} ({:.1} MB) - {}",
                     status_str, p.id, p.version, size_mb, p.name
                 );
                 println!("               Description: {}", p.description);
-                println!("               Min RAM: Host {} MB / Worker {} MB", p.requirements.min_host_ram_mb, p.requirements.min_worker_ram_mb);
+                println!(
+                    "               Min RAM: Host {} MB / Worker {} MB",
+                    p.requirements.min_host_ram_mb, p.requirements.min_worker_ram_mb
+                );
             }
             println!("--------------------------------------------------------------------------");
             println!("To install:  pocketbridge plugin install <id>");
@@ -85,29 +95,9 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
             };
 
             // 1. Host profile
-            let host_profile = match collect_host_profile().await {
-                Ok(p) => p,
-                Err(_) => DeviceProfile {
-                    role: "host".to_string(),
-                    hostname: None,
-                    os: "Linux".to_string(),
-                    os_version: "6.x".to_string(),
-                    architecture: "x86_64".to_string(),
-                    cpu_model: "Intel CPU".to_string(),
-                    cpu_cores: 8,
-                    ram_total_bytes: 16 * 1024 * 1024 * 1024,
-                    ram_available_bytes: None,
-                    gpu: None,
-                    storage_total_bytes: None,
-                    storage_available_bytes: None,
-                    android_api_level: None,
-                    device_model: None,
-                    soc: None,
-                    battery_percent: None,
-                    battery_charging: None,
-                    thermal_status: None,
-                },
-            };
+            let host_profile = collect_host_profile()
+                .await
+                .context("Failed to collect host hardware profile")?;
             let host_ram_mb = host_profile.ram_total_bytes / (1024 * 1024);
 
             // 2. Query worker profile over ADB if available
@@ -118,7 +108,10 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
                     props.insert("PB_MEM_TOTAL_BYTES".to_string(), mem_bytes.to_string());
                 }
                 if let Some(storage_bytes) = transport.query_storage_available_bytes().await {
-                    props.insert("PB_STORAGE_AVAIL_BYTES".to_string(), storage_bytes.to_string());
+                    props.insert(
+                        "PB_STORAGE_AVAIL_BYTES".to_string(),
+                        storage_bytes.to_string(),
+                    );
                 }
                 Some(pocketbridge_core::profiler::build_worker_profile_from_props(&props))
             } else {
@@ -127,19 +120,26 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
 
             for manifest in plugins_to_install {
                 println!("\nInstalling Plugin: '{}' ({})", manifest.id, manifest.name);
-                println!("==========================================================================");
+                println!(
+                    "=========================================================================="
+                );
                 println!(">> [1/4] Host resources: {} MB RAM available", host_ram_mb);
 
                 if let Some(worker) = &worker_profile {
                     let w_ram = worker.ram_total_bytes / (1024 * 1024);
-                    println!(">> [2/4] Worker phone: {} ({} MB RAM)", worker.device_model.as_deref().unwrap_or("Android"), w_ram);
+                    println!(
+                        ">> [2/4] Worker phone: {} ({} MB RAM)",
+                        worker.device_model.as_deref().unwrap_or("Android"),
+                        w_ram
+                    );
                 } else {
                     println!(">> [2/4] Worker phone not currently connected; skipping worker pre-flight.");
                 }
 
                 // 3. Pre-flight check
                 print!(">> [3/4] Running pre-flight hardware requirement gates... ");
-                manager.check_preflight(&manifest, host_ram_mb, worker_profile.as_ref())
+                manager
+                    .check_preflight(&manifest, host_ram_mb, worker_profile.as_ref())
                     .context("Pre-flight hardware check failed")?;
                 println!("[OK]");
 
@@ -152,9 +152,17 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
                 let sync_note = manager.sync_to_worker(&manifest, None).await?;
                 println!(">> [Sync] {}", sync_note);
 
-                println!("--------------------------------------------------------------------------");
-                println!("Plugin '{}' (v{}) successfully installed!", manifest.name, manifest.version);
-                println!("Adapter '{}' is now active. Run: pocketbridge run -a {}", manifest.adapter_id, manifest.adapter_id);
+                println!(
+                    "--------------------------------------------------------------------------"
+                );
+                println!(
+                    "Plugin '{}' (v{}) successfully installed!",
+                    manifest.name, manifest.version
+                );
+                println!(
+                    "Adapter '{}' is now active. Run: pocketbridge run -a {}",
+                    manifest.adapter_id, manifest.adapter_id
+                );
             }
         }
 
@@ -171,21 +179,33 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
         PluginCommands::Info { id } => {
             let manifest = manager.get_installed(&id)
                 .or_else(|| find_catalog_plugin(&id))
-                .with_context(|| format!("Plugin '{}' not found in installed plugins or catalog.", id))?;
+                .or_else(|| pocketbridge_core::find_planned_plugin(&id))
+                .with_context(|| format!("Plugin '{}' not found in installed plugins, official catalog, or planned roadmap.", id))?;
 
             let is_installed = manager.is_installed(&manifest.id);
             let size_mb = manifest.size_bytes as f64 / (1024.0 * 1024.0);
+            let status_label = if is_installed {
+                "Installed"
+            } else if manifest.capability_status == pocketbridge_core::CapabilityStatus::Planned {
+                "Planned Roadmap (Not Installed)"
+            } else {
+                "Available (Not Installed)"
+            };
 
             println!("Plugin Details: {}", manifest.name);
             println!("==========================================================================");
-            println!("ID:           {}", manifest.id);
-            println!("Version:      {}", manifest.version);
-            println!("Status:       {}", if is_installed { "Installed" } else { "Not Installed" });
-            println!("Engine Kind:  {:?}", manifest.kind);
-            println!("Adapter ID:   {}", manifest.adapter_id);
+            println!("ID:             {}", manifest.id);
+            println!("Version:        {}", manifest.version);
+            println!("Status:         {}", status_label);
+            println!("Classification: {}", manifest.capability_status);
+            println!("Engine Kind:    {:?}", manifest.kind);
+            println!("Adapter ID:     {}", manifest.adapter_id);
             println!("Author:       {}", manifest.author);
             println!("License:      {}", manifest.license);
-            println!("Size:         {:.2} MB ({} bytes)", size_mb, manifest.size_bytes);
+            println!(
+                "Size:         {:.2} MB ({} bytes)",
+                size_mb, manifest.size_bytes
+            );
             if let Some(sha) = &manifest.sha256 {
                 println!("SHA-256:      {}", sha);
             }
@@ -195,9 +215,18 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
             println!("Description:  {}", manifest.description);
             println!("--------------------------------------------------------------------------");
             println!("Requirements:");
-            println!("  * Min Host RAM:       {} MB", manifest.requirements.min_host_ram_mb);
-            println!("  * Min Worker RAM:     {} MB", manifest.requirements.min_worker_ram_mb);
-            println!("  * Min Worker Storage: {} MB", manifest.requirements.min_worker_storage_mb);
+            println!(
+                "  * Min Host RAM:       {} MB",
+                manifest.requirements.min_host_ram_mb
+            );
+            println!(
+                "  * Min Worker RAM:     {} MB",
+                manifest.requirements.min_worker_ram_mb
+            );
+            println!(
+                "  * Min Worker Storage: {} MB",
+                manifest.requirements.min_worker_storage_mb
+            );
         }
     }
 

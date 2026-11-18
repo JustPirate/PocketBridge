@@ -1,10 +1,70 @@
-use std::process::Stdio;
 use anyhow::{Context, Result};
-use pocketbridge_core::{
-    AdbTransport, PartitionConfig, PartitionStrategy,
-};
+use pocketbridge_core::{AdapterRegistry, PartitionStrategy};
+use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExecTarget {
+    LocalBinary { program: String, args: Vec<String> },
+    RegisteredAdapter { adapter_id: String },
+}
+
+/// Validate whether the given command can be executed locally or via an adapter,
+/// rejecting arbitrary remote binary execution honestly and early.
+pub fn validate_exec_target(
+    program: &str,
+    args: &[String],
+    manual_ratio: Option<f64>,
+) -> Result<ExecTarget> {
+    if program.trim().is_empty() {
+        anyhow::bail!("No command specified. Usage: pocketbridge exec -- [COMMAND] [ARGS...]");
+    }
+
+    let norm = program.to_lowercase();
+    let registry = AdapterRegistry::with_all_standard();
+
+    // Check if the command matches a known registered adapter
+    let matched_adapter = match norm.as_str() {
+        "chunk_transform" | "chunk" | "chunk_transform.v1" => Some("chunk_transform.v1"),
+        "image_batch" | "image" | "image-batch" | "image_batch.v1" => Some("image_batch.v1"),
+        "data_analytics" | "analytics" | "data-analytics" | "data_analytics.v1" => {
+            Some("data_analytics.v1")
+        }
+        other => {
+            if registry.get(other).is_some() {
+                Some(other)
+            } else {
+                None
+            }
+        }
+    };
+
+    if let Some(adapter_id) = matched_adapter {
+        return Ok(ExecTarget::RegisteredAdapter {
+            adapter_id: adapter_id.to_string(),
+        });
+    }
+
+    // Check if user requested remote execution for an arbitrary binary
+    if let Some(ratio) = manual_ratio {
+        if ratio < 0.99 {
+            anyhow::bail!(
+                "Remote execution of arbitrary binary '{}' is not supported.\n\
+                 Android worker devices cannot execute host Linux ELF binaries.\n\
+                 Distributed execution is only supported for registered workload adapters \
+                 (e.g., chunk_transform, image_batch, data_analytics) or pre-installed compute plugins.\n\
+                 Use 'pocketbridge run -a <adapter>' for distributed execution, or run locally without offload.",
+                program
+            );
+        }
+    }
+
+    Ok(ExecTarget::LocalBinary {
+        program: program.to_string(),
+        args: args.to_vec(),
+    })
+}
 
 pub async fn run(
     cmd: &[String],
@@ -12,6 +72,7 @@ pub async fn run(
     manual_ratio: Option<f64>,
     input_file: Option<&str>,
     port: u16,
+    approve: bool,
 ) -> Result<()> {
     if cmd.is_empty() {
         anyhow::bail!("No command specified. Usage: pocketbridge exec -- [COMMAND] [ARGS...]");
@@ -20,104 +81,156 @@ pub async fn run(
     let program = &cmd[0];
     let args = &cmd[1..];
 
-    let strategy = match strategy_str.to_lowercase().as_str() {
-        "line" | "lines" | "text" => PartitionStrategy::LineRecord,
-        "byte" | "bytes" | "stream" => PartitionStrategy::ByteChunk,
-        "item" | "items" | "files" => PartitionStrategy::ItemList,
-        _ => PartitionStrategy::LineRecord,
-    };
+    let target = validate_exec_target(program, args, manual_ratio)?;
 
-    println!("PocketBridge Universal Process Partition Proxy (v1.1.0)");
-    println!("==========================================================================");
-    println!("Target Command:       {} {}", program, args.join(" "));
-    println!("Partition Strategy:   {:?}", strategy);
+    match target {
+        ExecTarget::RegisteredAdapter { adapter_id } => {
+            println!("PocketBridge Registered Adapter Proxy");
+            println!("==========================================================================");
+            println!("Dispatching to registered workload adapter: {}", adapter_id);
+            println!(
+                "For full configuration options, use: pocketbridge run -a {}",
+                adapter_id
+            );
+            println!("--------------------------------------------------------------------------");
+            crate::cli::run::execute(
+                &adapter_id,
+                50_000,
+                20,
+                0x123456789ABCDEF0,
+                "grayscale_invert",
+                256,
+                256,
+                false,
+                false,
+                true,
+                manual_ratio,
+                1.0,
+                1.15,
+                port,
+                approve,
+            )
+            .await
+        }
+        ExecTarget::LocalBinary { program, args } => {
+            let strategy = match strategy_str.to_lowercase().as_str() {
+                "line" | "lines" | "text" => PartitionStrategy::LineRecord,
+                "byte" | "bytes" | "stream" => PartitionStrategy::ByteChunk,
+                "item" | "items" | "files" => PartitionStrategy::ItemList,
+                _ => PartitionStrategy::LineRecord,
+            };
 
-    // 1. Check phone connectivity and live profile
-    let transport = AdbTransport::new(port);
-    let mut phone_connected = false;
-    let mut calculated_ratio = manual_ratio.unwrap_or(0.5);
+            println!("PocketBridge Process Execution Proxy (v1.1.0)");
+            println!("==========================================================================");
+            println!("Target Command:       {} {}", program, args.join(" "));
+            println!("Stream Strategy:      {:?}", strategy);
+            println!(
+                "Execution Target:     Local Host (arbitrary remote binary offload unsupported)"
+            );
+            println!("--------------------------------------------------------------------------");
 
-    if let Ok(dev) = transport.check_device().await {
-        println!("Connected Phone:      {}", dev);
-        if let Ok(props) = transport.query_getprop().await {
-            let worker_prof = pocketbridge_core::profiler::build_worker_profile_from_props(&props);
-            let host_prof = pocketbridge_core::collect_host_profile().await
-                .unwrap_or_else(|_| pocketbridge_core::DeviceProfile {
-                    role: "host".into(),
-                    hostname: None,
-                    os: "Linux".into(),
-                    os_version: "".into(),
-                    architecture: "x86_64".into(),
-                    cpu_model: "Intel Host CPU".into(),
-                    cpu_cores: 8,
-                    ram_total_bytes: 16 * 1024 * 1024 * 1024,
-                    ram_available_bytes: None,
-                    gpu: None,
-                    storage_total_bytes: None,
-                    storage_available_bytes: None,
-                    android_api_level: None,
-                    device_model: None,
-                    soc: None,
-                    battery_percent: None,
-                    battery_charging: None,
-                    thermal_status: None,
-                });
-
-            if manual_ratio.is_none() {
-                let (cfg, rationale) = PartitionConfig::from_device_profiles(&host_prof, &worker_prof, 1.0);
-                println!("Auto Allocation:      {}", rationale);
-                calculated_ratio = cfg.host_ratio;
+            let raw_input = if let Some(path) = input_file {
+                tokio::fs::read_to_string(path)
+                    .await
+                    .context(format!("Failed reading input file {path}"))?
             } else {
-                println!("Manual Ratio:         {:.1}% Host / {:.1}% Phone", calculated_ratio * 100.0, (1.0 - calculated_ratio) * 100.0);
+                String::new()
+            };
+
+            let t_start = std::time::Instant::now();
+            println!(">> Executing process on local host...");
+
+            let mut child = Command::new(&program)
+                .args(&args)
+                .stdin(if !raw_input.is_empty() {
+                    Stdio::piped()
+                } else {
+                    Stdio::inherit()
+                })
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .context(format!("Failed executing '{program}'"))?;
+
+            if !raw_input.is_empty() {
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(raw_input.as_bytes()).await?;
+                }
             }
-            phone_connected = true;
+
+            let status = child.wait().await?;
+            println!(
+                "\n--------------------------------------------------------------------------"
+            );
+            println!(
+                "Local Wall-Clock Time: {:.2} ms (exit code: {:?})",
+                t_start.elapsed().as_secs_f64() * 1000.0,
+                status.code()
+            );
+            println!("==========================================================================");
+            Ok(())
         }
-    } else {
-        println!("Connected Phone:      None (Executing 100% locally on Laptop)");
-        calculated_ratio = 1.0;
     }
-    println!("--------------------------------------------------------------------------");
+}
 
-    // 2. Prepare Input Data to slice (from file, stdin, or arguments)
-    let raw_input = if let Some(path) = input_file {
-        tokio::fs::read_to_string(path).await
-            .context(format!("Failed reading input file {path}"))?
-    } else {
-        String::new()
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let t_start = std::time::Instant::now();
+    #[test]
+    fn test_validate_empty_command() {
+        assert!(validate_exec_target("", &[], None).is_err());
+        assert!(validate_exec_target("   ", &[], None).is_err());
+    }
 
-    if !phone_connected || calculated_ratio >= 0.99 || raw_input.is_empty() {
-        // Run standalone locally
-        println!(">> Executing process on local host...");
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(if !raw_input.is_empty() { Stdio::piped() } else { Stdio::inherit() })
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .context(format!("Failed executing '{program}'"))?;
-
-        if !raw_input.is_empty() {
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(raw_input.as_bytes()).await?;
+    #[test]
+    fn test_validate_arbitrary_binary_local() {
+        let res = validate_exec_target("tr", &[":lower:".into(), ":upper:".into()], None).unwrap();
+        match res {
+            ExecTarget::LocalBinary { program, args } => {
+                assert_eq!(program, "tr");
+                assert_eq!(args.len(), 2);
             }
+            _ => panic!("Expected LocalBinary"),
         }
 
-        let status = child.wait().await?;
-        println!("\n--------------------------------------------------------------------------");
-        println!("Local Wall-Clock Time: {:.2} ms (exit code: {:?})", t_start.elapsed().as_secs_f64() * 1000.0, status.code());
-        println!("==========================================================================");
-        return Ok(());
+        let res_100 = validate_exec_target("awk", &["{print $1}".into()], Some(1.0)).unwrap();
+        match res_100 {
+            ExecTarget::LocalBinary { program, .. } => assert_eq!(program, "awk"),
+            _ => panic!("Expected LocalBinary"),
+        }
     }
 
-    // 3. Remote Execution Safety Gate
-    // Android worker cannot execute arbitrary host Linux ELF binaries.
-    anyhow::bail!(
-        "Remote process execution for arbitrary host binary '{}' is currently Scaffolded.\n\
-         The Android worker cannot execute host Linux ELF binaries directly without an installed adapter module.\n\
-         To run distributed workloads, use an adapter with 'pocketbridge run -a <adapter>' (e.g. chunk_transform, image_batch, data_analytics).",
-        program
-    );
+    #[test]
+    fn test_validate_arbitrary_binary_remote_rejection() {
+        let err = validate_exec_target("tr", &[], Some(0.5)).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("Remote execution of arbitrary binary 'tr' is not supported"));
+        assert!(msg.contains("Android worker devices cannot execute host Linux ELF binaries"));
+        assert!(msg.contains("pocketbridge run -a <adapter>"));
+
+        let err_zero = validate_exec_target("grep", &[], Some(0.0)).unwrap_err();
+        assert!(err_zero
+            .to_string()
+            .contains("Remote execution of arbitrary binary 'grep' is not supported"));
+    }
+
+    #[test]
+    fn test_validate_registered_adapter_dispatch() {
+        let res = validate_exec_target("chunk_transform", &[], Some(0.5)).unwrap();
+        match res {
+            ExecTarget::RegisteredAdapter { adapter_id } => {
+                assert_eq!(adapter_id, "chunk_transform.v1");
+            }
+            _ => panic!("Expected RegisteredAdapter"),
+        }
+
+        let res_img = validate_exec_target("image_batch.v1", &[], None).unwrap();
+        match res_img {
+            ExecTarget::RegisteredAdapter { adapter_id } => {
+                assert_eq!(adapter_id, "image_batch.v1");
+            }
+            _ => panic!("Expected RegisteredAdapter"),
+        }
+    }
 }

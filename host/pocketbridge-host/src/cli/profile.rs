@@ -8,9 +8,10 @@ pub async fn run(_port: u16) -> Result<()> {
     println!("==========================================================================");
 
     // 1. Host Profile
-    println!("\n[Host Profile - Arch Linux]");
-    let host = collect_host_profile().await
+    let host = collect_host_profile()
+        .await
         .context("Failed to collect host profile")?;
+    println!("\n[Host Profile - {}]", host.os);
     print_profile(&host);
 
     // 2. Worker Profile via ADB
@@ -20,7 +21,13 @@ pub async fn run(_port: u16) -> Result<()> {
         Ok(device_str) => {
             println!("Attached ADB device: {device_str}");
             match transport.query_getprop().await {
-                Ok(props) => {
+                Ok(mut props) => {
+                    if let Some(mem) = transport.query_mem_total_bytes().await {
+                        props.insert("PB_MEM_TOTAL_BYTES".to_string(), mem.to_string());
+                    }
+                    if let Some(storage) = transport.query_storage_available_bytes().await {
+                        props.insert("PB_STORAGE_AVAIL_BYTES".to_string(), storage.to_string());
+                    }
                     let worker = build_worker_profile_from_props(&props);
                     print_profile(&worker);
                 }
@@ -40,12 +47,18 @@ fn print_profile(profile: &DeviceProfile) {
     if let Some(h) = &profile.hostname {
         println!("  Hostname:         {}", h);
     }
-    println!("  OS:               {} ({})", profile.os, profile.os_version);
+    println!(
+        "  OS:               {} ({})",
+        profile.os, profile.os_version
+    );
     println!("  Architecture:     {}", profile.architecture);
     println!("  CPU Model:        {}", profile.cpu_model);
     println!("  CPU Cores:        {}", profile.cpu_cores);
     if profile.ram_total_bytes > 0 {
-        println!("  RAM Total:        {}", DeviceProfile::format_ram(profile.ram_total_bytes));
+        println!(
+            "  RAM Total:        {}",
+            DeviceProfile::format_ram(profile.ram_total_bytes)
+        );
     }
     if let Some(avail) = profile.ram_available_bytes {
         println!("  RAM Available:    {}", DeviceProfile::format_ram(avail));
@@ -63,7 +76,10 @@ fn print_profile(profile: &DeviceProfile) {
         println!("  Android API:      {}", api);
     }
     if let Some(bat) = profile.battery_percent {
-        println!("  Battery:          {}% (charging: {:?})", bat, profile.battery_charging);
+        println!(
+            "  Battery:          {}% (charging: {:?})",
+            bat, profile.battery_charging
+        );
     }
     if let Some(therm) = &profile.thermal_status {
         println!("  Thermal Status:   {}", therm);

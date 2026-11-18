@@ -1,7 +1,10 @@
 #![allow(dead_code)]
+use pocketbridge_core::{
+    read_envelope, write_envelope, AdbTransport, Envelope, HeartbeatPayload, HelloPayload,
+    MessageKind,
+};
 use std::time::Instant;
 use tokio::fs;
-use pocketbridge_core::{AdbTransport, HeartbeatPayload, HelloPayload, MessageKind, read_envelope, write_envelope, Envelope};
 
 /// Real Host metrics collected directly from Linux /proc filesystem
 #[derive(Debug, Clone, Default)]
@@ -20,6 +23,9 @@ pub struct HostMetrics {
     pub load_1m: f64,
     pub load_5m: f64,
     pub load_15m: f64,
+    pub battery_percent: Option<u8>,
+    pub battery_charging: Option<bool>,
+    pub temperature_celsius: Option<f64>,
     pub last_updated: Option<chrono::DateTime<chrono::Local>>,
 }
 
@@ -33,8 +39,12 @@ pub struct CpuSample {
 impl HostMetrics {
     /// Poll current Linux host metrics from /proc
     pub async fn poll(last_cpu: &mut Option<CpuSample>) -> Self {
-        let meminfo = fs::read_to_string("/proc/meminfo").await.unwrap_or_default();
-        let loadavg = fs::read_to_string("/proc/loadavg").await.unwrap_or_default();
+        let meminfo = fs::read_to_string("/proc/meminfo")
+            .await
+            .unwrap_or_default();
+        let loadavg = fs::read_to_string("/proc/loadavg")
+            .await
+            .unwrap_or_default();
         let stat = fs::read_to_string("/proc/stat").await.unwrap_or_default();
 
         let ram_total = parse_meminfo_kb(&meminfo, "MemTotal").unwrap_or(0) * 1024;
@@ -67,9 +77,10 @@ impl HostMetrics {
 
         let hostname = fs::read_to_string("/etc/hostname")
             .await
-            .unwrap_or_else(|_| "archlinux".into())
-            .trim()
-            .to_string();
+            .ok()
+            .map(|s| s.trim().to_string())
+            .or_else(|| std::env::var("HOSTNAME").ok())
+            .unwrap_or_else(|| "localhost".to_string());
 
         let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")
             .await
@@ -77,9 +88,13 @@ impl HostMetrics {
             .trim()
             .to_string();
 
+        let os = detect_host_os_name().await;
+        let (battery_percent, battery_charging) = detect_host_battery().await;
+        let temperature_celsius = detect_host_temperature().await;
+
         Self {
             hostname,
-            os: "Arch Linux".to_string(),
+            os,
             kernel,
             cpu_model,
             cpu_cores,
@@ -92,9 +107,73 @@ impl HostMetrics {
             load_1m: l1,
             load_5m: l5,
             load_15m: l15,
+            battery_percent,
+            battery_charging,
+            temperature_celsius,
             last_updated: Some(chrono::Local::now()),
         }
     }
+}
+
+pub async fn detect_host_os_name() -> String {
+    if let Ok(content) = fs::read_to_string("/etc/os-release").await {
+        for line in content.lines() {
+            if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
+                return val.trim_matches('"').to_string();
+            }
+        }
+        for line in content.lines() {
+            if let Some(val) = line.strip_prefix("NAME=") {
+                return val.trim_matches('"').to_string();
+            }
+        }
+    }
+    match std::env::consts::OS {
+        "linux" => "Linux".to_string(),
+        "macos" => "macOS".to_string(),
+        "windows" => "Windows".to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub async fn detect_host_battery() -> (Option<u8>, Option<bool>) {
+    if let Ok(mut entries) = fs::read_dir("/sys/class/power_supply").await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("BAT") {
+                let cap_path = entry.path().join("capacity");
+                let status_path = entry.path().join("status");
+                let cap = fs::read_to_string(cap_path)
+                    .await
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u8>().ok());
+                let charging = fs::read_to_string(status_path)
+                    .await
+                    .ok()
+                    .map(|s| s.trim().eq_ignore_ascii_case("Charging"));
+                if cap.is_some() {
+                    return (cap, charging);
+                }
+            }
+        }
+    }
+    (None, None)
+}
+
+pub async fn detect_host_temperature() -> Option<f64> {
+    for zone in [
+        "/sys/class/thermal/thermal_zone0/temp",
+        "/sys/class/thermal/thermal_zone1/temp",
+    ] {
+        if let Ok(s) = fs::read_to_string(zone).await {
+            if let Ok(milli) = s.trim().parse::<f64>() {
+                if milli > 0.0 {
+                    return Some(milli / 1000.0);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn parse_meminfo_kb(meminfo: &str, key: &str) -> Option<u64> {
@@ -231,14 +310,19 @@ impl TransportTelemetry {
             thermal_status: None,
         });
 
-        write_envelope(&mut stream, &hb).await.map_err(|e| e.to_string())?;
-        let reply = read_envelope(&mut stream).await.map_err(|e| e.to_string())?;
+        write_envelope(&mut stream, &hb)
+            .await
+            .map_err(|e| e.to_string())?;
+        let reply = read_envelope(&mut stream)
+            .await
+            .map_err(|e| e.to_string())?;
 
         let rtt = t_start.elapsed().as_secs_f64() * 1000.0;
         self.rtt_ms = Some(rtt);
 
         if reply.kind == MessageKind::Heartbeat {
-            let worker_hb = serde_json::from_value::<HeartbeatPayload>(reply.payload).map_err(|e| e.to_string())?;
+            let worker_hb = serde_json::from_value::<HeartbeatPayload>(reply.payload)
+                .map_err(|e| e.to_string())?;
             self.last_heartbeat = Some(worker_hb.clone());
             self.last_heartbeat_time = Some(Instant::now());
             self.is_connected = true;
@@ -247,5 +331,25 @@ impl TransportTelemetry {
         } else {
             Err(format!("Unexpected reply kind: {:?}", reply.kind))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_host_metrics_default_does_not_fabricate_power_or_thermals() {
+        let metrics = HostMetrics::default();
+        assert_eq!(metrics.battery_percent, None);
+        assert_eq!(metrics.battery_charging, None);
+        assert_eq!(metrics.temperature_celsius, None);
+    }
+
+    #[tokio::test]
+    async fn test_detect_host_os_name_valid() {
+        let os = detect_host_os_name().await;
+        assert!(!os.is_empty());
+        assert_ne!(os, "Unknown");
     }
 }

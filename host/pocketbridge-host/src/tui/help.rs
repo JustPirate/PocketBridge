@@ -1,3 +1,5 @@
+use super::app::{ActionItem, App};
+use super::theme::*;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
@@ -5,10 +7,8 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
     Frame,
 };
-use super::app::{ActionItem, App};
-use super::theme::*;
 
-/// Render centered popup modal
+/// Render centered popup modal with percentage or minimum bounds
 pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
     let popup_layout = Layout::default()
         .direction(Direction::Vertical)
@@ -29,101 +29,423 @@ pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
         .split(popup_layout[1])[1]
 }
 
-pub fn render_help_modal(f: &mut Frame, area: Rect) {
-    let popup_area = centered_rect(75, 75, area);
+pub fn render_help_modal(f: &mut Frame, app: &App, area: Rect) {
+    let popup_area = if area.width < 90 {
+        centered_rect(96, 92, area)
+    } else {
+        centered_rect(82, 84, area)
+    };
     f.render_widget(Clear, popup_area);
 
     let lines = vec![
-        Line::from(vec![
-            Span::styled("POCKETBRIDGE SHORTCUT & COMMAND CHEAT SHEET", Style::default().fg(COLOR_ACCENT).add_modifier(Modifier::BOLD)),
-        ]),
-        Line::from(Span::styled("─".repeat(popup_area.width.saturating_sub(4) as usize), Style::default().fg(COLOR_MUTED))),
+        Line::from(vec![Span::styled(
+            "POCKETBRIDGE SHORTCUT & COMMAND CHEAT SHEET",
+            Style::default()
+                .fg(color_accent())
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from(Span::styled(
+            "─".repeat(popup_area.width.saturating_sub(4) as usize),
+            Style::default().fg(color_muted()),
+        )),
         Line::from(Span::raw("")),
+        // 1. GLOBAL NAVIGATION
+        Line::from(vec![Span::styled(
+            "GLOBAL NAVIGATION:",
+            Style::default()
+                .fg(color_success())
+                .add_modifier(Modifier::BOLD),
+        )]),
         Line::from(vec![
-            Span::styled("GLOBAL NAVIGATION:", Style::default().fg(COLOR_SUCCESS).add_modifier(Modifier::BOLD)),
+            Span::styled("  1 .. 7         ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Primary tabs: [1]Dash [2]Devs [3]Bridge [4]Tasks [5]Sched [6]Ins [7]Doctor",
+                style_value(),
+            ),
         ]),
         Line::from(vec![
-            Span::styled("  1 .. 7         ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Jump to screen (Overview, Devices, Tasks, Benchmarks, Scheduler, Plugins, Logs)", style_value()),
+            Span::styled("  8/,, 9/0/l     ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Secondary screens: [8/,] Settings  [9/0/l] Logs",
+                style_value(),
+            ),
         ]),
         Line::from(vec![
-            Span::styled("  Tab / S-Tab    ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Next / Previous screen", style_value()),
+            Span::styled("  F1 .. F10      ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Direct function-key jump to any of the 9 screens (F1 .. F9/F10)",
+                style_value(),
+            ),
         ]),
         Line::from(vec![
-            Span::styled("  Space          ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Open interactive Action Palette", style_value()),
+            Span::styled("  Tab / S-Tab    ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Next / Previous screen (or cycle panes in Settings)",
+                style_value(),
+            ),
         ]),
         Line::from(vec![
-            Span::styled("  ?              ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Toggle this Help modal", style_value()),
+            Span::styled("  Space          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Open Command & Action Palette (search all commands)",
+                style_value(),
+            ),
         ]),
         Line::from(vec![
-            Span::styled("  q / Ctrl+C     ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Quit application safely (restores terminal state)", style_value()),
-        ]),
-        Line::from(Span::raw("")),
-        Line::from(vec![
-            Span::styled("DEVICE & TRANSPORT ACTIONS:", Style::default().fg(COLOR_SUCCESS).add_modifier(Modifier::BOLD)),
+            Span::styled("  ?              ", Style::default().fg(color_accent())),
+            Span::styled("Toggle this Help cheat sheet modal", style_value()),
         ]),
         Line::from(vec![
-            Span::styled("  c              ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Setup ADB tcp:9876 forwarding & handshake worker phone", style_value()),
-        ]),
-        Line::from(vec![
-            Span::styled("  d              ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Safely disconnect active worker session", style_value()),
-        ]),
-        Line::from(vec![
-            Span::styled("  r              ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Refresh host & worker telemetry / heartbeat ping", style_value()),
-        ]),
-        Line::from(Span::raw("")),
-        Line::from(vec![
-            Span::styled("TASKS & BENCHMARKS:", Style::default().fg(COLOR_SUCCESS).add_modifier(Modifier::BOLD)),
-        ]),
-        Line::from(vec![
-            Span::styled("  j              ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Execute fast calibration task (chunk_transform 50k records)", style_value()),
-        ]),
-        Line::from(vec![
-            Span::styled("  Enter          ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Execute selected benchmark or inspect selected item", style_value()),
-        ]),
-        Line::from(vec![
-            Span::styled("  + / -          ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Adjust benchmark repetitions or workload records size", style_value()),
-        ]),
-        Line::from(vec![
-            Span::styled("  s              ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Save reproducible benchmark results to JSON file", style_value()),
-        ]),
-        Line::from(Span::raw("")),
-        Line::from(vec![
-            Span::styled("DIAGNOSTICS & SEARCH:", Style::default().fg(COLOR_SUCCESS).add_modifier(Modifier::BOLD)),
-        ]),
-        Line::from(vec![
-            Span::styled("  /              ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Focus log search filter input", style_value()),
-        ]),
-        Line::from(vec![
-            Span::styled("  Esc            ", Style::default().fg(COLOR_ACCENT)),
-            Span::styled("Close modal or dismiss search filter", style_value()),
+            Span::styled("  q / Ctrl+C     ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Quit application safely (restores terminal state)",
+                style_value(),
+            ),
         ]),
         Line::from(Span::raw("")),
-        Line::from(Span::styled("Press [Esc] or [?] to close this help window.", Style::default().fg(COLOR_MUTED))),
+        // 2. DASHBOARD & DEVICES
+        Line::from(vec![Span::styled(
+            "DASHBOARD & DEVICES (Screens 1 & 2):",
+            Style::default()
+                .fg(color_success())
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from(vec![
+            Span::styled("  c              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Setup ADB tcp forwarding & handshake worker phone",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  d              ", Style::default().fg(color_accent())),
+            Span::styled("Disconnect active worker session safely", style_value()),
+        ]),
+        Line::from(vec![
+            Span::styled("  j              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Run quick calibration job (50,000 records SIMD transform)",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  r              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Refresh host & worker telemetry / heartbeat ping",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  ↑ / ↓          ", Style::default().fg(color_accent())),
+            Span::styled("Select worker node in cluster devices table", style_value()),
+        ]),
+        Line::from(Span::raw("")),
+        // 3. BRIDGE & WORKLOAD RUNNER
+        Line::from(vec![Span::styled(
+            "BRIDGE & WORKLOAD RUNNER (Screen 3):",
+            Style::default()
+                .fg(color_success())
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from(vec![
+            Span::styled("  Enter / w      ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Open / toggle interactive Workload Runner drawer",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  ↑ / ↓          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Select plugin in table or navigate configuration fields in drawer",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  ← / →          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Cycle execution mode (Local/Remote/Hybrid) or operation type",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  + / -          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Scale workload records / items quantity (10k to 1M)",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  Enter / r      ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Launch workload asynchronously in the background",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  x              ", Style::default().fg(color_accent())),
+            Span::styled("Safely cancel currently executing workload", style_value()),
+        ]),
+        Line::from(vec![
+            Span::styled("  i / u          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Install package from catalog / uninstall plugin",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  Tab / Esc      ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Return focus to plugins table or close drawer",
+                style_value(),
+            ),
+        ]),
+        Line::from(Span::raw("")),
+        // 4. TASKS & QUEUE
+        Line::from(vec![Span::styled(
+            "TASKS & QUEUE HISTORY (Screen 4):",
+            Style::default()
+                .fg(color_success())
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from(vec![
+            Span::styled("  ↑ / ↓          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Select task to inspect latency breakdown, speedup & SHA-256",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  x              ", Style::default().fg(color_accent())),
+            Span::styled("Safely cancel running task / execution", style_value()),
+        ]),
+        Line::from(vec![
+            Span::styled("  j              ", Style::default().fg(color_accent())),
+            Span::styled("Trigger fast calibration job across link", style_value()),
+        ]),
+        Line::from(vec![
+            Span::styled("  r              ", Style::default().fg(color_accent())),
+            Span::styled("Refresh task queue status and history", style_value()),
+        ]),
+        Line::from(Span::raw("")),
+        // 5. SCHEDULER & COST MODEL
+        Line::from(vec![Span::styled(
+            "SCHEDULER & COST MODEL (Screen 5):",
+            Style::default()
+                .fg(color_success())
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from(vec![
+            Span::styled("  a              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Approve / revoke operator authorization for task dispatch",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  Enter          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Dispatch task according to approved plan (offload or local)",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  h              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Toggle simulated host load capacity (100%, 50%, 20%, 5%)",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  + / -          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Adjust candidate workload scale (50k, 500k, 2M, 5M records)",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  p              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Re-evaluate analytical cost-benefit decision and safety gates",
+                style_value(),
+            ),
+        ]),
+        Line::from(Span::raw("")),
+        // 6. INSIGHTS & BENCHMARKS
+        Line::from(vec![Span::styled(
+            "INSIGHTS & BENCHMARKS (Screen 6):",
+            Style::default()
+                .fg(color_success())
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from(vec![
+            Span::styled("  ↑ / ↓          ", Style::default().fg(color_accent())),
+            Span::styled("Select benchmark target suite from menu", style_value()),
+        ]),
+        Line::from(vec![
+            Span::styled("  Enter          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Execute selected benchmark suite across physical USB link",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  + / -          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Adjust runs / repetitions per payload size (1 to 50)",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  s              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Save reproducible benchmark results to JSON file",
+                style_value(),
+            ),
+        ]),
+        Line::from(Span::raw("")),
+        // 7. DOCTOR & SYSTEM HEALTH
+        Line::from(vec![Span::styled(
+            "DOCTOR & SYSTEM HEALTH (Screen 7):",
+            Style::default()
+                .fg(color_success())
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from(vec![
+            Span::styled("  ↑ / ↓          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Select diagnostic check in table to inspect remediation",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  r / Enter      ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Trigger full preflight system health & ADB audit",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  Space          ", Style::default().fg(color_accent())),
+            Span::styled("Open Action Menu for quick diagnostic jumps", style_value()),
+        ]),
+        Line::from(Span::raw("")),
+        // 8. SETTINGS & PREFERENCES
+        Line::from(vec![Span::styled(
+            "SETTINGS & PREFERENCES (Screen 8 / ','):",
+            Style::default()
+                .fg(color_success())
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from(vec![
+            Span::styled("  Tab / S-Tab    ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Switch focus between Categories list and Settings pane",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  ↑ / ↓          ", Style::default().fg(color_accent())),
+            Span::styled("Navigate categories or configuration items", style_value()),
+        ]),
+        Line::from(vec![
+            Span::styled("  ← / →          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Cycle options (themes, border styles, context sizes, margins)",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  Space / Enter  ", Style::default().fg(color_accent())),
+            Span::styled("Toggle boolean switches or advance option", style_value()),
+        ]),
+        Line::from(vec![
+            Span::styled("  s              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Save in-memory configuration to ~/.pocketbridge/config.json",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  r              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Revert uncommitted modifications to last saved configuration",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  d              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Restore clean factory default settings and theme",
+                style_value(),
+            ),
+        ]),
+        Line::from(Span::raw("")),
+        // 9. DIAGNOSTICS & LOGS
+        Line::from(vec![Span::styled(
+            "DIAGNOSTICS & LOGS (Screen 9 / '0' / 'l'):",
+            Style::default()
+                .fg(color_success())
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from(vec![
+            Span::styled("  /              ", Style::default().fg(color_accent())),
+            Span::styled("Focus log search filter input query", style_value()),
+        ]),
+        Line::from(vec![
+            Span::styled("  f / F          ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Toggle severity filter: All -> Info -> Warn -> Error",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  Esc            ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Clear search filter and return to live log stream",
+                style_value(),
+            ),
+        ]),
+        Line::from(Span::raw("")),
+        Line::from(Span::styled(
+            "─".repeat(popup_area.width.saturating_sub(4) as usize),
+            Style::default().fg(color_muted()),
+        )),
+        Line::from(Span::styled(
+            "Press [↑/↓/PgUp/PgDn] to scroll  |  Press [Esc] or [?] to close",
+            Style::default().fg(color_accent()),
+        )),
     ];
+
+    let total_lines = lines.len();
+    let max_scroll = (total_lines as u16).saturating_sub(popup_area.height.saturating_sub(2));
+    let scroll = app.help_scroll.min(max_scroll);
+
+    let title = format!(
+        " HELP & KEYBOARD REFERENCE [Line {}/{} — ↑/↓ Scroll, Esc/? Close] ",
+        scroll + 1,
+        total_lines
+    );
 
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(active_border_type())
         .border_style(style_border_focused())
-        .title(" HELP & KEYBOARD REFERENCE ");
+        .style(Style::default().bg(color_bg()))
+        .title(title);
 
-    f.render_widget(Paragraph::new(lines).block(block), popup_area);
+    f.render_widget(
+        Paragraph::new(lines).scroll((scroll, 0)).block(block),
+        popup_area,
+    );
 }
 
 pub fn render_action_palette(f: &mut Frame, app: &App, area: Rect) {
-    let popup_area = centered_rect(65, 60, area);
+    let popup_area = if area.width < 90 {
+        centered_rect(96, 75, area)
+    } else {
+        centered_rect(70, 60, area)
+    };
     f.render_widget(Clear, popup_area);
 
     let query = app.action_palette_query.to_lowercase();
@@ -134,7 +456,8 @@ pub fn render_action_palette(f: &mut Frame, app: &App, area: Rect) {
             if query.is_empty() {
                 true
             } else {
-                a.title.to_lowercase().contains(&query) || a.description.to_lowercase().contains(&query)
+                a.title.to_lowercase().contains(&query)
+                    || a.description.to_lowercase().contains(&query)
             }
         })
         .collect();
@@ -142,29 +465,69 @@ pub fn render_action_palette(f: &mut Frame, app: &App, area: Rect) {
     let mut lines = vec![
         Line::from(vec![
             Span::styled("Search Action: ", style_label()),
-            Span::styled(format!("{}█", app.action_palette_query), Style::default().fg(COLOR_ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{}█", app.action_palette_query),
+                Style::default()
+                    .fg(color_accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
         ]),
-        Line::from(Span::styled("─".repeat(popup_area.width.saturating_sub(4) as usize), Style::default().fg(COLOR_MUTED))),
+        Line::from(Span::styled(
+            "─".repeat(popup_area.width.saturating_sub(4) as usize),
+            Style::default().fg(color_muted()),
+        )),
     ];
 
     if filtered.is_empty() {
-        lines.push(Line::from(Span::styled("No matching commands found.", Style::default().fg(COLOR_MUTED))));
+        lines.push(Line::from(Span::styled(
+            "No matching commands found.",
+            Style::default().fg(color_muted()),
+        )));
     } else {
-        for (idx, action) in filtered.iter().enumerate() {
-            let is_sel = idx == app.selected_action_index.min(filtered.len().saturating_sub(1));
+        let max_visible = popup_area.height.saturating_sub(5) as usize;
+        let sel = app
+            .selected_action_index
+            .min(filtered.len().saturating_sub(1));
+        let scroll_offset = if sel >= max_visible {
+            sel.saturating_sub(max_visible - 1)
+        } else {
+            0
+        };
+
+        for (idx, action) in filtered
+            .iter()
+            .enumerate()
+            .skip(scroll_offset)
+            .take(max_visible)
+        {
+            let is_sel = idx == sel;
             let prefix = if is_sel { "▶ " } else { "  " };
 
             let title_style = if is_sel {
-                Style::default().fg(COLOR_ACCENT).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(color_accent())
+                    .add_modifier(Modifier::BOLD)
             } else {
                 style_value()
             };
 
+            let (title_width, shortcut_width) = if popup_area.width < 75 {
+                (24, 7)
+            } else {
+                (28, 9)
+            };
+
             lines.push(Line::from(vec![
-                Span::styled(prefix, Style::default().fg(COLOR_ACCENT)),
-                Span::styled(format!("{:<30} ", action.title), title_style),
-                Span::styled(format!("[{:<4}] ", action.shortcut), Style::default().fg(COLOR_SUCCESS)),
-                Span::styled(action.description, Style::default().fg(COLOR_MUTED)),
+                Span::styled(prefix, Style::default().fg(color_accent())),
+                Span::styled(
+                    format!("{:<width$} ", action.title, width = title_width),
+                    title_style,
+                ),
+                Span::styled(
+                    format!("[{:<width$}] ", action.shortcut, width = shortcut_width),
+                    Style::default().fg(color_success()),
+                ),
+                Span::styled(action.description, Style::default().fg(color_muted())),
             ]));
         }
     }
@@ -172,12 +535,14 @@ pub fn render_action_palette(f: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::from(Span::raw("")));
     lines.push(Line::from(Span::styled(
         "Use [↑/↓] to navigate, [Enter] to run action, [Esc] to cancel.",
-        Style::default().fg(COLOR_MUTED),
+        Style::default().fg(color_muted()),
     )));
 
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(active_border_type())
         .border_style(style_border_focused())
+        .style(Style::default().bg(color_bg()))
         .title(" COMMAND & ACTION PALETTE ");
 
     f.render_widget(Paragraph::new(lines).block(block), popup_area);

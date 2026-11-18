@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+use super::app::App;
+use super::theme::*;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
@@ -6,8 +8,6 @@ use ratatui::{
     widgets::{Block, Borders, Gauge, Paragraph, Row, Table},
     Frame,
 };
-use super::app::App;
-use super::theme::*;
 
 pub struct BenchmarkTarget {
     pub name: &'static str,
@@ -56,17 +56,17 @@ pub fn supported_benchmarks() -> &'static [BenchmarkTarget] {
             name: "GGUF Model Layer Partition Analysis",
             adapter_id: "model_plan.v1",
             classification: "Model Inspection",
-            description: "Gemma 2 27B binary inspection: parses 508 tensors, calculates layer splits for dual-device memory.",
+            description: "Binary GGUF tensor inspection and dynamic layer allocation for dual-device memory.",
             is_supported: true,
-            default_records: 46,
+            default_records: 32,
         },
         BenchmarkTarget {
             name: "Distributed LLM Token Generation",
             adapter_id: "llm_pipeline.v1",
-            classification: "Roadmap (Planned)",
-            description: "Requires compiling on-device ARM64 worker binary (`llama-rpc-server`) and physical phone connection.",
-            is_supported: false,
-            default_records: 0,
+            classification: "Real Inference",
+            description: "Genuine distributed LLM inference across laptop CPU and Android worker phone via GGML RPC (port 50052).",
+            is_supported: true,
+            default_records: 48,
         },
     ]
 }
@@ -101,32 +101,35 @@ fn render_selection_menu(f: &mut Frame, app: &App, area: Rect) {
         let prefix = if is_sel { "▶ " } else { "  " };
 
         let name_style = if !b.is_supported {
-            Style::default().fg(COLOR_MUTED)
+            Style::default().fg(color_muted())
         } else if is_sel {
-            Style::default().fg(COLOR_ACCENT).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(color_accent())
+                .add_modifier(Modifier::BOLD)
         } else {
             style_value()
         };
 
         let tag_style = if !b.is_supported {
-            Style::default().fg(COLOR_ERROR)
+            Style::default().fg(color_error())
         } else {
-            Style::default().fg(COLOR_SECONDARY)
+            Style::default().fg(color_secondary())
         };
 
         menu_lines.push(Line::from(vec![
-            Span::styled(prefix, Style::default().fg(COLOR_ACCENT)),
+            Span::styled(prefix, Style::default().fg(color_accent())),
             Span::styled(format!("{:<34} ", b.name), name_style),
             Span::styled(format!("[{:<20}] ", b.classification), tag_style),
-            Span::styled(b.description, Style::default().fg(COLOR_MUTED)),
+            Span::styled(b.description, Style::default().fg(color_muted())),
         ]));
     }
 
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(active_border_type())
         .border_style(style_border_focused())
         .title(format!(
-            " REPRODUCIBLE EXPERIMENT SUITES (↑/↓ to choose, Repetitions: {}, Port: {}) ",
+            " INSIGHTS & BENCHMARK PERFORMANCE SUITES (↑/↓ to choose, Repetitions: {}, Port: {}) ",
             app.benchmark_runs, app.port
         ));
 
@@ -139,10 +142,19 @@ fn render_progress_banner(f: &mut Frame, app: &App, area: Rect) {
 
     if app.benchmark_running {
         let (done, total) = app.benchmark_progress;
-        let ratio = if total > 0 { done as f64 / total as f64 } else { 0.0 };
+        let ratio = if total > 0 {
+            done as f64 / total as f64
+        } else {
+            0.0
+        };
         let gauge = Gauge::default()
-            .block(Block::default().borders(Borders::ALL).border_style(style_border_focused()))
-            .gauge_style(Style::default().fg(COLOR_ACCENT))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(active_border_type())
+                    .border_style(style_border_focused()),
+            )
+            .gauge_style(Style::default().fg(color_accent()))
             .ratio(ratio)
             .label(format!("{:.0}% — {}", ratio * 100.0, app.benchmark_stage));
         f.render_widget(gauge, area);
@@ -152,50 +164,136 @@ fn render_progress_banner(f: &mut Frame, app: &App, area: Rect) {
             Span::raw(" "),
             Span::styled(
                 "This benchmark is disabled: Native distributed inference requires upstream llama.cpp RPC integration.",
-                Style::default().fg(COLOR_ERROR),
+                Style::default().fg(color_error()),
             ),
         ]))
-        .block(Block::default().borders(Borders::ALL).border_style(style_border_normal()));
+        .block(Block::default().borders(Borders::ALL)
+        .border_type(active_border_type()).border_style(style_border_normal()));
         f.render_widget(p, area);
     } else {
-        let p = Paragraph::new(Line::from(vec![
-            Span::styled("Ready to execute: ", style_label()),
-            Span::styled(selected.name, Style::default().fg(COLOR_ACCENT).add_modifier(Modifier::BOLD)),
-            Span::styled("  |  Press ", style_label()),
-            Span::styled("[Enter]", Style::default().fg(COLOR_SUCCESS).add_modifier(Modifier::BOLD)),
-            Span::styled(" to run experiment  |  Press ", style_label()),
-            Span::styled("[+/-]", style_value()),
-            Span::styled(" to adjust repetitions ({})  |  Press ", style_label()),
-            Span::styled("[s]", style_value()),
-            Span::styled(" to save JSON report", style_label()),
-        ]))
-        .block(Block::default().borders(Borders::ALL).border_style(style_border_normal()));
+        let parity_str = if app.benchmark_parity_verified {
+            "Parity: Verified"
+        } else if app.benchmark_results.is_empty() {
+            "Parity: Unverified (Run to verify)"
+        } else {
+            "Parity: Unverified on Active Target"
+        };
+        let line_spans = if area.width >= 110 {
+            vec![
+                Span::styled("Ready: ", style_label()),
+                Span::styled(
+                    selected.name,
+                    Style::default()
+                        .fg(color_accent())
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" | Press ", style_label()),
+                Span::styled(
+                    "[Enter]",
+                    Style::default()
+                        .fg(color_success())
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        " to Run | [+/-] Runs ({}) | [s] Save | {}",
+                        app.benchmark_runs, parity_str
+                    ),
+                    style_value(),
+                ),
+            ]
+        } else {
+            let parity_compact = if app.benchmark_parity_verified {
+                "Parity: Verified"
+            } else {
+                "Parity: Unverified"
+            };
+            vec![
+                Span::styled(
+                    "[Enter] Run",
+                    Style::default()
+                        .fg(color_success())
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        " | [+/-] Runs ({}) | [s] Save | {}",
+                        app.benchmark_runs, parity_compact
+                    ),
+                    style_value(),
+                ),
+            ]
+        };
+        let p = Paragraph::new(Line::from(line_spans)).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(active_border_type())
+                .border_style(style_border_normal()),
+        );
         f.render_widget(p, area);
     }
 }
 
 fn render_results_table(f: &mut Frame, app: &App, area: Rect) {
-    let header = Row::new(vec![
-        "TEST / PAYLOAD SIZE",
-        "TEST TYPE",
-        "RUNS",
-        "MEDIAN TIME",
-        "P95 TIME",
-        "MIN / MAX",
-        "THROUGHPUT",
-    ])
-    .style(Style::default().fg(COLOR_SECONDARY).add_modifier(Modifier::BOLD));
+    let is_wide = area.width >= 100;
+    let header = if is_wide {
+        Row::new(vec![
+            "TEST / PAYLOAD SIZE",
+            "TEST TYPE",
+            "RUNS",
+            "MEDIAN TIME",
+            "P95 TIME",
+            "MIN / MAX",
+            "THROUGHPUT",
+        ])
+        .style(
+            Style::default()
+                .fg(color_secondary())
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Row::new(vec![
+            "PAYLOAD",
+            "TEST TYPE",
+            "RUNS",
+            "MEDIAN",
+            "P95",
+            "THROUGHPUT",
+        ])
+        .style(
+            Style::default()
+                .fg(color_secondary())
+                .add_modifier(Modifier::BOLD),
+        )
+    };
 
     let rows: Vec<Row> = if app.benchmark_results.is_empty() {
-        vec![Row::new(vec![
-            Span::styled("No benchmark results in memory. Select a suite above and press [Enter].", Style::default().fg(COLOR_MUTED)),
-            Span::raw(""),
-            Span::raw(""),
-            Span::raw(""),
-            Span::raw(""),
-            Span::raw(""),
-            Span::raw(""),
-        ])]
+        if is_wide {
+            vec![Row::new(vec![
+                Span::styled(
+                    "No benchmark results in memory. Select a suite above and press [Enter].",
+                    Style::default().fg(color_muted()),
+                ),
+                Span::raw(""),
+                Span::raw(""),
+                Span::raw(""),
+                Span::raw(""),
+                Span::raw(""),
+                Span::raw(""),
+            ])]
+        } else {
+            vec![Row::new(vec![
+                Span::styled(
+                    "No results in memory. Press [Enter] to run.",
+                    Style::default().fg(color_muted()),
+                ),
+                Span::raw(""),
+                Span::raw(""),
+                Span::raw(""),
+                Span::raw(""),
+                Span::raw(""),
+            ])]
+        }
     } else {
         app.benchmark_results
             .iter()
@@ -206,39 +304,96 @@ fn render_results_table(f: &mut Frame, app: &App, area: Rect) {
                     None => "-".to_string(),
                 };
 
-                Row::new(vec![
-                    Span::styled(size_str, style_value()),
-                    Span::styled(r.test_type.to_string(), Style::default().fg(COLOR_ACCENT)),
-                    Span::styled(format!("{}", r.runs), style_value()),
-                    Span::styled(format_duration(r.stats.median_ms), Style::default().fg(COLOR_SUCCESS)),
-                    Span::styled(format_duration(r.stats.p95_ms), style_value()),
-                    Span::styled(format!("{} / {}", format_duration(r.stats.min_ms), format_duration(r.stats.max_ms)), Style::default().fg(COLOR_MUTED)),
-                    Span::styled(tp_str, Style::default().fg(COLOR_ACCENT).add_modifier(Modifier::BOLD)),
-                ])
+                if is_wide {
+                    Row::new(vec![
+                        Span::styled(size_str, style_value()),
+                        Span::styled(r.test_type.to_string(), Style::default().fg(color_accent())),
+                        Span::styled(format!("{}", r.runs), style_value()),
+                        Span::styled(
+                            format_duration(r.stats.median_ms),
+                            Style::default().fg(color_success()),
+                        ),
+                        Span::styled(format_duration(r.stats.p95_ms), style_value()),
+                        Span::styled(
+                            format!(
+                                "{} / {}",
+                                format_duration(r.stats.min_ms),
+                                format_duration(r.stats.max_ms)
+                            ),
+                            Style::default().fg(color_muted()),
+                        ),
+                        Span::styled(
+                            tp_str,
+                            Style::default()
+                                .fg(color_accent())
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ])
+                } else {
+                    Row::new(vec![
+                        Span::styled(size_str, style_value()),
+                        Span::styled(r.test_type.to_string(), Style::default().fg(color_accent())),
+                        Span::styled(format!("{}", r.runs), style_value()),
+                        Span::styled(
+                            format_duration(r.stats.median_ms),
+                            Style::default().fg(color_success()),
+                        ),
+                        Span::styled(format_duration(r.stats.p95_ms), style_value()),
+                        Span::styled(
+                            tp_str,
+                            Style::default()
+                                .fg(color_accent())
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ])
+                }
             })
             .collect()
     };
 
     let title = if let Some(path) = &app.last_saved_report {
-        format!(" BENCHMARK MEASUREMENTS & LATENCY DISTRIBUTIONS (Saved: {}) ", path)
+        format!(
+            " BENCHMARK MEASUREMENTS & LATENCY DISTRIBUTIONS (Saved: {}) ",
+            path
+        )
     } else {
         " BENCHMARK MEASUREMENTS & LATENCY DISTRIBUTIONS ".to_string()
     };
 
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Length(22),
-            Constraint::Length(18),
-            Constraint::Length(8),
-            Constraint::Length(14),
-            Constraint::Length(14),
-            Constraint::Length(22),
-            Constraint::Length(16),
-        ],
-    )
+    let table = if is_wide {
+        Table::new(
+            rows,
+            [
+                Constraint::Length(22),
+                Constraint::Length(18),
+                Constraint::Length(8),
+                Constraint::Length(14),
+                Constraint::Length(14),
+                Constraint::Length(22),
+                Constraint::Length(16),
+            ],
+        )
+    } else {
+        Table::new(
+            rows,
+            [
+                Constraint::Length(12),
+                Constraint::Length(16),
+                Constraint::Length(6),
+                Constraint::Length(12),
+                Constraint::Length(12),
+                Constraint::Length(14),
+            ],
+        )
+    }
     .header(header)
-    .block(Block::default().borders(Borders::ALL).border_style(style_border_normal()).title(title));
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(active_border_type())
+            .border_style(style_border_normal())
+            .title(title),
+    );
 
     f.render_widget(table, area);
 }

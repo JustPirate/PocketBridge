@@ -1,11 +1,158 @@
 use anyhow::{Context, Result};
 use pocketbridge_core::{
-    profiler::build_worker_profile_from_props, read_envelope, write_envelope,
-    AdbTransport, AgentRole, ChunkTransformParams, CostModel, DataAnalyticsParams,
-    DeviceProfile, Envelope, HeartbeatPayload, HelloPayload, ImageBatchParams,
-    MessageKind, RemoteJobClient, Scheduler, SchedulerConfig, AdapterRegistry,
-    CoProcessor,
+    profiler::build_worker_profile_from_props, read_envelope, write_envelope, AdapterRegistry,
+    AdbTransport, AgentRole, ChunkTransformParams, CoProcessor, CostModel, DataAnalyticsParams,
+    DeviceProfile, Envelope, HeartbeatPayload, HelloPayload, ImageBatchParams, MessageKind,
+    RemoteJobClient, Scheduler, SchedulerConfig,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalError {
+    SafetyPreconditionsFailed(String),
+    PolicyRejected(String),
+    NotApproved,
+    PlanModified,
+    AlreadyConsumed,
+    OperatorDeclined,
+}
+
+impl std::fmt::Display for ApprovalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SafetyPreconditionsFailed(msg) => write!(f, "Safety preconditions failed: {msg}"),
+            Self::PolicyRejected(msg) => write!(f, "Scheduler policy rejected offload: {msg}"),
+            Self::NotApproved => write!(f, "Execution requires explicit operator approval"),
+            Self::PlanModified => write!(
+                f,
+                "Plan was modified after approval was granted; authorization invalidated"
+            ),
+            Self::AlreadyConsumed => write!(
+                f,
+                "Approval authorization has already been consumed for this execution"
+            ),
+            Self::OperatorDeclined => write!(f, "Operator declined plan approval"),
+        }
+    }
+}
+
+impl std::error::Error for ApprovalError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlanApprovalGate {
+    approved_fingerprint: Option<String>,
+    consumed: bool,
+}
+
+impl PlanApprovalGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn approve(&mut self, fingerprint: String) {
+        self.approved_fingerprint = Some(fingerprint);
+        self.consumed = false;
+    }
+
+    #[allow(dead_code)]
+    pub fn is_approved_for(&self, fingerprint: &str) -> bool {
+        if self.consumed {
+            return false;
+        }
+        self.approved_fingerprint.as_deref() == Some(fingerprint)
+    }
+
+    pub fn consume(&mut self, plan_fingerprint: &str) -> Result<(), ApprovalError> {
+        if self.consumed {
+            return Err(ApprovalError::AlreadyConsumed);
+        }
+        match &self.approved_fingerprint {
+            Some(afp) if afp == plan_fingerprint => {
+                self.consumed = true;
+                self.approved_fingerprint = None;
+                Ok(())
+            }
+            Some(_) => Err(ApprovalError::PlanModified),
+            None => Err(ApprovalError::NotApproved),
+        }
+    }
+}
+
+pub fn verify_and_consume_approval<R: std::io::BufRead>(
+    gate: &mut PlanApprovalGate,
+    decision: &pocketbridge_core::SchedulingDecision,
+    plan_fingerprint: &str,
+    is_offload: bool,
+    pre_approved: bool,
+    is_interactive: bool,
+    input_reader: Option<&mut R>,
+) -> Result<(), ApprovalError> {
+    if is_offload {
+        // Safety constraint gate: CANNOT be bypassed by --approve or interactive confirmation
+        if !decision.constraints.all_passed() {
+            let mut reasons = Vec::new();
+            if !decision.constraints.battery_ok {
+                reasons.push(format!(
+                    "Battery low ({:?}%) or discharging",
+                    decision.constraints.battery_percent
+                ));
+            }
+            if !decision.constraints.thermal_ok {
+                reasons.push(format!(
+                    "Thermal status is {:?}",
+                    decision.constraints.thermal_status
+                ));
+            }
+            if !decision.constraints.memory_ok {
+                reasons.push("Memory required exceeds worker headroom".into());
+            }
+            if !decision.constraints.link_ok {
+                reasons.push(format!(
+                    "Link latency ({:?} ms) exceeds threshold",
+                    decision.constraints.link_rtt_ms
+                ));
+            }
+            return Err(ApprovalError::SafetyPreconditionsFailed(reasons.join(", ")));
+        }
+
+        // Policy gate: CANNOT be bypassed if offloading not approved
+        if !decision.approved_for_offload {
+            return Err(ApprovalError::PolicyRejected(format!(
+                "{} (predicted speedup: {:.2}x, required margin: {:.2}x)",
+                decision.decision_reason,
+                decision.estimates.predicted_speedup,
+                decision.speedup_margin
+            )));
+        }
+
+        // Approval check
+        if pre_approved {
+            gate.approve(plan_fingerprint.to_string());
+        } else if is_interactive {
+            if let Some(reader) = input_reader {
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_ok() {
+                    let trimmed = line.trim();
+                    if trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes") {
+                        gate.approve(plan_fingerprint.to_string());
+                    } else {
+                        return Err(ApprovalError::OperatorDeclined);
+                    }
+                } else {
+                    return Err(ApprovalError::OperatorDeclined);
+                }
+            } else {
+                return Err(ApprovalError::NotApproved);
+            }
+        } else {
+            return Err(ApprovalError::NotApproved);
+        }
+
+        // Consume authorization one-shot
+        gate.consume(plan_fingerprint)?;
+    }
+
+    Ok(())
+}
 
 #[allow(clippy::too_many_arguments)]
 pub async fn execute(
@@ -23,6 +170,7 @@ pub async fn execute(
     host_load: f64,
     margin: f64,
     port: u16,
+    approve: bool,
 ) -> Result<()> {
     let registry = AdapterRegistry::with_all_standard();
     let normalized = adapter_name.to_lowercase();
@@ -41,10 +189,22 @@ pub async fn execute(
 
     if matches!(
         normalized.as_str(),
-        "ai_whisper" | "whisper" | "ai-whisper" | "ai_whisper.v1"
-            | "browser_cdp" | "browser" | "browser-cdp" | "browser_cdp.v1"
-            | "media_ffmpeg" | "ffmpeg" | "media-ffmpeg" | "media_ffmpeg.v1"
-            | "phone_cluster" | "cluster" | "phone-cluster" | "phone_cluster.v1"
+        "ai_whisper"
+            | "whisper"
+            | "ai-whisper"
+            | "ai_whisper.v1"
+            | "browser_cdp"
+            | "browser"
+            | "browser-cdp"
+            | "browser_cdp.v1"
+            | "media_ffmpeg"
+            | "ffmpeg"
+            | "media-ffmpeg"
+            | "media_ffmpeg.v1"
+            | "phone_cluster"
+            | "cluster"
+            | "phone-cluster"
+            | "phone_cluster.v1"
     ) {
         anyhow::bail!(
             "Workload adapter '{}' is an unbacked planned roadmap item and does not have a simulated fallback.\n\
@@ -57,7 +217,9 @@ pub async fn execute(
     let adapter_id = match normalized.as_str() {
         "chunk_transform" | "chunk" | "chunk_transform.v1" => "chunk_transform.v1",
         "image_batch" | "image" | "image-batch" | "image_batch.v1" => "image_batch.v1",
-        "data_analytics" | "analytics" | "data-analytics" | "data_analytics.v1" => "data_analytics.v1",
+        "data_analytics" | "analytics" | "data-analytics" | "data_analytics.v1" => {
+            "data_analytics.v1"
+        }
         other => {
             if registry.get(other).is_some() {
                 other
@@ -87,7 +249,10 @@ pub async fn execute(
 
     let (params_json, task_records, task_rounds) = match adapter_id {
         "chunk_transform.v1" => {
-            println!("Parameters:  {} records, {} rounds per record, seed 0x{:016X}", records, rounds, seed);
+            println!(
+                "Parameters:  {} records, {} rounds per record, seed 0x{:016X}",
+                records, rounds, seed
+            );
             (
                 serde_json::to_value(ChunkTransformParams {
                     record_count: records,
@@ -100,7 +265,10 @@ pub async fn execute(
         }
         "image_batch.v1" => {
             let img_count = if records == 50_000 { 50 } else { records };
-            println!("Parameters:  {} images ({}x{}), operation='{}', seed 0x{:016X}", img_count, width, height, operation, seed);
+            println!(
+                "Parameters:  {} images ({}x{}), operation='{}', seed 0x{:016X}",
+                img_count, width, height, operation, seed
+            );
             (
                 serde_json::to_value(ImageBatchParams {
                     image_count: img_count,
@@ -108,6 +276,7 @@ pub async fn execute(
                     height,
                     seed,
                     operation: operation.to_string(),
+                    start_image_index: 0,
                 })?,
                 img_count,
                 width.saturating_mul(height) / 100,
@@ -115,27 +284,35 @@ pub async fn execute(
         }
         "data_analytics.v1" => {
             let count = if records == 50_000 { 500_000 } else { records };
-            println!("Parameters:  {} tabular records, seed 0x{:016X}, filter range: [0, i64::MAX]", count, seed);
+            println!(
+                "Parameters:  {} tabular records, seed 0x{:016X}, filter range: [0, i64::MAX]",
+                count, seed
+            );
             (
                 serde_json::to_value(DataAnalyticsParams {
                     record_count: count,
                     seed,
                     filter_min: 0,
                     filter_max: i64::MAX,
+                    start_index: 0,
                 })?,
                 count,
                 10,
             )
         }
-        _ => {
-            (serde_json::json!({ "record_count": records, "seed": seed }), records, rounds)
-        }
+        _ => (
+            serde_json::json!({ "record_count": records, "seed": seed }),
+            records,
+            rounds,
+        ),
     };
 
-    adapter.validate_params(&params_json)
+    adapter
+        .validate_params(&params_json)
         .context("Invalid parameters for workload adapter")?;
 
-    let (in_bytes, out_bytes) = adapter.estimate_payload_sizes(&params_json)
+    let (in_bytes, out_bytes) = adapter
+        .estimate_payload_sizes(&params_json)
         .unwrap_or((task_records as usize * 8, task_records as usize * 8));
 
     let config = SchedulerConfig {
@@ -149,9 +326,18 @@ pub async fn execute(
     let transport = AdbTransport::new(port);
     let mut worker_profile: Option<DeviceProfile> = None;
     let mut rtt_ms: Option<f64> = None;
+    let mut adb_device_id: Option<String> = None;
 
-    if !local_only && transport.check_device().await.is_ok() {
-        if let Ok(props) = transport.query_getprop().await {
+    if !local_only {
+        if let Ok(dev) = transport.check_device().await {
+            adb_device_id = Some(dev);
+            if let Ok(mut props) = transport.query_getprop().await {
+                if let Some(mem) = transport.query_mem_total_bytes().await {
+                    props.insert("PB_MEM_TOTAL_BYTES".to_string(), mem.to_string());
+                }
+                if let Some(storage) = transport.query_storage_available_bytes().await {
+                    props.insert("PB_STORAGE_AVAIL_BYTES".to_string(), storage.to_string());
+                }
                 let mut profile = build_worker_profile_from_props(&props);
                 if transport.setup_forwarding().await.is_ok() {
                     if let Ok(mut stream) = transport.connect_tcp().await {
@@ -160,7 +346,11 @@ pub async fn execute(
                         if let Ok(reply) = read_envelope(&mut stream).await {
                             if reply.kind == MessageKind::Hello {
                                 let t_ping = std::time::Instant::now();
-                                let ping_env = Envelope::benchmark_echo(1, 0, pocketbridge_core::protocol::current_unix_ms());
+                                let ping_env = Envelope::benchmark_echo(
+                                    1,
+                                    0,
+                                    pocketbridge_core::protocol::current_unix_ms(),
+                                );
                                 let _ = write_envelope(&mut stream, &ping_env).await;
                                 if let Ok(ping_reply) = read_envelope(&mut stream).await {
                                     if ping_reply.kind == MessageKind::BenchmarkEchoReply {
@@ -181,13 +371,21 @@ pub async fn execute(
                                 let _ = write_envelope(&mut stream, &hb).await;
                                 if let Ok(hb_reply) = read_envelope(&mut stream).await {
                                     if hb_reply.kind == MessageKind::Heartbeat {
-                                        if let Ok(worker_hb) = serde_json::from_value::<HeartbeatPayload>(hb_reply.payload) {
+                                        if let Ok(worker_hb) =
+                                            serde_json::from_value::<HeartbeatPayload>(
+                                                hb_reply.payload,
+                                            )
+                                        {
                                             profile.battery_percent = worker_hb.battery_percent;
                                             profile.battery_charging = worker_hb.battery_charging;
                                             profile.thermal_status = worker_hb.thermal_status;
-                                            if let (Some(used), Some(total)) = (worker_hb.memory_used_bytes, worker_hb.memory_total_bytes) {
+                                            if let (Some(used), Some(total)) = (
+                                                worker_hb.memory_used_bytes,
+                                                worker_hb.memory_total_bytes,
+                                            ) {
                                                 profile.ram_total_bytes = total;
-                                                profile.ram_available_bytes = Some(total.saturating_sub(used));
+                                                profile.ram_available_bytes =
+                                                    Some(total.saturating_sub(used));
                                             }
                                         }
                                     }
@@ -199,6 +397,7 @@ pub async fn execute(
                 worker_profile = Some(profile);
             }
         }
+    }
 
     // Evaluate Scheduler Decision
     let decision = scheduler.evaluate_task(
@@ -212,18 +411,96 @@ pub async fn execute(
 
     println!("\n{}", Scheduler::format_decision_card(&decision));
 
+    // Operator Approval Gate Evaluation
+    let is_offload = hybrid || remote_only || !local_only;
+
+    if is_offload {
+        let fingerprint = decision.canonical_fingerprint(
+            adapter_id,
+            task_records,
+            task_rounds,
+            seed,
+            host_load,
+            margin,
+            adb_device_id.as_deref(),
+            worker_profile
+                .as_ref()
+                .and_then(|p| p.device_model.as_deref()),
+            worker_profile.as_ref().map(|p| p.architecture.as_str()),
+            worker_profile.as_ref().and_then(|p| p.soc.as_deref()),
+            worker_profile.as_ref().map(|p| p.ram_total_bytes),
+        );
+
+        let mut gate = PlanApprovalGate::new();
+        use std::io::IsTerminal;
+        let is_interactive = std::io::stdin().is_terminal();
+
+        if !approve && is_interactive {
+            println!("\n>> Operator approval required for task offload dispatch.");
+            println!("   Evaluated Plan Fingerprint: {fingerprint}");
+            print!("   Approve execution of this plan? [y/N]: ");
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            let mut stdin_lock = std::io::stdin().lock();
+            verify_and_consume_approval(
+                &mut gate,
+                &decision,
+                &fingerprint,
+                true,
+                false,
+                true,
+                Some(&mut stdin_lock),
+            )
+            .map_err(|e| anyhow::anyhow!("Dispatch rejected: {e}"))?;
+            println!("   Operator APPROVED plan.");
+        } else {
+            verify_and_consume_approval::<std::io::Empty>(
+                &mut gate,
+                &decision,
+                &fingerprint,
+                true,
+                approve,
+                false,
+                None,
+            )
+            .map_err(|e| anyhow::anyhow!("Dispatch rejected: {e}"))?;
+            if approve {
+                println!("\n>> Operator pre-approval flag (--approve / -y) accepted.");
+            }
+        }
+    }
+
+    // Setup cancellation handling for graceful Ctrl+C
+    let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            eprintln!("\n[!] Ctrl+C intercepted. Initiating graceful workload cancellation...");
+            let _ = cancel_tx.send(());
+            if tokio::signal::ctrl_c().await.is_ok() {
+                eprintln!("\n[!] Second Ctrl+C received. Forcing immediate exit.");
+                std::process::exit(130);
+            }
+        }
+    });
+
     if hybrid {
         println!("\n>> Preparing Hybrid Co-Processing (Host + Phone in parallel)...");
         let transport = AdbTransport::new(port);
-        let device = transport.check_device().await
+        let device = transport
+            .check_device()
+            .await
             .context("ADB device check failed. Is phone connected via USB debugging?")?;
         println!("   Target device: {device}");
 
-        transport.setup_forwarding().await
+        transport
+            .setup_forwarding()
+            .await
             .context("Failed to setup ADB port forwarding")?;
 
         println!("   Connecting to worker at 127.0.0.1:{port}...");
-        let mut stream = transport.connect_tcp().await
+        let mut stream = transport
+            .connect_tcp()
+            .await
             .context("Failed to connect to worker service")?;
 
         let hello = Envelope::hello("pocketbridge-hybrid", "0.1.0", AgentRole::Host);
@@ -233,39 +510,30 @@ pub async fn execute(
             anyhow::bail!("Expected HELLO response, got {:?}", reply.kind);
         }
         let worker_hello: HelloPayload = serde_json::from_value(reply.payload)?;
-        println!("   Handshook with worker: {} (v{})\n", worker_hello.agent_name, worker_hello.agent_version);
+        println!(
+            "   Handshook with worker: {} (v{})\n",
+            worker_hello.agent_name, worker_hello.agent_version
+        );
 
         println!(">> Calibrating workload partition ratio based on device capability profiles...");
         let effective_host_ratio = match host_ratio {
             Some(explicit) => {
-                println!("   User manual override: {:.1}% Host / {:.1}% Phone", explicit * 100.0, (1.0 - explicit) * 100.0);
+                println!(
+                    "   User manual override: {:.1}% Host / {:.1}% Phone",
+                    explicit * 100.0,
+                    (1.0 - explicit) * 100.0
+                );
                 explicit
             }
             None => {
-                let host_prof = pocketbridge_core::profiler::collect_host_profile().await
-                    .unwrap_or_else(|_| DeviceProfile {
-                        role: "host".into(),
-                        hostname: None,
-                        os: "Linux".into(),
-                        os_version: "".into(),
-                        architecture: "x86_64".into(),
-                        cpu_model: "Intel Host CPU".into(),
-                        cpu_cores: 8,
-                        ram_total_bytes: 16 * 1024 * 1024 * 1024,
-                        ram_available_bytes: None,
-                        gpu: None,
-                        storage_total_bytes: None,
-                        storage_available_bytes: None,
-                        android_api_level: None,
-                        device_model: None,
-                        soc: None,
-                        battery_percent: None,
-                        battery_charging: None,
-                        thermal_status: None,
-                    });
+                let host_prof = pocketbridge_core::profiler::collect_host_profile()
+                    .await
+                    .context("Failed to collect host hardware profile for partition planning")?;
 
                 if let Some(w_prof) = &worker_profile {
-                    let (cfg, rationale) = pocketbridge_core::PartitionConfig::from_device_profiles(&host_prof, w_prof, host_load);
+                    let (cfg, rationale) = pocketbridge_core::PartitionConfig::from_device_profiles(
+                        &host_prof, w_prof, host_load,
+                    );
                     println!("   [DYNAMIC ALLOCATION] {rationale}");
                     cfg.host_ratio
                 } else {
@@ -276,7 +544,7 @@ pub async fn execute(
         };
 
         println!(">> Launching concurrent hybrid execution across Laptop and Phone...");
-        let co_res = CoProcessor::execute_hybrid(
+        let co_res = CoProcessor::execute_hybrid_cancellable(
             &mut stream,
             adapter_id,
             &params_json,
@@ -286,25 +554,47 @@ pub async fn execute(
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
             },
-        ).await.context("Failed executing hybrid co-processing job")?;
+            Some(&mut cancel_rx),
+        )
+        .await
+        .context("Failed executing hybrid co-processing job")?;
 
         println!("\n\n==========================================================================");
         println!("Hybrid Co-Processing Summary (OPT-C)");
         println!("==========================================================================");
         println!("Adapter ID:               {}", co_res.adapter_id);
-        println!("Workload Partitioning:    {:.1}% Host / {:.1}% Phone", co_res.host_ratio * 100.0, (1.0 - co_res.host_ratio) * 100.0);
+        println!(
+            "Workload Partitioning:    {:.1}% Host / {:.1}% Phone",
+            co_res.host_ratio * 100.0,
+            (1.0 - co_res.host_ratio) * 100.0
+        );
         println!("Total Records Processed:  {}", co_res.total_records);
         println!("Host Records Processed:   {}", co_res.host_records);
         println!("Phone Records Processed:  {}", co_res.worker_records);
-        println!("Host Compute Time:        {:.2} ms", co_res.host_duration_ms);
-        println!("Phone Compute Time:       {:.2} ms", co_res.worker_duration_ms);
-        println!("Concurrent Wall-Clock:    {:.2} ms (both devices computing in parallel)", co_res.wall_clock_duration_ms);
-        println!("Combined Throughput:      {:.0} records/sec", co_res.throughput_records_sec);
+        println!(
+            "Host Compute Time:        {:.2} ms",
+            co_res.host_duration_ms
+        );
+        println!(
+            "Phone Compute Time:       {:.2} ms",
+            co_res.worker_duration_ms
+        );
+        println!(
+            "Concurrent Wall-Clock:    {:.2} ms (both devices computing in parallel)",
+            co_res.wall_clock_duration_ms
+        );
+        println!(
+            "Combined Throughput:      {:.0} records/sec",
+            co_res.throughput_records_sec
+        );
         println!("Combined SHA-256 Digest:  {}", co_res.combined_sha256);
         println!("Host Slice SHA-256:       {}", co_res.host_sha256);
         println!("Phone Slice SHA-256:      {}", co_res.worker_sha256);
         println!("--------------------------------------------------------------------------");
-        println!("Projected Speedup:        {:.2}x (analytical extrapolation from host slice)", co_res.effective_speedup);
+        println!(
+            "Projected Speedup:        {:.2}x (analytical extrapolation from host slice)",
+            co_res.effective_speedup
+        );
         println!("Note: Standalone full baseline not executed in this run; speedup is an analytical projection.");
         println!("==========================================================================");
         return Ok(());
@@ -312,8 +602,9 @@ pub async fn execute(
 
     // 1. Local Run
     let local_output = if !remote_only {
-        println!("\n>> Running locally on Arch Linux host...");
-        let out = adapter.execute_local(&params_json)
+        println!("\n>> Running locally on host...");
+        let out = adapter
+            .execute_local(&params_json)
             .context("Failed executing adapter locally")?;
         println!("   Local compute duration: {:.2} ms", out.duration_ms);
         println!("   Local output SHA-256:   {}", out.output_sha256);
@@ -330,15 +621,21 @@ pub async fn execute(
     // 2. Remote Run via Worker
     println!("\n>> Preparing remote execution on phone...");
     let transport = AdbTransport::new(port);
-    let device = transport.check_device().await
+    let device = transport
+        .check_device()
+        .await
         .context("ADB device check failed. Is phone connected via USB debugging?")?;
     println!("   Target device: {device}");
 
-    transport.setup_forwarding().await
+    transport
+        .setup_forwarding()
+        .await
         .context("Failed to setup ADB port forwarding")?;
 
     println!("   Connecting to worker at 127.0.0.1:{port}...");
-    let mut stream = transport.connect_tcp().await
+    let mut stream = transport
+        .connect_tcp()
+        .await
         .context("Failed to connect to worker service")?;
 
     // Handshake
@@ -349,11 +646,14 @@ pub async fn execute(
         anyhow::bail!("Expected HELLO response, got {:?}", reply.kind);
     }
     let worker_hello: HelloPayload = serde_json::from_value(reply.payload)?;
-    println!("   Handshook with worker: {} (v{})\n", worker_hello.agent_name, worker_hello.agent_version);
+    println!(
+        "   Handshook with worker: {} (v{})\n",
+        worker_hello.agent_name, worker_hello.agent_version
+    );
 
     // Execute remote job
     println!(">> Submitting and monitoring remote job on phone...");
-    let result = RemoteJobClient::execute_generic_adapter_job(
+    let result = RemoteJobClient::execute_generic_adapter_job_cancellable(
         &mut stream,
         adapter_id,
         &params_json,
@@ -364,7 +664,15 @@ pub async fn execute(
             use std::io::Write;
             let _ = std::io::stdout().flush();
         },
-    ).await.context("Failed executing remote job")?;
+        Some(&mut cancel_rx),
+    )
+    .await
+    .context("Failed executing remote job")?;
+
+    if result.state == pocketbridge_core::JobState::Cancelled {
+        eprintln!("\n[!] Workload cancelled gracefully by operator.");
+        anyhow::bail!("Workload execution cancelled by operator (SIGINT).");
+    }
 
     println!("\n\n==========================================================================");
     println!("Job Execution Summary");
@@ -376,7 +684,10 @@ pub async fn execute(
 
     if let Some(local_ms) = result.local_duration_ms {
         println!("Local Compute Time:   {:.2} ms", local_ms);
-        println!("Local SHA-256:        {}", result.local_sha256.as_deref().unwrap_or("-"));
+        println!(
+            "Local SHA-256:        {}",
+            result.local_sha256.as_deref().unwrap_or("-")
+        );
     }
 
     if let Some(remote_comp) = result.remote_compute_ms {
@@ -384,9 +695,15 @@ pub async fn execute(
         if result.adapter_id == "llm_pipeline.v1" && result.records_processed > 0 {
             let iter_sec = (result.records_processed as f64) / (remote_comp / 1000.0);
             let ms_iter = remote_comp / (result.records_processed as f64);
-            println!("Phone Memory Stress Rate: {:.2} synthetic_iterations/sec ({:.2} ms/iter)", iter_sec, ms_iter);
+            println!(
+                "Phone Memory Stress Rate: {:.2} synthetic_iterations/sec ({:.2} ms/iter)",
+                iter_sec, ms_iter
+            );
             if let Some(bytes) = result.output_size_bytes {
-                println!("Phone Direct RAM Dirtied: {:.2} MB allocated in off-heap buffers", bytes as f64 / (1024.0 * 1024.0));
+                println!(
+                    "Phone Direct RAM Dirtied: {:.2} MB allocated in off-heap buffers",
+                    bytes as f64 / (1024.0 * 1024.0)
+                );
             }
         }
     }
@@ -397,7 +714,10 @@ pub async fn execute(
         println!("Network Download Time:{:.2} ms", dl);
     }
     if let Some(total_rem) = result.remote_total_ms {
-        println!("Total Remote Elapsed: {:.2} ms (including network transfer & startup)", total_rem);
+        println!(
+            "Total Remote Elapsed: {:.2} ms (including network transfer & startup)",
+            total_rem
+        );
     }
     if let Some(sha) = &result.remote_sha256 {
         println!("Phone SHA-256:        {}", sha);
@@ -412,12 +732,339 @@ pub async fn execute(
 
     if let Some(speedup) = result.speedup {
         if speedup > 1.0 {
-            println!("End-to-End Speedup:   {:.2}x FASTER remotely (Speedup > 1.0)", speedup);
+            println!(
+                "End-to-End Speedup:   {:.2}x FASTER remotely (Speedup > 1.0)",
+                speedup
+            );
         } else {
-            println!("End-to-End Speedup:   {:.2}x (Local was faster due to transfer/startup overhead)", speedup);
+            println!(
+                "End-to-End Speedup:   {:.2}x (Local was faster due to transfer/startup overhead)",
+                speedup
+            );
         }
     }
     println!("==========================================================================");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pocketbridge_core::{
+        ConstraintEvaluation, CostEstimate, ExecutionTarget, SchedulingDecision,
+    };
+
+    fn make_test_decision(
+        battery_ok: bool,
+        thermal_ok: bool,
+        memory_ok: bool,
+        link_ok: bool,
+        speedup: f64,
+        approved_offload: bool,
+    ) -> SchedulingDecision {
+        SchedulingDecision {
+            target: if approved_offload {
+                ExecutionTarget::RemoteWorker
+            } else {
+                ExecutionTarget::LocalHost
+            },
+            approved_for_offload: approved_offload,
+            estimates: CostEstimate {
+                local_compute_ms: 100.0,
+                transfer_in_ms: 5.0,
+                transfer_out_ms: 5.0,
+                remote_compute_ms: 50.0,
+                remote_total_ms: 60.0,
+                predicted_speedup: speedup,
+            },
+            constraints: ConstraintEvaluation {
+                battery_ok,
+                battery_percent: Some(if battery_ok { 80 } else { 10 }),
+                battery_charging: Some(false),
+                thermal_ok,
+                thermal_status: Some(if thermal_ok {
+                    "normal".into()
+                } else {
+                    "severe".into()
+                }),
+                memory_ok,
+                memory_required_bytes: 1024,
+                memory_available_bytes: Some(1024 * 1024),
+                link_ok,
+                link_rtt_ms: Some(if link_ok { 2.0 } else { 100.0 }),
+            },
+            decision_reason: "Test decision".into(),
+            speedup_margin: 1.15,
+        }
+    }
+
+    #[test]
+    fn test_unapproved_dispatch_rejected() {
+        let decision = make_test_decision(true, true, true, true, 1.5, true);
+        let fp = decision.canonical_fingerprint(
+            "chunk_transform.v1",
+            50000,
+            10,
+            0x123,
+            1.0,
+            1.15,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let mut gate = PlanApprovalGate::new();
+
+        let res = verify_and_consume_approval::<std::io::Empty>(
+            &mut gate, &decision, &fp, true, false, false, None,
+        );
+        assert_eq!(res, Err(ApprovalError::NotApproved));
+        assert!(!gate.is_approved_for(&fp));
+    }
+
+    #[test]
+    fn test_declining_confirmation_performs_no_execution() {
+        let decision = make_test_decision(true, true, true, true, 1.5, true);
+        let fp = decision.canonical_fingerprint(
+            "chunk_transform.v1",
+            50000,
+            10,
+            0x123,
+            1.0,
+            1.15,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let mut gate = PlanApprovalGate::new();
+
+        let mut input = std::io::Cursor::new(b"n\n");
+        let res = verify_and_consume_approval(
+            &mut gate,
+            &decision,
+            &fp,
+            true,
+            false,
+            true,
+            Some(&mut input),
+        );
+        assert_eq!(res, Err(ApprovalError::OperatorDeclined));
+        assert!(!gate.is_approved_for(&fp));
+    }
+
+    #[test]
+    fn test_approved_interactive_confirmation_consumes_one_shot() {
+        let decision = make_test_decision(true, true, true, true, 1.5, true);
+        let fp = decision.canonical_fingerprint(
+            "chunk_transform.v1",
+            50000,
+            10,
+            0x123,
+            1.0,
+            1.15,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let mut gate = PlanApprovalGate::new();
+
+        let mut input = std::io::Cursor::new(b"y\n");
+        let res = verify_and_consume_approval(
+            &mut gate,
+            &decision,
+            &fp,
+            true,
+            false,
+            true,
+            Some(&mut input),
+        );
+        assert!(res.is_ok());
+
+        // Subsequent attempt must fail because authorization was consumed one-shot
+        let second = gate.consume(&fp);
+        assert_eq!(second, Err(ApprovalError::AlreadyConsumed));
+    }
+
+    #[test]
+    fn test_pre_approved_flag_consumes_one_shot() {
+        let decision = make_test_decision(true, true, true, true, 1.5, true);
+        let fp = decision.canonical_fingerprint(
+            "chunk_transform.v1",
+            50000,
+            10,
+            0x123,
+            1.0,
+            1.15,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let mut gate = PlanApprovalGate::new();
+
+        let res = verify_and_consume_approval::<std::io::Empty>(
+            &mut gate, &decision, &fp, true, true, false, None,
+        );
+        assert!(res.is_ok());
+
+        let second = gate.consume(&fp);
+        assert_eq!(second, Err(ApprovalError::AlreadyConsumed));
+    }
+
+    #[test]
+    fn test_changed_plan_invalidates_approval() {
+        let decision_a = make_test_decision(true, true, true, true, 1.5, true);
+        let fp_a = decision_a.canonical_fingerprint(
+            "chunk_transform.v1",
+            50000,
+            10,
+            0x123,
+            1.0,
+            1.15,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let fp_b = decision_a.canonical_fingerprint(
+            "chunk_transform.v1",
+            100000,
+            10,
+            0x123,
+            1.0,
+            1.15,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+
+        let mut gate = PlanApprovalGate::new();
+        gate.approve(fp_a);
+
+        // Attempting to consume plan_b with plan_a approval must fail
+        let res = gate.consume(&fp_b);
+        assert_eq!(res, Err(ApprovalError::PlanModified));
+    }
+
+    #[test]
+    fn test_unsafe_preconditions_cannot_be_bypassed_by_approval() {
+        // Battery failed
+        let dec_bad_battery = make_test_decision(false, true, true, true, 1.5, true);
+        let fp = dec_bad_battery.canonical_fingerprint(
+            "chunk_transform.v1",
+            50000,
+            10,
+            0x123,
+            1.0,
+            1.15,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let mut gate = PlanApprovalGate::new();
+
+        let res = verify_and_consume_approval::<std::io::Empty>(
+            &mut gate,
+            &dec_bad_battery,
+            &fp,
+            true,
+            true,
+            false,
+            None,
+        );
+        assert!(matches!(
+            res,
+            Err(ApprovalError::SafetyPreconditionsFailed(_))
+        ));
+
+        // Thermal failed
+        let dec_bad_thermal = make_test_decision(true, false, true, true, 1.5, true);
+        let res_thermal = verify_and_consume_approval::<std::io::Empty>(
+            &mut gate,
+            &dec_bad_thermal,
+            &fp,
+            true,
+            true,
+            false,
+            None,
+        );
+        assert!(matches!(
+            res_thermal,
+            Err(ApprovalError::SafetyPreconditionsFailed(_))
+        ));
+    }
+
+    #[test]
+    fn test_policy_rejected_cannot_be_bypassed_by_approval() {
+        // Speedup 0.9x with margin 1.15x -> policy rejected offload
+        let dec_rejected = make_test_decision(true, true, true, true, 0.9, false);
+        let fp = dec_rejected.canonical_fingerprint(
+            "chunk_transform.v1",
+            50000,
+            10,
+            0x123,
+            1.0,
+            1.15,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let mut gate = PlanApprovalGate::new();
+
+        let res = verify_and_consume_approval::<std::io::Empty>(
+            &mut gate,
+            &dec_rejected,
+            &fp,
+            true,
+            true,
+            false,
+            None,
+        );
+        assert!(matches!(res, Err(ApprovalError::PolicyRejected(_))));
+    }
+
+    #[test]
+    fn test_local_only_skips_offload_approval_gate() {
+        // Unsafe phone constraints should not block a local-only execution on host
+        let dec_bad_phone = make_test_decision(false, false, false, false, 0.5, false);
+        let fp = dec_bad_phone.canonical_fingerprint(
+            "chunk_transform.v1",
+            50000,
+            10,
+            0x123,
+            1.0,
+            1.15,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let mut gate = PlanApprovalGate::new();
+
+        let res = verify_and_consume_approval::<std::io::Empty>(
+            &mut gate,
+            &dec_bad_phone,
+            &fp,
+            false,
+            false,
+            false,
+            None,
+        );
+        assert!(res.is_ok());
+    }
 }

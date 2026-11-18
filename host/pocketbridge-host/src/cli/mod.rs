@@ -1,5 +1,6 @@
 pub mod bench;
 pub mod connect;
+pub mod doctor;
 pub mod exec;
 pub mod fleet;
 pub mod model;
@@ -8,8 +9,8 @@ pub mod plugin;
 pub mod profile;
 pub mod run;
 
-use clap::Subcommand;
 use anyhow::Result;
+use clap::Subcommand;
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
@@ -59,6 +60,18 @@ pub enum Commands {
         /// Port for ADB forwarding
         #[arg(short, long, default_value_t = 9876)]
         port: u16,
+        /// Explicit operator approval for offload execution (required in non-interactive environments)
+        #[arg(long, short = 'y', default_value_t = false)]
+        approve: bool,
+    },
+    /// Run preflight system health diagnostics, ADB checks, and hardware audit (read-only)
+    Doctor {
+        /// Port for ADB worker communication
+        #[arg(short, long, default_value_t = 9876)]
+        port: u16,
+        /// Output diagnostic report as JSON
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
     /// Evaluate explainable scheduler recommendations without executing
     Plan {
@@ -86,6 +99,9 @@ pub enum Commands {
         /// Port for ADB forwarding
         #[arg(short, long, default_value_t = 9876)]
         port: u16,
+        /// Transport to benchmark: compare (default), aoa, adb, auto
+        #[arg(short = 't', long, default_value = "compare")]
+        transport: String,
     },
     /// Query and display hardware profiles of host and worker
     Profile {
@@ -119,6 +135,12 @@ pub enum Commands {
         /// Base port for ADB forwarding
         #[arg(short, long, default_value_t = 9876)]
         base_port: u16,
+        /// Cancel workload after specified milliseconds (for cancellation verification)
+        #[arg(long)]
+        cancel_after_ms: Option<u64>,
+        /// Include local host CPU as an active compute worker in the fleet
+        #[arg(long)]
+        include_host: bool,
     },
     /// Universal process partition proxy: divide any command between laptop and phone
     Exec {
@@ -134,6 +156,9 @@ pub enum Commands {
         /// Port for ADB forwarding
         #[arg(short, long, default_value_t = 9876)]
         port: u16,
+        /// Explicit operator approval for offload execution
+        #[arg(long, short = 'y', default_value_t = false)]
+        approve: bool,
         /// Command and arguments to execute
         #[arg(last = true, required = true)]
         command: Vec<String>,
@@ -168,6 +193,7 @@ pub async fn handle_command(cmd: Commands) -> Result<()> {
             host_load,
             margin,
             port,
+            approve,
         } => {
             run::execute(
                 &adapter,
@@ -184,13 +210,23 @@ pub async fn handle_command(cmd: Commands) -> Result<()> {
                 host_load,
                 margin,
                 port,
+                approve,
             )
             .await
         }
-        Commands::Plan { records, rounds, host_load, margin, port } => {
-            plan::run(records, rounds, host_load, margin, port).await
-        }
-        Commands::Bench { runs, port } => bench::run(runs, port).await,
+        Commands::Doctor { port, json } => doctor::run(port, json).await,
+        Commands::Plan {
+            records,
+            rounds,
+            host_load,
+            margin,
+            port,
+        } => plan::run(records, rounds, host_load, margin, port).await,
+        Commands::Bench {
+            runs,
+            port,
+            transport,
+        } => bench::run(runs, port, &transport).await,
         Commands::Profile { port } => profile::run(port).await,
         Commands::Connect { port } => connect::run(port).await,
         Commands::Fleet {
@@ -200,14 +236,39 @@ pub async fn handle_command(cmd: Commands) -> Result<()> {
             rounds,
             seed,
             base_port,
-        } => fleet::run(&adapter, records, chunks, rounds, seed, base_port).await,
+            cancel_after_ms,
+            include_host,
+        } => {
+            fleet::run(fleet::FleetRunOptions {
+                adapter_name: adapter,
+                records,
+                chunks_count: chunks,
+                rounds,
+                seed,
+                base_port,
+                cancel_after_ms,
+                include_host,
+            })
+            .await
+        }
         Commands::Exec {
             strategy,
             input_file,
             host_ratio,
             port,
+            approve,
             command,
-        } => exec::run(&command, &strategy, host_ratio, input_file.as_deref(), port).await,
+        } => {
+            exec::run(
+                &command,
+                &strategy,
+                host_ratio,
+                input_file.as_deref(),
+                port,
+                approve,
+            )
+            .await
+        }
         Commands::Plugin { action } => plugin::execute(action).await,
         Commands::Model { action } => match action {
             model::ModelCommands::Inspect { model } => model::inspect(&model),
@@ -215,9 +276,34 @@ pub async fn handle_command(cmd: Commands) -> Result<()> {
                 model,
                 host_ram_gb,
                 worker_ram_gb,
-            } => model::plan(&model, host_ram_gb, worker_ram_gb),
-            model::ModelCommands::Preflight { model, offline, port } => {
-                model::preflight(&model, offline, port).await
+                worker_ram_mb,
+                ctx_size,
+                json,
+                port,
+            } => model::plan(
+                &model,
+                host_ram_gb,
+                worker_ram_gb,
+                worker_ram_mb,
+                ctx_size,
+                json,
+                port,
+            ).await,
+            model::ModelCommands::Preflight {
+                model,
+                offline,
+                port,
+            } => model::preflight(&model, offline, port).await,
+            model::ModelCommands::Run {
+                model,
+                layers,
+                ctx_size,
+                prompt,
+                port,
+                fallback_script,
+            } => {
+                model::run_inference(&model, &layers, ctx_size, &prompt, port, fallback_script)
+                    .await
             }
         },
     }
