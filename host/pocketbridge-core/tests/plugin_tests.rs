@@ -176,3 +176,95 @@ fn test_plugin_checksum_verification() {
     assert!(err.unwrap_err().to_string().contains("SHA-256 verification failed"));
     assert!(!temp.path().join("corrupted-test-plugin").exists());
 }
+
+#[test]
+fn test_plugin_path_traversal_and_injection_rejection() {
+    let temp = tempdir().unwrap();
+    let manager = PluginManager::new(temp.path());
+
+    // Path traversal candidates
+    let malicious_ids = vec![
+        "../traversal",
+        "../../etc/passwd",
+        "/absolute/path",
+        "..",
+        ".",
+        "plugin/nested",
+        "plugin\\windows",
+        "plugin;rm -rf /",
+        "plugin`id`",
+        "plugin$(whoami)",
+        "plugin'quote",
+        "plugin\"quote",
+        "plugin with spaces",
+        "plugin\0nullbyte",
+    ];
+
+    for bad_id in malicious_ids {
+        // Direct validation rejection
+        let val_res = PluginManifest::validate_id(bad_id);
+        assert!(val_res.is_err(), "Expected ID '{}' to be rejected by validate_id", bad_id);
+
+        // Manager path resolution rejection
+        let dir_res = manager.plugin_dir_for(bad_id);
+        assert!(dir_res.is_err(), "Expected ID '{}' to be rejected by plugin_dir_for", bad_id);
+
+        // Manager install rejection
+        let bad_manifest = PluginManifest::new(
+            bad_id,
+            "Malicious Plugin",
+            "1.0.0",
+            "Malicious plugin testing path traversal",
+            PluginKind::Native,
+            "malicious.v1",
+        );
+        let inst_res = manager.install_manifest(&bad_manifest, None);
+        assert!(inst_res.is_err(), "Expected install_manifest to reject bad ID '{}'", bad_id);
+
+        // Catalog install rejection
+        let cat_res = manager.install_from_catalog(bad_id, 16384, None);
+        assert!(cat_res.is_err(), "Expected install_from_catalog to reject bad ID '{}'", bad_id);
+    }
+
+    // Invalid adapter IDs
+    let bad_adapters = vec![
+        "../adapter",
+        "adapter;rm",
+        "adapter/slashed",
+        "adapter with space",
+    ];
+    for bad_ad in bad_adapters {
+        let bad_manifest = PluginManifest::new(
+            "safe-plugin-id",
+            "Safe Name",
+            "1.0.0",
+            "Safe description",
+            PluginKind::Native,
+            bad_ad,
+        );
+        let inst_res = manager.install_manifest(&bad_manifest, None);
+        assert!(inst_res.is_err(), "Expected install_manifest to reject bad adapter ID '{}'", bad_ad);
+    }
+}
+
+#[test]
+fn test_plugin_manifest_boundary_validation() {
+    // Empty fields
+    let empty_id = PluginManifest::new("", "Name", "1.0.0", "Desc", PluginKind::Native, "adapter.v1");
+    assert!(empty_id.validate().is_err());
+
+    let empty_name = PluginManifest::new("valid-id", "", "1.0.0", "Desc", PluginKind::Native, "adapter.v1");
+    assert!(empty_name.validate().is_err());
+
+    let empty_version = PluginManifest::new("valid-id", "Name", "", "Desc", PluginKind::Native, "adapter.v1");
+    assert!(empty_version.validate().is_err());
+
+    // Oversized ID (> 64 chars)
+    let long_id = "a".repeat(65);
+    let long_manifest = PluginManifest::new(&long_id, "Name", "1.0.0", "Desc", PluginKind::Native, "adapter.v1");
+    assert!(long_manifest.validate().is_err());
+
+    // Valid alphanumeric and dash/underscore
+    let valid_manifest = PluginManifest::new("my-plugin_123", "Valid Plugin", "1.0.0", "Desc", PluginKind::Native, "my_adapter.v1");
+    assert!(valid_manifest.validate().is_ok());
+}

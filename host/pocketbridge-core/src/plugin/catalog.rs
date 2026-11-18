@@ -19,11 +19,11 @@ pub fn default_catalog() -> Vec<PluginManifest> {
                 min_worker_ram_mb: 128,
                 min_worker_storage_mb: 15,
             },
-            sha256: Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string()),
+            sha256: None,
             size_bytes: 1_250_000,
             host_entrypoint: Some("image_batch".to_string()),
             worker_entrypoint: Some("libimage_batch.so".to_string()),
-            download_url: Some("https://github.com/PocketBridge/pocketbridge-plugins/releases/download/v1.0.0/image-batch.tar.gz".to_string()),
+            download_url: None,
         },
         PluginManifest {
             id: "data-analytics".to_string(),
@@ -40,11 +40,11 @@ pub fn default_catalog() -> Vec<PluginManifest> {
                 min_worker_ram_mb: 64,
                 min_worker_storage_mb: 10,
             },
-            sha256: Some("f4b1c24298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852a111".to_string()),
+            sha256: None,
             size_bytes: 850_000,
             host_entrypoint: Some("data_analytics".to_string()),
             worker_entrypoint: Some("libdata_analytics.so".to_string()),
-            download_url: Some("https://github.com/PocketBridge/pocketbridge-plugins/releases/download/v1.0.0/data-analytics.tar.gz".to_string()),
+            download_url: None,
         },
     ]
 }

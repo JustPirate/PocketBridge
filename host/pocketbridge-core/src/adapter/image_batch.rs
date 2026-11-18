@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 use std::time::Instant;
 use super::traits::{AdapterExecutionResult, WorkloadAdapter};
 use crate::error::PocketBridgeError;
+use crate::fleet::work_stealing::AggregationError;
 
 pub const IMAGE_BATCH_ADAPTER_ID: &str = "image_batch.v1";
 
@@ -13,6 +14,8 @@ pub struct ImageBatchParams {
     pub height: u32,
     pub seed: u64,
     pub operation: String, // "grayscale_invert", "box_blur_3x3", "downscale_half"
+    #[serde(default)]
+    pub start_image_index: u32,
 }
 
 impl Default for ImageBatchParams {
@@ -23,6 +26,7 @@ impl Default for ImageBatchParams {
             height: 256,
             seed: 0xCAFEBABEDEADBEEF,
             operation: "grayscale_invert".to_string(),
+            start_image_index: 0,
         }
     }
 }
@@ -109,7 +113,8 @@ pub fn execute_image_batch(params: &ImageBatchParams) -> (String, usize) {
             s.spawn(move || {
                 let mut local_buf = Vec::new();
                 for img_idx in start_img..end_img {
-                    process_single_image(params, img_idx, &mut local_buf);
+                    let global_idx = params.start_image_index.wrapping_add(img_idx);
+                    process_single_image(params, global_idx, &mut local_buf);
                 }
                 *buf_slot = local_buf;
             });
@@ -136,9 +141,9 @@ pub fn process_single_image(params: &ImageBatchParams, img_idx: u32, out_buf: &m
     for y in 0..h {
         for x in 0..w {
             let idx = ((y * w + x) * 3) as usize;
-            raw_pixels[idx] = (((x * 131) ^ (y * 197) ^ (img_idx * 283) ^ (params.seed as u32)) % 256) as u8;
-            raw_pixels[idx + 1] = (((x * 173) ^ (y * 151) ^ (img_idx * 311) ^ ((params.seed >> 8) as u32)) % 256) as u8;
-            raw_pixels[idx + 2] = (((x * 199) ^ (y * 223) ^ (img_idx * 359) ^ ((params.seed >> 16) as u32)) % 256) as u8;
+            raw_pixels[idx] = (((x * 131) ^ (y * 197) ^ img_idx.wrapping_mul(283) ^ (params.seed as u32)) % 256) as u8;
+            raw_pixels[idx + 1] = (((x * 173) ^ (y * 151) ^ img_idx.wrapping_mul(311) ^ ((params.seed >> 8) as u32)) % 256) as u8;
+            raw_pixels[idx + 2] = (((x * 199) ^ (y * 223) ^ img_idx.wrapping_mul(359) ^ ((params.seed >> 16) as u32)) % 256) as u8;
         }
     }
 
@@ -208,3 +213,154 @@ pub fn process_single_image(params: &ImageBatchParams, img_idx: u32, out_buf: &m
         }
     }
 }
+
+/// Metadata describing a single processed image within an ImageBatchManifest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageItemManifest {
+    pub image_index: u32,
+    pub width: u32,
+    pub height: u32,
+    pub format: String, // "rgb8"
+    pub bytes_size: usize,
+    pub sha256: String,
+}
+
+/// Manifest describing the complete output of an image batch transformation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageBatchManifest {
+    pub total_images: u32,
+    pub width: u32,
+    pub height: u32,
+    pub format: String,
+    pub operation: String,
+    pub images: Vec<ImageItemManifest>,
+}
+
+/// Generates a complete ImageBatchManifest reference from parameters.
+pub fn generate_image_batch_manifest(params: &ImageBatchParams) -> ImageBatchManifest {
+    let (w, h) = match params.operation.as_str() {
+        "downscale_half" => (params.width / 2, params.height / 2),
+        _ => (params.width, params.height),
+    };
+    let bytes_per_image = (w * h * 3) as usize;
+    let mut images = Vec::with_capacity(params.image_count as usize);
+
+    for idx in 0..params.image_count {
+        let mut buf = Vec::with_capacity(bytes_per_image);
+        let global_idx = params.start_image_index.wrapping_add(idx);
+        process_single_image(params, global_idx, &mut buf);
+        let mut hasher = Sha256::new();
+        hasher.update(&buf);
+        let sha256 = format!("{:x}", hasher.finalize());
+
+        images.push(ImageItemManifest {
+            image_index: idx,
+            width: w,
+            height: h,
+            format: "rgb8".to_string(),
+            bytes_size: buf.len(),
+            sha256,
+        });
+    }
+
+    ImageBatchManifest {
+        total_images: params.image_count,
+        width: w,
+        height: h,
+        format: "rgb8".to_string(),
+        operation: params.operation.clone(),
+        images,
+    }
+}
+
+/// Validate image_batch manifest across total count, dimensions, formats, and per-image digests.
+pub fn validate_image_batch_manifest(
+    manifest: &ImageBatchManifest,
+    expected_params: &ImageBatchParams,
+) -> Result<(), AggregationError> {
+    if manifest.total_images != expected_params.image_count {
+        return Err(AggregationError::ManifestError(format!(
+            "Total images mismatch: expected {}, got {}",
+            expected_params.image_count, manifest.total_images
+        )));
+    }
+
+    let (expected_w, expected_h) = match expected_params.operation.as_str() {
+        "downscale_half" => (expected_params.width / 2, expected_params.height / 2),
+        _ => (expected_params.width, expected_params.height),
+    };
+
+    if manifest.width != expected_w || manifest.height != expected_h {
+        return Err(AggregationError::ManifestError(format!(
+            "Image dimensions mismatch: expected {}x{}, got {}x{}",
+            expected_w, expected_h, manifest.width, manifest.height
+        )));
+    }
+
+    if manifest.format != "rgb8" {
+        return Err(AggregationError::ManifestError(format!(
+            "Format mismatch: expected 'rgb8', got '{}'",
+            manifest.format
+        )));
+    }
+
+    if manifest.operation != expected_params.operation {
+        return Err(AggregationError::ManifestError(format!(
+            "Operation mismatch: expected '{}', got '{}'",
+            expected_params.operation, manifest.operation
+        )));
+    }
+
+    if manifest.images.len() != expected_params.image_count as usize {
+        return Err(AggregationError::ManifestError(format!(
+            "Manifest image items count {} != expected {}",
+            manifest.images.len(), expected_params.image_count
+        )));
+    }
+
+    // Verify per-image transform digests against reference generator
+    let expected_bytes_per_image = (expected_w * expected_h * 3) as usize;
+    for (idx, item) in manifest.images.iter().enumerate() {
+        if item.image_index != idx as u32 {
+            return Err(AggregationError::ManifestError(format!(
+                "Non-contiguous image index: expected {}, got {}",
+                idx, item.image_index
+            )));
+        }
+        if item.format != "rgb8" {
+            return Err(AggregationError::ManifestError(format!(
+                "Image {} format mismatch: expected 'rgb8', got '{}'",
+                idx, item.format
+            )));
+        }
+        if item.width != expected_w || item.height != expected_h {
+            return Err(AggregationError::ManifestError(format!(
+                "Image {} dimensions mismatch: expected {}x{}, got {}x{}",
+                idx, expected_w, expected_h, item.width, item.height
+            )));
+        }
+        if item.bytes_size != expected_bytes_per_image {
+            return Err(AggregationError::ManifestError(format!(
+                "Image {} byte size mismatch: expected {}, got {}",
+                idx, expected_bytes_per_image, item.bytes_size
+            )));
+        }
+
+        let global_idx = expected_params.start_image_index.wrapping_add(idx as u32);
+        let mut ref_buf = Vec::with_capacity(expected_bytes_per_image);
+        process_single_image(expected_params, global_idx, &mut ref_buf);
+        let mut img_hasher = Sha256::new();
+        img_hasher.update(&ref_buf);
+        let expected_sha = format!("{:x}", img_hasher.finalize());
+
+        if item.sha256 != expected_sha {
+            return Err(AggregationError::ManifestError(format!(
+                "Per-image digest mismatch on image {}: got {}, expected {}",
+                idx, item.sha256, expected_sha
+            )));
+        }
+    }
+
+    Ok(())
+}
+

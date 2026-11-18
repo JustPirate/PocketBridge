@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use crate::error::PocketBridgeError;
 
 /// Hardware and runtime requirements for a plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +36,7 @@ pub enum PluginKind {
 }
 
 /// Strict, non-interchangeable capability classification for workloads and plugins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilityStatus {
     /// Functionality is implemented and executable in code.
@@ -45,19 +46,12 @@ pub enum CapabilityStatus {
     /// Functionality has reproducible empirical benchmark results and validation.
     BenchmarkVerified,
     /// Implemented but still experimental / subject to validation.
+    #[default]
     Experimental,
-    /// Execution is simulated or a synthetic stress kernel; not real production processing.
-    Simulated,
     /// Partial scaffolding without an operational end-to-end execution path.
     Scaffolded,
     /// Planned roadmap capability; not implemented yet.
     Planned,
-}
-
-impl Default for CapabilityStatus {
-    fn default() -> Self {
-        Self::Experimental
-    }
 }
 
 impl std::fmt::Display for CapabilityStatus {
@@ -67,7 +61,6 @@ impl std::fmt::Display for CapabilityStatus {
             Self::HardwareTested => write!(f, "Hardware-tested"),
             Self::BenchmarkVerified => write!(f, "Benchmark-verified"),
             Self::Experimental => write!(f, "Experimental"),
-            Self::Simulated => write!(f, "Simulated"),
             Self::Scaffolded => write!(f, "Scaffolded"),
             Self::Planned => write!(f, "Planned"),
         }
@@ -141,5 +134,60 @@ impl PluginManifest {
             worker_entrypoint: None,
             download_url: None,
         }
+    }
+
+    /// Validate manifest fields to protect against path traversal and command injection.
+    pub fn validate(&self) -> Result<(), PocketBridgeError> {
+        Self::validate_id(&self.id)?;
+        Self::validate_adapter_id(&self.adapter_id)?;
+        if self.name.trim().is_empty() {
+            return Err(PocketBridgeError::PluginError("Plugin name cannot be empty".to_string()));
+        }
+        if self.version.trim().is_empty() {
+            return Err(PocketBridgeError::PluginError("Plugin version cannot be empty".to_string()));
+        }
+        Ok(())
+    }
+
+    /// Validate a plugin ID (must be non-empty, max 64 chars, alphanumeric, '-' or '_').
+    pub fn validate_id(id: &str) -> Result<(), PocketBridgeError> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err(PocketBridgeError::PluginError("Plugin ID cannot be empty".to_string()));
+        }
+        if trimmed.len() > 64 {
+            return Err(PocketBridgeError::PluginError(format!(
+                "Plugin ID '{}' exceeds maximum allowed length of 64 characters",
+                id
+            )));
+        }
+        if !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(PocketBridgeError::PluginError(format!(
+                "Invalid plugin ID '{}': only alphanumeric characters, '-', and '_' are allowed (path traversal and injection characters are strictly rejected)",
+                id
+            )));
+        }
+        Ok(())
+    }
+
+    /// Validate an adapter ID (must be non-empty, max 64 chars, alphanumeric, '-', '_', or '.').
+    pub fn validate_adapter_id(adapter_id: &str) -> Result<(), PocketBridgeError> {
+        let trimmed = adapter_id.trim();
+        if trimmed.is_empty() {
+            return Err(PocketBridgeError::PluginError("Adapter ID cannot be empty".to_string()));
+        }
+        if trimmed.len() > 64 {
+            return Err(PocketBridgeError::PluginError(format!(
+                "Adapter ID '{}' exceeds maximum allowed length of 64 characters",
+                adapter_id
+            )));
+        }
+        if !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+            return Err(PocketBridgeError::PluginError(format!(
+                "Invalid adapter ID '{}': only alphanumeric characters, '-', '_', and '.' are allowed",
+                adapter_id
+            )));
+        }
+        Ok(())
     }
 }

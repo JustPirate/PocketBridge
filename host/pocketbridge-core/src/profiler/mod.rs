@@ -34,10 +34,14 @@ pub async fn collect_host_profile() -> Result<DeviceProfile, PocketBridgeError> 
     // Root filesystem storage stats via df
     let (storage_total, storage_available) = get_disk_stats("/").await;
 
+    let os_name = detect_host_os_name().await;
+    let (host_bat, host_charging) = detect_host_battery().await;
+    let host_thermal = detect_host_temperature().await.map(|deg| format!("{:.1} °C", deg));
+
     Ok(DeviceProfile {
         role: "host".into(),
         hostname,
-        os: "Arch Linux".into(),
+        os: os_name,
         os_version: kernel_version,
         architecture: std::env::consts::ARCH.to_string(),
         cpu_model,
@@ -50,9 +54,9 @@ pub async fn collect_host_profile() -> Result<DeviceProfile, PocketBridgeError> 
         android_api_level: None,
         device_model: None,
         soc: None,
-        battery_percent: None,
-        battery_charging: None,
-        thermal_status: None,
+        battery_percent: host_bat,
+        battery_charging: host_charging,
+        thermal_status: host_thermal,
     })
 }
 
@@ -159,6 +163,12 @@ pub fn build_worker_profile_from_props(props: &HashMap<String, String>) -> Devic
         .cloned()
         .unwrap_or_else(|| "aarch64".to_string());
 
+    let cpu_cores = props
+        .get("PB_CPU_CORES")
+        .or_else(|| props.get("ro.cpu.cores"))
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+
     DeviceProfile {
         role: "worker".into(),
         hostname: props.get("net.hostname").cloned(),
@@ -166,23 +176,136 @@ pub fn build_worker_profile_from_props(props: &HashMap<String, String>) -> Devic
         os_version: format!("Android {}", android_version),
         architecture: arch,
         cpu_model: soc.clone().unwrap_or_else(|| "ARM64".into()),
-        cpu_cores: 8, // Typical mobile flagship; verified in app
+        cpu_cores,
         ram_total_bytes: props
             .get("PB_MEM_TOTAL_BYTES")
             .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(8 * 1024 * 1024 * 1024), // Fallback: 8 GB typical modern flagship
-        ram_available_bytes: None,
+            .unwrap_or(0),
+        ram_available_bytes: props
+            .get("PB_MEM_AVAIL_BYTES")
+            .and_then(|v| v.parse::<u64>().ok()),
         gpu: None,
         storage_total_bytes: None,
         storage_available_bytes: props
             .get("PB_STORAGE_AVAIL_BYTES")
-            .and_then(|v| v.parse::<u64>().ok())
-            .or(Some(32 * 1024 * 1024 * 1024)), // Fallback: 32 GB typical storage
+            .and_then(|v| v.parse::<u64>().ok()),
         android_api_level: api_level,
         device_model,
         soc,
         battery_percent: None,
         battery_charging: None,
         thermal_status: None,
+    }
+}
+
+async fn detect_host_os_name() -> String {
+    if let Ok(content) = fs::read_to_string("/etc/os-release").await {
+        for line in content.lines() {
+            if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
+                return val.trim_matches('"').to_string();
+            }
+        }
+        for line in content.lines() {
+            if let Some(val) = line.strip_prefix("NAME=") {
+                return val.trim_matches('"').to_string();
+            }
+        }
+    }
+    match std::env::consts::OS {
+        "linux" => "Linux".to_string(),
+        "macos" => "macOS".to_string(),
+        "windows" => "Windows".to_string(),
+        other => other.to_string(),
+    }
+}
+
+async fn detect_host_battery() -> (Option<u8>, Option<bool>) {
+    if let Ok(mut entries) = tokio::fs::read_dir("/sys/class/power_supply").await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("BAT") {
+                let cap_path = entry.path().join("capacity");
+                let status_path = entry.path().join("status");
+                let cap = fs::read_to_string(cap_path)
+                    .await
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u8>().ok());
+                let charging = fs::read_to_string(status_path)
+                    .await
+                    .ok()
+                    .map(|s| s.trim().eq_ignore_ascii_case("Charging"));
+                if cap.is_some() {
+                    return (cap, charging);
+                }
+            }
+        }
+    }
+    (None, None)
+}
+
+async fn detect_host_temperature() -> Option<f64> {
+    for zone in [
+        "/sys/class/thermal/thermal_zone0/temp",
+        "/sys/class/thermal/thermal_zone1/temp",
+    ] {
+        if let Ok(s) = fs::read_to_string(zone).await {
+            if let Ok(milli) = s.trim().parse::<f64>() {
+                if milli > 0.0 {
+                    return Some(milli / 1000.0);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn test_worker_profile_from_empty_props_does_not_fabricate() {
+        let props = HashMap::new();
+        let profile = build_worker_profile_from_props(&props);
+        assert_eq!(profile.ram_total_bytes, 0);
+        assert_eq!(DeviceProfile::format_ram(profile.ram_total_bytes), "N/A");
+        assert_eq!(profile.storage_available_bytes, None);
+        assert_eq!(profile.cpu_cores, 0);
+        assert_eq!(profile.device_model, None);
+        assert_eq!(profile.soc, None);
+        assert_eq!(profile.battery_percent, None);
+    }
+
+    #[test]
+    fn test_worker_profile_respects_measured_hardware_props() {
+        let mut props = HashMap::new();
+        props.insert("ro.product.manufacturer".to_string(), "Google".to_string());
+        props.insert("ro.product.model".to_string(), "Pixel 8".to_string());
+        props.insert(
+            "PB_MEM_TOTAL_BYTES".to_string(),
+            (8 * 1024 * 1024 * 1024u64).to_string(),
+        );
+        props.insert(
+            "PB_STORAGE_AVAIL_BYTES".to_string(),
+            (64 * 1024 * 1024 * 1024u64).to_string(),
+        );
+        props.insert("PB_CPU_CORES".to_string(), "8".to_string());
+
+        let profile = build_worker_profile_from_props(&props);
+        assert_eq!(profile.device_model.as_deref(), Some("Google Pixel 8"));
+        assert_eq!(profile.ram_total_bytes, 8 * 1024 * 1024 * 1024);
+        assert_eq!(DeviceProfile::format_ram(profile.ram_total_bytes), "8.00 GB");
+        assert_eq!(
+            profile.storage_available_bytes,
+            Some(64 * 1024 * 1024 * 1024)
+        );
+        assert_eq!(profile.cpu_cores, 8);
+    }
+
+    #[tokio::test]
+    async fn test_detect_host_os_name_non_empty() {
+        let os = detect_host_os_name().await;
+        assert!(!os.is_empty());
     }
 }

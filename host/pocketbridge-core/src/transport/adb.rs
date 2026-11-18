@@ -1,38 +1,87 @@
 use std::collections::HashMap;
+use std::sync::Once;
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tracing::{debug, info, warn};
 use crate::error::PocketBridgeError;
 
 pub const DEFAULT_PORT: u16 = 9876;
+pub const DEFAULT_ADB_DIR: &str = "/home/pirate/Android/platform-tools";
+
+static INIT_PATH: Once = Once::new();
+
+/// Ensure Android platform-tools is available on PATH so ADB invocations never fail with NotFound.
+pub fn ensure_adb_on_path() {
+    INIT_PATH.call_once(|| {
+        let current_path = std::env::var("PATH").unwrap_or_default();
+        let adb_dir = DEFAULT_ADB_DIR;
+        if !current_path.split(':').any(|p| p == adb_dir) && std::path::Path::new(adb_dir).exists() {
+            let new_path = format!("{adb_dir}:{current_path}");
+            std::env::set_var("PATH", new_path);
+        }
+    });
+}
 
 #[derive(Debug, Clone)]
 pub struct AdbTransport {
     port: u16,
+    device_serial: Option<String>,
 }
 
 impl Default for AdbTransport {
     fn default() -> Self {
-        Self { port: DEFAULT_PORT }
+        ensure_adb_on_path();
+        Self {
+            port: DEFAULT_PORT,
+            device_serial: None,
+        }
     }
 }
 
 impl AdbTransport {
     pub fn new(port: u16) -> Self {
-        Self { port }
+        ensure_adb_on_path();
+        Self {
+            port,
+            device_serial: None,
+        }
+    }
+
+    pub fn with_device(port: u16, serial: impl Into<String>) -> Self {
+        ensure_adb_on_path();
+        Self {
+            port,
+            device_serial: Some(serial.into()),
+        }
     }
 
     pub fn port(&self) -> u16 {
         self.port
     }
 
+    pub fn device_serial(&self) -> Option<&str> {
+        self.device_serial.as_deref()
+    }
+
+    pub fn set_device_serial(&mut self, serial: impl Into<String>) {
+        self.device_serial = Some(serial.into());
+    }
+
+    /// Check if ADB is installed and return list of attached devices.
     /// Check if ADB is installed and return list of attached devices.
     pub async fn list_devices(&self) -> Result<Vec<String>, PocketBridgeError> {
-        let output = Command::new("adb")
+        let output = match Command::new("adb")
             .args(["devices", "-l"])
             .output()
             .await
-            .map_err(|e| PocketBridgeError::AdbError(format!("Failed to execute adb: {e}")))?;
+        {
+            Ok(o) => o,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                warn!("ADB binary not found on PATH; 0 devices discovered");
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(PocketBridgeError::AdbError(format!("Failed to execute adb: {e}"))),
+        };
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -40,34 +89,99 @@ impl AdbTransport {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(Self::parse_devices_output(&stdout))
+    }
+
+    /// Parse stdout lines from `adb devices -l` into a list of authorized device serials.
+    pub fn parse_devices_output(stdout: &str) -> Vec<String> {
         let mut devices = Vec::new();
-        for line in stdout.lines().skip(1) {
+        for line in stdout.lines() {
             let trimmed = line.trim();
-            if !trimmed.is_empty() && trimmed.contains("device") && !trimmed.starts_with('*') {
-                devices.push(trimmed.to_string());
+            if trimmed.is_empty()
+                || trimmed.starts_with('*')
+                || trimmed.starts_with("List of devices")
+                || trimmed.starts_with("error:")
+                || trimmed.starts_with("adb:")
+                || trimmed.starts_with("warning:")
+            {
+                continue;
+            }
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            if parts.len() >= 2 && parts[1] == "device" && !parts[0].ends_with(':') {
+                devices.push(parts[0].to_string());
             }
         }
-        Ok(devices)
+        devices
     }
 
-    /// Check if at least one authorized device is connected.
-    pub async fn check_device(&self) -> Result<String, PocketBridgeError> {
+    /// Resolve the authoritative target device serial.
+    /// If an explicit serial is configured on this transport, verify that the device is
+    /// present and authorized, returning an explicit error if missing/unauthorized.
+    /// If no serial was configured:
+    /// - If exactly 1 device is attached, unambiguously select it.
+    /// - If 0 devices are attached, return an error.
+    /// - If > 1 devices are attached:
+    ///   - Use ANDROID_SERIAL if set and matching an attached device as secondary fallback.
+    ///   - Otherwise, return an explicit error rejecting ambiguous target dispatch.
+    pub async fn resolve_target_device(&self) -> Result<String, PocketBridgeError> {
         let devices = self.list_devices().await?;
-        if devices.is_empty() {
-            return Err(PocketBridgeError::AdbError(
+        Self::select_target_device(
+            &devices,
+            self.device_serial.as_deref(),
+            std::env::var("ANDROID_SERIAL").ok().as_deref(),
+        )
+    }
+
+    /// Pure device selection logic given the attached devices, configured serial, and env serial.
+    pub fn select_target_device(
+        devices: &[String],
+        target_serial: Option<&str>,
+        env_serial: Option<&str>,
+    ) -> Result<String, PocketBridgeError> {
+        if let Some(target) = target_serial {
+            if devices.iter().any(|d| d == target) {
+                Ok(target.to_string())
+            } else {
+                Err(PocketBridgeError::AdbError(format!(
+                    "Target ADB device '{target}' is disconnected, not found, or unauthorized. Attached devices: {:?}",
+                    devices
+                )))
+            }
+        } else if devices.is_empty() {
+            Err(PocketBridgeError::AdbError(
                 "No connected ADB devices found. Ensure USB debugging is enabled on your phone."
                     .into(),
-            ));
+            ))
+        } else if devices.len() == 1 {
+            Ok(devices[0].clone())
+        } else {
+            if let Some(env) = env_serial {
+                if !env.is_empty() && devices.iter().any(|d| d == env) {
+                    return Ok(env.to_string());
+                }
+            }
+            Err(PocketBridgeError::AdbError(format!(
+                "Ambiguous ADB target: multiple devices connected ({:?}). Please specify target device serial explicitly with --device or in AdbTransport.",
+                devices
+            )))
         }
-        info!("Found ADB device: {}", devices[0]);
-        Ok(devices[0].clone())
     }
 
-    /// Run `adb forward tcp:<port> tcp:<port>`
+    /// Check if target authorized device is connected, returning its serial.
+    pub async fn check_device(&self) -> Result<String, PocketBridgeError> {
+        let dev = self.resolve_target_device().await?;
+        info!("Found ADB device: {}", dev);
+        Ok(dev)
+    }
+
+    /// Run `adb -s <serial> forward tcp:<port> tcp:<port>`
     pub async fn setup_forwarding(&self) -> Result<(), PocketBridgeError> {
-        debug!("Configuring ADB port forwarding on port {}", self.port);
+        let serial = self.resolve_target_device().await?;
+        debug!("Configuring ADB port forwarding on port {} for device {}", self.port, serial);
         let output = Command::new("adb")
             .args([
+                "-s",
+                &serial,
                 "forward",
                 &format!("tcp:{}", self.port),
                 &format!("tcp:{}", self.port),
@@ -79,17 +193,22 @@ impl AdbTransport {
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(PocketBridgeError::AdbError(format!(
-                "adb forward failed: {stderr}"
+                "adb forward failed for device {serial}: {stderr}"
             )));
         }
-        info!("ADB forwarding established: 127.0.0.1:{} -> device:{}", self.port, self.port);
+        info!("ADB forwarding established: 127.0.0.1:{} -> device[{}]:{}", self.port, serial, self.port);
         Ok(())
     }
 
-    /// Remove ADB port forwarding.
+    /// Remove ADB port forwarding for target device.
     pub async fn remove_forwarding(&self) -> Result<(), PocketBridgeError> {
-        let output = Command::new("adb")
-            .args(["forward", "--remove", &format!("tcp:{}", self.port)])
+        let mut cmd = Command::new("adb");
+        if let Ok(serial) = self.resolve_target_device().await {
+            cmd.args(["-s", &serial]);
+        }
+        cmd.args(["forward", "--remove", &format!("tcp:{}", self.port)]);
+
+        let output = cmd
             .output()
             .await
             .map_err(|e| PocketBridgeError::AdbError(format!("Failed to remove adb forward: {e}")))?;
@@ -112,13 +231,14 @@ impl AdbTransport {
         })
     }
 
-    /// Query device properties via `adb shell getprop` as supplementary profiler info.
+    /// Query device properties via `adb -s <serial> shell getprop` as supplementary profiler info.
     pub async fn query_getprop(&self) -> Result<HashMap<String, String>, PocketBridgeError> {
+        let serial = self.resolve_target_device().await?;
         let output = Command::new("adb")
-            .args(["shell", "getprop"])
+            .args(["-s", &serial, "shell", "getprop"])
             .output()
             .await
-            .map_err(|e| PocketBridgeError::AdbError(format!("adb shell getprop failed: {e}")))?;
+            .map_err(|e| PocketBridgeError::AdbError(format!("adb -s {serial} shell getprop failed: {e}")))?;
 
         let mut props = HashMap::new();
         if output.status.success() {
@@ -138,8 +258,9 @@ impl AdbTransport {
 
     /// Query total RAM in bytes from /proc/meminfo over ADB
     pub async fn query_mem_total_bytes(&self) -> Option<u64> {
+        let serial = self.resolve_target_device().await.ok()?;
         let output = Command::new("adb")
-            .args(["shell", "cat /proc/meminfo"])
+            .args(["-s", &serial, "shell", "cat /proc/meminfo"])
             .output()
             .await
             .ok()?;
@@ -161,8 +282,9 @@ impl AdbTransport {
 
     /// Query available storage in bytes from df /data over ADB
     pub async fn query_storage_available_bytes(&self) -> Option<u64> {
+        let serial = self.resolve_target_device().await.ok()?;
         let output = Command::new("adb")
-            .args(["shell", "df -k /data"])
+            .args(["-s", &serial, "shell", "df -k /data"])
             .output()
             .await
             .ok()?;
@@ -182,15 +304,16 @@ impl AdbTransport {
 
     /// Query detailed memory info from /proc/meminfo over ADB
     pub async fn query_meminfo(&self) -> Result<DeviceMemoryInfo, PocketBridgeError> {
+        let serial = self.resolve_target_device().await?;
         let output = Command::new("adb")
-            .args(["shell", "cat /proc/meminfo"])
+            .args(["-s", &serial, "shell", "cat /proc/meminfo"])
             .output()
             .await
-            .map_err(|e| PocketBridgeError::AdbError(format!("Failed to query /proc/meminfo: {e}")))?;
+            .map_err(|e| PocketBridgeError::AdbError(format!("Failed to query /proc/meminfo for device {serial}: {e}")))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(PocketBridgeError::AdbError(format!("cat /proc/meminfo failed: {stderr}")));
+            return Err(PocketBridgeError::AdbError(format!("cat /proc/meminfo failed for device {serial}: {stderr}")));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -224,15 +347,16 @@ impl AdbTransport {
 
     /// Query battery level, battery temperature (in Celsius), and charging state from dumpsys battery over ADB
     pub async fn query_battery(&self) -> Result<(u32, f32, bool), PocketBridgeError> {
+        let serial = self.resolve_target_device().await?;
         let output = Command::new("adb")
-            .args(["shell", "dumpsys battery"])
+            .args(["-s", &serial, "shell", "dumpsys battery"])
             .output()
             .await
-            .map_err(|e| PocketBridgeError::AdbError(format!("Failed to query dumpsys battery: {e}")))?;
+            .map_err(|e| PocketBridgeError::AdbError(format!("Failed to query dumpsys battery for device {serial}: {e}")))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(PocketBridgeError::AdbError(format!("dumpsys battery failed: {stderr}")));
+            return Err(PocketBridgeError::AdbError(format!("dumpsys battery failed for device {serial}: {stderr}")));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -274,4 +398,108 @@ pub struct DeviceMemoryInfo {
     pub available_bytes: u64,
     pub swap_total_bytes: u64,
     pub swap_free_bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_adb_transport_serial_configuration() {
+        let mut transport = AdbTransport::new(9876);
+        assert_eq!(transport.port(), 9876);
+        assert_eq!(transport.device_serial(), None);
+
+        transport.set_device_serial("DEVICE_SERIAL_XYZ");
+        assert_eq!(transport.device_serial(), Some("DEVICE_SERIAL_XYZ"));
+
+        let explicit = AdbTransport::with_device(9877, "DEVICE_ABC");
+        assert_eq!(explicit.port(), 9877);
+        assert_eq!(explicit.device_serial(), Some("DEVICE_ABC"));
+    }
+
+    #[test]
+    fn test_parse_devices_output_standard() {
+        let stdout = "List of devices attached\n\
+                      PHONE_SERIAL_123       device usb:1-1 product:dm3q model:SM_S928B device:dm3q transport_id:1\n\
+                      * daemon not running; starting now at tcp:5037\n\
+                      * daemon started successfully\n";
+        let parsed = AdbTransport::parse_devices_output(stdout);
+        assert_eq!(parsed, vec!["PHONE_SERIAL_123"]);
+    }
+
+    #[test]
+    fn test_parse_devices_output_empty_and_offline() {
+        let stdout = "List of devices attached\n\
+                      EMULATOR_PORT_5554     offline\n\
+                      UNAUTH_DEVICE          unauthorized\n";
+        let parsed = AdbTransport::parse_devices_output(stdout);
+        assert!(parsed.is_empty());
+    }
+
+    #[test]
+    fn test_select_target_device_zero_devices() {
+        let devs: Vec<String> = vec![];
+        let res = AdbTransport::select_target_device(&devs, None, None);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().to_string().contains("No connected ADB devices found"));
+    }
+
+    #[test]
+    fn test_select_target_device_single() {
+        let devs = vec!["PHONE_123".to_string()];
+        let res = AdbTransport::select_target_device(&devs, None, None);
+        assert_eq!(res.unwrap(), "PHONE_123");
+    }
+
+    #[test]
+    fn test_select_target_device_ambiguous_two() {
+        let devs = vec!["DEV_A".to_string(), "DEV_B".to_string()];
+        let res = AdbTransport::select_target_device(&devs, None, None);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().to_string().contains("Ambiguous ADB target"));
+    }
+
+    #[test]
+    fn test_select_target_device_env_serial_fallback() {
+        let devs = vec!["DEV_A".to_string(), "DEV_B".to_string()];
+        let res = AdbTransport::select_target_device(&devs, None, Some("DEV_B"));
+        assert_eq!(res.unwrap(), "DEV_B");
+    }
+
+    #[test]
+    fn test_select_target_device_explicit_target_matches() {
+        let devs = vec!["DEV_A".to_string(), "DEV_B".to_string()];
+        let res = AdbTransport::select_target_device(&devs, Some("DEV_B"), None);
+        assert_eq!(res.unwrap(), "DEV_B");
+    }
+
+    #[test]
+    fn test_select_target_device_explicit_target_missing() {
+        let devs = vec!["DEV_A".to_string()];
+        let res = AdbTransport::select_target_device(&devs, Some("UNKNOWN_DEV"), None);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().to_string().contains("Target ADB device 'UNKNOWN_DEV' is disconnected"));
+    }
+
+    #[tokio::test]
+    async fn test_real_adb_list_devices_truthful_offline() {
+        let transport = AdbTransport::default();
+        let devices = transport.list_devices().await;
+        assert!(devices.is_ok(), "list_devices should succeed or return empty list when adb is not running");
+        if devices.unwrap().is_empty() {
+            let res = transport.resolve_target_device().await;
+            assert!(res.is_err());
+            assert!(res.unwrap_err().to_string().contains("No connected ADB devices found"));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_real_adb_hardware_telemetry_offline_truthful() {
+        let transport = AdbTransport::with_device(9876, "NON_EXISTENT_DEVICE_12345");
+        assert_eq!(transport.query_mem_total_bytes().await, None);
+        assert_eq!(transport.query_storage_available_bytes().await, None);
+        assert!(transport.query_meminfo().await.is_err());
+        assert!(transport.query_battery().await.is_err());
+    }
 }

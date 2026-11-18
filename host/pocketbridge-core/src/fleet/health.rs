@@ -3,9 +3,9 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
-use crate::protocol::{read_envelope, write_envelope, Envelope, HeartbeatPayload, MessageKind};
 use super::manager::{FleetManager, WorkerNodeState};
 use super::work_stealing::FleetWorkQueue;
+use crate::protocol::{read_envelope, write_envelope, Envelope, HeartbeatPayload, MessageKind};
 
 pub struct FleetHealthMonitor;
 
@@ -48,21 +48,55 @@ impl FleetHealthMonitor {
         let mut recovered_chunks = 0;
 
         for node in &mut fleet.nodes {
-            if node.state == WorkerNodeState::Failed || node.state == WorkerNodeState::Disconnected {
+            if node.is_local()
+                || node.state == WorkerNodeState::Failed
+                || node.state == WorkerNodeState::Disconnected
+            {
                 continue;
             }
 
             let is_alive = Self::check_node_liveness(node.port, timeout_duration).await;
             if !is_alive {
-                warn!("Worker node {} (port {}) is unresponsive. Initiating failover.", node.serial, node.port);
+                warn!(
+                    "Worker node {} (port {}) is unresponsive. Initiating failover.",
+                    node.serial, node.port
+                );
                 node.state = WorkerNodeState::Disconnected;
                 node.failed_chunks += 1;
                 let requeued = queue.fail_worker_chunks(&node.serial);
                 recovered_chunks += requeued;
-                debug!("Recovered {} orphaned chunks from failed worker {}", requeued, node.serial);
+                debug!(
+                    "Recovered {} orphaned chunks from failed worker {}",
+                    requeued, node.serial
+                );
             }
         }
 
         recovered_chunks
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_audit_fleet_health_skips_local_node() {
+        let mut fleet = FleetManager::new(9876);
+        fleet.register_local_node_sync(None, 4, "Local Host CPU".to_string());
+        let mut queue = FleetWorkQueue::new();
+
+        let recovered = FleetHealthMonitor::audit_fleet_health(
+            &mut fleet,
+            &mut queue,
+            Duration::from_millis(10),
+        )
+        .await;
+
+        assert_eq!(recovered, 0);
+        let local = fleet.local_node().expect("local node exists");
+        assert_eq!(local.state, WorkerNodeState::Connected);
+        assert_eq!(local.failed_chunks, 0);
+    }
+}
+

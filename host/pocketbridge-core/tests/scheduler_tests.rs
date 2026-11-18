@@ -2,37 +2,22 @@ use pocketbridge_core::{
     CostModel, DeviceProfile, ExecutionTarget, Scheduler, SchedulerConfig,
 };
 
-fn create_mock_worker_profile(
-    battery_percent: Option<u8>,
-    battery_charging: Option<bool>,
-    thermal_status: Option<String>,
-) -> DeviceProfile {
-    DeviceProfile {
-        role: "worker".into(),
-        hostname: None,
-        os: "Android".into(),
-        os_version: "Android 17".into(),
-        architecture: "arm64-v8a".into(),
-        cpu_model: "Snapdragon 8 Elite".into(),
-        cpu_cores: 8,
-        ram_total_bytes: 12 * 1024 * 1024 * 1024,
-        ram_available_bytes: Some(6 * 1024 * 1024 * 1024),
-        gpu: None,
-        storage_total_bytes: None,
-        storage_available_bytes: None,
-        android_api_level: Some(37),
-        device_model: Some("Samsung Galaxy S25 Ultra".into()),
-        soc: Some("SM8750".into()),
-        battery_percent,
-        battery_charging,
-        thermal_status,
-    }
+async fn base_worker_profile() -> DeviceProfile {
+    let mut profile = pocketbridge_core::profiler::collect_host_profile()
+        .await
+        .expect("collect real host profile");
+    profile.role = "worker".into();
+    profile.ram_available_bytes = Some(profile.ram_total_bytes / 2);
+    profile
 }
 
-#[test]
-fn test_scheduler_speedup_evaluation() {
+#[tokio::test]
+async fn test_scheduler_speedup_evaluation() {
     let scheduler = Scheduler::default();
-    let worker_profile = create_mock_worker_profile(Some(85), Some(true), Some("none".into()));
+    let mut worker_profile = base_worker_profile().await;
+    worker_profile.battery_percent = Some(85);
+    worker_profile.battery_charging = Some(true);
+    worker_profile.thermal_status = Some("none".into());
 
     // When laptop is idle, local compute is faster for small/medium jobs
     let decision = scheduler.evaluate_task(
@@ -50,11 +35,14 @@ fn test_scheduler_speedup_evaluation() {
     assert!(decision.decision_reason.contains("Keep on local host"));
 }
 
-#[test]
-fn test_scheduler_battery_rejection() {
+#[tokio::test]
+async fn test_scheduler_battery_rejection() {
     let scheduler = Scheduler::default();
     // 14% battery and discharging
-    let worker_profile = create_mock_worker_profile(Some(14), Some(false), Some("none".into()));
+    let mut worker_profile = base_worker_profile().await;
+    worker_profile.battery_percent = Some(14);
+    worker_profile.battery_charging = Some(false);
+    worker_profile.thermal_status = Some("none".into());
 
     let decision = scheduler.evaluate_task(
         500_000,
@@ -71,11 +59,14 @@ fn test_scheduler_battery_rejection() {
     assert!(decision.decision_reason.contains("Phone battery is low"));
 }
 
-#[test]
-fn test_scheduler_battery_charging_ok() {
+#[tokio::test]
+async fn test_scheduler_battery_charging_ok() {
     let scheduler = Scheduler::default();
     // 14% battery but plugged into charger
-    let worker_profile = create_mock_worker_profile(Some(14), Some(true), Some("none".into()));
+    let mut worker_profile = base_worker_profile().await;
+    worker_profile.battery_percent = Some(14);
+    worker_profile.battery_charging = Some(true);
+    worker_profile.thermal_status = Some("none".into());
 
     let decision = scheduler.evaluate_task(
         500_000,
@@ -89,10 +80,13 @@ fn test_scheduler_battery_charging_ok() {
     assert!(decision.constraints.battery_ok);
 }
 
-#[test]
-fn test_scheduler_thermal_rejection() {
+#[tokio::test]
+async fn test_scheduler_thermal_rejection() {
     let scheduler = Scheduler::default();
-    let worker_profile = create_mock_worker_profile(Some(90), Some(true), Some("severe".into()));
+    let mut worker_profile = base_worker_profile().await;
+    worker_profile.battery_percent = Some(90);
+    worker_profile.battery_charging = Some(true);
+    worker_profile.thermal_status = Some("severe".into());
 
     let decision = scheduler.evaluate_task(
         500_000,
@@ -109,15 +103,18 @@ fn test_scheduler_thermal_rejection() {
     assert!(decision.decision_reason.contains("thermal throttling"));
 }
 
-#[test]
-fn test_scheduler_host_load_compensation() {
+#[tokio::test]
+async fn test_scheduler_host_load_compensation() {
     // Simulate host CPU being 85% busy (host load factor = 0.15)
     let config = SchedulerConfig {
         host_load_factor: 0.15,
         ..Default::default()
     };
     let scheduler = Scheduler::new(config, CostModel::default());
-    let worker_profile = create_mock_worker_profile(Some(90), Some(true), Some("none".into()));
+    let mut worker_profile = base_worker_profile().await;
+    worker_profile.battery_percent = Some(90);
+    worker_profile.battery_charging = Some(true);
+    worker_profile.thermal_status = Some("none".into());
 
     let decision = scheduler.evaluate_task(
         2_000_000,
@@ -135,10 +132,13 @@ fn test_scheduler_host_load_compensation() {
     assert!(decision.decision_reason.contains("Offload to phone worker"));
 }
 
-#[test]
-fn test_scheduler_link_latency_rejection() {
+#[tokio::test]
+async fn test_scheduler_link_latency_rejection() {
     let scheduler = Scheduler::default();
-    let worker_profile = create_mock_worker_profile(Some(90), Some(true), Some("none".into()));
+    let mut worker_profile = base_worker_profile().await;
+    worker_profile.battery_percent = Some(90);
+    worker_profile.battery_charging = Some(true);
+    worker_profile.thermal_status = Some("none".into());
 
     // Excessive RTT: 450 ms (threshold is 250 ms)
     let decision = scheduler.evaluate_task(

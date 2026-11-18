@@ -49,17 +49,29 @@ pub async fn write_raw_stream<W: AsyncWrite + Unpin>(
     writer: &mut W,
     total_bytes: usize,
 ) -> Result<(), PocketBridgeError> {
+    write_raw_stream_digest(writer, total_bytes).await.map(|_| ())
+}
+
+/// Stream raw bytes through a writer in chunks while calculating the SHA-256 digest on the fly.
+pub async fn write_raw_stream_digest<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    total_bytes: usize,
+) -> Result<String, PocketBridgeError> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
     const CHUNK_SIZE: usize = 64 * 1024; // 64 KB
     let pattern_chunk = vec![0xABu8; CHUNK_SIZE];
     let mut remaining = total_bytes;
 
     while remaining > 0 {
         let to_write = remaining.min(CHUNK_SIZE);
+        hasher.update(&pattern_chunk[..to_write]);
         writer.write_all(&pattern_chunk[..to_write]).await?;
         remaining -= to_write;
     }
     writer.flush().await?;
-    Ok(())
+    let digest = hasher.finalize();
+    Ok(format!("{:x}", digest))
 }
 
 /// Stream and discard exact number of raw bytes (used during benchmark echo verification).
@@ -67,6 +79,16 @@ pub async fn drain_raw_stream<R: AsyncRead + Unpin>(
     reader: &mut R,
     total_bytes: usize,
 ) -> Result<(), PocketBridgeError> {
+    drain_raw_stream_digest(reader, total_bytes).await.map(|_| ())
+}
+
+/// Stream and verify exact number of raw bytes while calculating the SHA-256 digest on the fly.
+pub async fn drain_raw_stream_digest<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    total_bytes: usize,
+) -> Result<String, PocketBridgeError> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
     const CHUNK_SIZE: usize = 64 * 1024;
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut remaining = total_bytes;
@@ -74,7 +96,10 @@ pub async fn drain_raw_stream<R: AsyncRead + Unpin>(
     while remaining > 0 {
         let to_read = remaining.min(CHUNK_SIZE);
         reader.read_exact(&mut buf[..to_read]).await?;
+        hasher.update(&buf[..to_read]);
         remaining -= to_read;
     }
-    Ok(())
+    let digest = hasher.finalize();
+    Ok(format!("{:x}", digest))
 }
+

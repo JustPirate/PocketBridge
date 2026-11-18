@@ -1,13 +1,13 @@
-use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::time::Instant;
 use tokio::net::TcpStream;
 use tracing::info;
 
+use super::partition::partition_workload;
 use crate::adapter::AdapterRegistry;
 use crate::error::PocketBridgeError;
 use crate::job::{JobExecutionResult, JobState, RemoteJobClient};
-use super::partition::partition_workload;
 
 /// Detailed outcome of a concurrent co-processing execution spanning Host and Worker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,12 +37,28 @@ impl CoProcessor {
         adapter_id: &str,
         params: &serde_json::Value,
         host_ratio: f64,
-        mut progress: F,
+        progress: F,
     ) -> Result<CoProcessingResult, PocketBridgeError>
     where
         F: FnMut(f32, &str),
     {
-        let registry = AdapterRegistry::default();
+        Self::execute_hybrid_cancellable(stream, adapter_id, params, host_ratio, progress, None)
+            .await
+    }
+
+    /// Execute a workload collaboratively across both local Host CPU cores and remote Phone Worker with cancellation support.
+    pub async fn execute_hybrid_cancellable<F>(
+        stream: &mut TcpStream,
+        adapter_id: &str,
+        params: &serde_json::Value,
+        host_ratio: f64,
+        mut progress: F,
+        cancel_rx: Option<&mut tokio::sync::oneshot::Receiver<()>>,
+    ) -> Result<CoProcessingResult, PocketBridgeError>
+    where
+        F: FnMut(f32, &str),
+    {
+        let registry = AdapterRegistry::with_all_standard();
         let adapter = registry.get(adapter_id).ok_or_else(|| {
             PocketBridgeError::AdapterError(format!("Adapter not found: {adapter_id}"))
         })?;
@@ -55,27 +71,34 @@ impl CoProcessor {
             (1.0 - host_ratio) * 100.0
         );
 
-        progress(0.05, "Partitioned workload. Launching concurrent host & phone executions...");
+        progress(
+            0.05,
+            "Partitioned workload. Launching concurrent host & phone executions...",
+        );
 
         let t_wall_start = Instant::now();
 
         // 1. Launch local execution on background thread
         let host_adapter = adapter.clone();
         let host_params_clone = host_params.clone();
-        let host_future = tokio::task::spawn_blocking(move || {
-            host_adapter.execute_local(&host_params_clone)
-        });
+        let host_future =
+            tokio::task::spawn_blocking(move || host_adapter.execute_local(&host_params_clone));
 
         // 2. Launch remote execution over ADB stream
-        let worker_job_future = RemoteJobClient::execute_generic_adapter_job(
+        let worker_job_future = RemoteJobClient::execute_generic_adapter_job_cancellable(
             stream,
             adapter_id,
             &worker_params,
             None,
             None,
             |fraction, msg| {
-                tracing::debug!("Worker co-processing progress: [{:.0}%] {}", fraction * 100.0, msg);
+                tracing::debug!(
+                    "Worker co-processing progress: [{:.0}%] {}",
+                    fraction * 100.0,
+                    msg
+                );
             },
+            cancel_rx,
         );
 
         // Await both concurrently
@@ -85,9 +108,17 @@ impl CoProcessor {
 
         let host_exec_result = host_join_res
             .map_err(|e| PocketBridgeError::CoProcessorError(format!("Host thread panic: {e}")))?
-            .map_err(|e| PocketBridgeError::CoProcessorError(format!("Host execution failed: {e}")))?;
+            .map_err(|e| {
+                PocketBridgeError::CoProcessorError(format!("Host execution failed: {e}"))
+            })?;
 
         let worker_exec_result: JobExecutionResult = worker_res?;
+
+        if worker_exec_result.state == JobState::Cancelled {
+            return Err(PocketBridgeError::CoProcessorError(
+                "Co-processing job cancelled by operator (Ctrl+C)".into(),
+            ));
+        }
 
         if worker_exec_result.state != JobState::Succeeded {
             return Err(PocketBridgeError::CoProcessorError(format!(
@@ -97,7 +128,9 @@ impl CoProcessor {
         }
 
         let worker_sha = worker_exec_result.remote_sha256.clone().unwrap_or_default();
-        let worker_duration = worker_exec_result.remote_compute_ms.unwrap_or(worker_exec_result.remote_total_ms.unwrap_or(0.0));
+        let worker_duration = worker_exec_result
+            .remote_compute_ms
+            .unwrap_or(worker_exec_result.remote_total_ms.unwrap_or(0.0));
 
         // Generate combined deterministic SHA-256
         let mut hasher = Sha256::new();
@@ -119,22 +152,32 @@ impl CoProcessor {
                 let p: crate::adapter::DataAnalyticsParams = serde_json::from_value(host_params)?;
                 p.record_count as u64
             }
-            "llm_pipeline.v1" => {
-                host_params.get("tokens").and_then(|v| v.as_u64()).unwrap_or(256)
-            }
-            "ai_whisper.v1" => {
-                host_params.get("samples_count").and_then(|v| v.as_u64()).unwrap_or(160_000)
-            }
-            "media_ffmpeg.v1" => {
-                host_params.get("frame_count").and_then(|v| v.as_u64()).unwrap_or(600)
-            }
-            "browser_cdp.v1" => {
-                host_params.get("total_tabs").and_then(|v| v.as_u64()).unwrap_or(12)
-            }
-            "phone_cluster.v1" => {
-                host_params.get("records").and_then(|v| v.as_u64()).unwrap_or(100_000)
-            }
-            _ => 1,
+            "llm_pipeline.v1" => host_params
+                .get("tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(256),
+            "ai_whisper.v1" => host_params
+                .get("samples_count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(160_000),
+            "media_ffmpeg.v1" => host_params
+                .get("frame_count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(600),
+            "browser_cdp.v1" => host_params
+                .get("total_tabs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(12),
+            "phone_cluster.v1" => host_params
+                .get("records")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(100_000),
+            _ => host_params
+                .get("record_count")
+                .or_else(|| host_params.get("records"))
+                .or_else(|| host_params.get("items"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1),
         };
 
         let worker_records = worker_exec_result.records_processed;
@@ -162,7 +205,10 @@ impl CoProcessor {
             0.0
         };
 
-        progress(1.0, "Hybrid co-processing completed and merged successfully");
+        progress(
+            1.0,
+            "Hybrid co-processing completed and merged successfully",
+        );
 
         Ok(CoProcessingResult {
             adapter_id: adapter_id.to_string(),

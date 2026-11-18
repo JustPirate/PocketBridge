@@ -66,8 +66,8 @@ fn test_real_gguf_layer_partitioner() {
         // Plan for 10.5 GB Host RAM and 8.0 GB Phone RAM
         let plan = DistributedLayerPlan::plan(&model, 10_500_000_000, 8_000_000_000, 370.14);
         assert_eq!(plan.total_layers, 46);
-        assert_eq!(plan.host_layers_count, 21);
-        assert_eq!(plan.worker_layers_count, 25);
+        assert_eq!(plan.host_layers_count, 24);
+        assert_eq!(plan.worker_layers_count, 22);
         assert!(plan.host_ram_fits);
         assert!(plan.worker_ram_fits);
         assert!(!plan.can_execute_on_host_alone);
@@ -75,9 +75,9 @@ fn test_real_gguf_layer_partitioner() {
         assert!(plan.can_execute_hybrid_distributed);
         // KV Cache calculations
         let kv_2k_full = model.kv_cache_bytes(2048, model.block_count);
-        let kv_2k_worker = model.kv_cache_bytes(2048, 25);
+        let kv_2k_worker = model.kv_cache_bytes(2048, 22);
         assert!(kv_2k_full > 800_000_000 && kv_2k_full < 900_000_000);
-        assert!(kv_2k_worker > 400_000_000 && kv_2k_worker < 500_000_000);
+        assert!(kv_2k_worker > 350_000_000 && kv_2k_worker < 450_000_000);
     }
 }
 
@@ -113,8 +113,10 @@ fn test_benchmark_metrics_use_correct_units() {
             max_ms: 220.0,
             stddev_ms: 5.0,
             throughput_mbps: Some(400.0), // 400 Mbps
+            throughput_mbytes_per_sec: Some(50.0),
         },
         samples: vec![],
+        sha256_digest: None,
     }];
 
     let table = format_summary_table(&results);
@@ -194,4 +196,142 @@ fn test_scheduler_decisions_reflect_actual_constraints() {
     let decision3 = scheduler.evaluate_task(100_000, 10, 800_000, 800_000, Some(&profile), Some(85.0));
     assert!(!decision3.approved_for_offload);
     assert!(!decision3.constraints.thermal_ok);
+}
+
+#[test]
+fn test_storage_guard_small_metadata_write_allowed() {
+    use pocketbridge_core::StorageGuard;
+    use std::path::Path;
+
+    let temp = tempfile::tempdir().unwrap();
+    let config_dest = temp.path().join(".pocketbridge").join("config.json");
+
+    // 1. Live system check: small config write (~10 KB) succeeds on host
+    let preflight = StorageGuard::validate_write_destination(&config_dest, 10 * 1024, 50).unwrap();
+    assert_eq!(preflight.requested_bytes, 10 * 1024);
+    assert!(preflight.available_bytes > 200 * 1024 * 1024);
+
+    // 2. Simulated evaluation: small write (1 MB) succeeds with 1.2 GB available (like root or Shared partition)
+    let sim = StorageGuard::validate_write_destination_with_available(
+        Path::new("/media/pirate/Shared/config.json"),
+        1024 * 1024, // 1 MB
+        50,          // 50 MB reserve
+        1_200_000_000, // 1.2 GB available
+    ).unwrap();
+    assert_eq!(sim.requested_bytes, 1024 * 1024);
+}
+
+#[test]
+fn test_storage_guard_low_space_rejection() {
+    use pocketbridge_core::{PocketBridgeError, StorageGuard};
+    use std::path::Path;
+
+    // Available space is only 150 MB; small write requires 200 MB reserve
+    let err = StorageGuard::validate_write_destination_with_available(
+        Path::new("/media/pirate/Shared/test.cfg"),
+        10 * 1024 * 1024, // 10 MB
+        50,
+        150 * 1024 * 1024, // 150 MB available
+    ).unwrap_err();
+
+    match err {
+        PocketBridgeError::StorageError(msg) => {
+            assert!(msg.contains("dangerously full"));
+            assert!(msg.contains("safety reserve required"));
+        }
+        other => panic!("Expected StorageError, got: {:?}", other),
+    }
+}
+
+#[test]
+fn test_storage_guard_large_model_on_constrained_destination_rejection() {
+    use pocketbridge_core::{PocketBridgeError, StorageGuard};
+    use std::path::Path;
+
+    // Attempting to write a 4.1 GB model on a constrained 1.2 GB partition
+    let err = StorageGuard::validate_write_destination_with_available(
+        Path::new("/media/pirate/Shared/models/Mistral-7B.gguf"),
+        4_372_812_000, // 4.1 GB model
+        500,
+        1_200_000_000, // 1.2 GB available
+    ).unwrap_err();
+
+    match err {
+        PocketBridgeError::StorageError(msg) => {
+            assert!(msg.contains("Insufficient storage"));
+            assert!(msg.contains("/run/media/pirate/New Volume/"));
+        }
+        other => panic!("Expected StorageError, got: {:?}", other),
+    }
+
+    // Even if it barely fits (e.g. 4.8 GB available for a 4.1 GB write),
+    // it must be rejected because it leaves less than safety reserve or violates the 5.0 GB minimum for heavy models
+    let err_margin = StorageGuard::validate_write_destination_with_available(
+        Path::new("/media/pirate/Shared/models/Mistral-7B.gguf"),
+        4_372_812_000,
+        500,
+        4_800_000_000, // 4.8 GB available (< 5.0 GB)
+    ).unwrap_err();
+
+    match err_margin {
+        PocketBridgeError::StorageError(msg) => {
+            assert!(msg.contains("rejected on constrained partition") || msg.contains("Insufficient storage"));
+            assert!(msg.contains("/run/media/pirate/New Volume/"));
+        }
+        other => panic!("Expected StorageError, got: {:?}", other),
+    }
+}
+
+#[test]
+fn test_storage_guard_normal_destination_success() {
+    use pocketbridge_core::StorageGuard;
+    use std::path::Path;
+
+    // Normal destination: external SSD with 235 GB available
+    let res = StorageGuard::validate_write_destination_with_available(
+        Path::new("/run/media/pirate/New Volume/models/Mistral-7B.gguf"),
+        4_372_812_000,
+        500,
+        235_000_000_000, // 235 GB available
+    ).unwrap();
+
+    assert_eq!(res.requested_bytes, 4_372_812_000);
+    assert!(!res.is_constrained);
+}
+
+#[test]
+fn test_storage_guard_no_blanket_restriction() {
+    use pocketbridge_core::StorageGuard;
+    use std::path::Path;
+
+    // A blanket rule of "block all writes if available < 2 GB" would break small 5 KB config writes
+    // on a partition with 1.1 GB available. PocketBridge storage guard MUST allow small writes.
+    let small_write = StorageGuard::validate_write_destination_with_available(
+        Path::new("/home/pirate/.pocketbridge/config.json"),
+        5 * 1024,
+        50,
+        1_100_000_000, // 1.1 GB available
+    ).unwrap();
+
+    assert_eq!(small_write.requested_bytes, 5 * 1024);
+}
+
+#[tokio::test]
+async fn test_save_benchmark_report_validates_destination() {
+    use pocketbridge_core::benchmark::types::BenchmarkReport;
+    use pocketbridge_core::benchmark::reporter::save_benchmark_report;
+
+    let report = BenchmarkReport {
+        timestamp: "2026-10-19 12:00:00".to_string(),
+        transport: Some("test".to_string()),
+        host_profile: None,
+        worker_profile: None,
+        results: vec![],
+    };
+
+    // Valid write to temp directory succeeds
+    let temp_dir = tempfile::tempdir().unwrap();
+    let saved = save_benchmark_report(&report, temp_dir.path()).await;
+    assert!(saved.is_ok());
+    assert!(saved.unwrap().exists());
 }

@@ -77,6 +77,65 @@ pub struct SchedulingDecision {
     pub speedup_margin: f64,
 }
 
+impl SchedulingDecision {
+    /// Generate a deterministic, canonical plan fingerprint for this decision bound to workload, tuning, and worker parameters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn canonical_fingerprint(
+        &self,
+        workload_id: &str,
+        records: u32,
+        rounds: u32,
+        seed: u64,
+        host_load: f64,
+        speedup_margin: f64,
+        worker_serial: Option<&str>,
+        worker_model: Option<&str>,
+        worker_arch: Option<&str>,
+        worker_soc: Option<&str>,
+        worker_ram: Option<u64>,
+    ) -> String {
+        let target_str = match &self.target {
+            ExecutionTarget::LocalHost => "LocalHost".to_string(),
+            ExecutionTarget::RemoteWorker => "RemoteWorker".to_string(),
+            ExecutionTarget::HybridSplit {
+                local_records,
+                remote_records,
+            } => format!("HybridSplit({},{})", local_records, remote_records),
+        };
+
+        let est = &self.estimates;
+        let c = &self.constraints;
+
+        format!(
+            "workload={}:rec={}:rnd={}:seed={:x}|tuning:load_bits={:x}:margin_bits={:x}|worker:serial={}:model={}:arch={}:soc={}:ram={}|dec:target={}:offload={}:reason={}:batt_ok={}:therm_ok={}:mem_ok={}:link_ok={}:speedup_bits={:x}:local_bits={:x}:rem_bits={:x}:txin_bits={:x}:txout_bits={:x}:margin_bits={:x}",
+            workload_id,
+            records,
+            rounds,
+            seed,
+            host_load.to_bits(),
+            speedup_margin.to_bits(),
+            worker_serial.unwrap_or("none"),
+            worker_model.unwrap_or("none"),
+            worker_arch.unwrap_or("none"),
+            worker_soc.unwrap_or("none"),
+            worker_ram.unwrap_or(0),
+            target_str,
+            self.approved_for_offload,
+            self.decision_reason,
+            c.battery_ok,
+            c.thermal_ok,
+            c.memory_ok,
+            c.link_ok,
+            est.predicted_speedup.to_bits(),
+            est.local_compute_ms.to_bits(),
+            est.remote_total_ms.to_bits(),
+            est.transfer_in_ms.to_bits(),
+            est.transfer_out_ms.to_bits(),
+            self.speedup_margin.to_bits(),
+        )
+    }
+}
+
 /// Configuration parameters for the explainable scheduler.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SchedulerConfig {

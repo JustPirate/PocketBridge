@@ -238,8 +238,8 @@ impl GgufModel {
                     let elem_size = match arr_type {
                         0 | 1 | 7 => 1,
                         2 | 3 => 2,
-                        4 | 5 | 6 => 4,
-                        10 | 11 | 12 => 8,
+                        4..=6 => 4,
+                        10..=12 => 8,
                         8 => 0, // variable strings
                         _ => 1,
                     };
@@ -358,11 +358,7 @@ impl GgufModel {
     /// Calculate the memory footprint of the KV cache in bytes for a given context length and layer count.
     /// Each layer stores Key and Value tensors: 2 * n_head_kv * head_dim * sizeof(fp16) per token.
     pub fn kv_cache_bytes(&self, context_tokens: u64, layers: usize) -> u64 {
-        let head_dim = if self.attention_head_count > 0 {
-            self.embedding_length / self.attention_head_count
-        } else {
-            128
-        };
+        let head_dim = self.embedding_length.checked_div(self.attention_head_count).unwrap_or(128);
         let kv_heads = if self.attention_head_count_kv > 0 {
             self.attention_head_count_kv
         } else {
@@ -372,4 +368,21 @@ impl GgufModel {
         let bytes_per_token_per_layer = 2 * kv_heads * head_dim * 2;
         context_tokens * (layers as u64) * bytes_per_token_per_layer
     }
+
+    /// Estimate compute buffer (scratch buffer) required per device for graph evaluation during batch/eval.
+    /// In llama.cpp, this scratch space holds intermediate Q, K, V activations, attention matrix,
+    /// and feed-forward activations for the evaluated batch.
+    pub fn compute_buffer_bytes(&self, batch_size: u64) -> u64 {
+        let b = if batch_size == 0 { 512 } else { batch_size };
+        let d_model = self.embedding_length.max(1);
+        let n_ff = if self.feed_forward_length > 0 {
+            self.feed_forward_length
+        } else {
+            (d_model * 8) / 3
+        };
+        // Working graph nodes: Q, K, V projections, FlashAttn scratch, FFN gate/up/down projections
+        // plus graph management overhead (~16 MB)
+        b * (d_model * 12 + n_ff * 8) + 16 * 1024 * 1024
+    }
 }
+

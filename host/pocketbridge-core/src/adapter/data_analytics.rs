@@ -12,6 +12,8 @@ pub struct DataAnalyticsParams {
     pub seed: u64,
     pub filter_min: i64,
     pub filter_max: i64,
+    #[serde(default)]
+    pub start_index: u64,
 }
 
 impl Default for DataAnalyticsParams {
@@ -21,6 +23,7 @@ impl Default for DataAnalyticsParams {
             seed: 0xDEADBEEF01234567,
             filter_min: 0,
             filter_max: i64::MAX,
+            start_index: 0,
         }
     }
 }
@@ -106,8 +109,9 @@ pub fn execute_analytics(params: &DataAnalyticsParams) -> (String, u64, u64) {
                 let mut xor_acc = 0u64;
 
                 for i in start..end {
-                    let v_raw = params.seed.wrapping_add(i.wrapping_mul(0x517CC1B727220A95))
-                        ^ ((i.wrapping_mul(0x9E3779B97F4A7C15)) >> 17);
+                    let r = params.start_index.wrapping_add(i);
+                    let v_raw = params.seed.wrapping_add(r.wrapping_mul(0x517CC1B727220A95))
+                        ^ ((r.wrapping_mul(0x9E3779B97F4A7C15)) >> 17);
                     let v = v_raw as i64;
 
                     if v >= params.filter_min && v <= params.filter_max {

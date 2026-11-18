@@ -13,6 +13,13 @@ pub mod scheduler;
 pub mod transport;
 pub mod universal;
 pub mod llm;
+pub mod storage;
+
+pub use storage::{
+    StorageGuard, StoragePreflight, LARGE_MODEL_THRESHOLD_BYTES,
+    MIN_LARGE_ARTIFACT_SPACE_BYTES, MIN_METADATA_OS_RESERVE_BYTES,
+    SMALL_WRITE_THRESHOLD_BYTES,
+};
 
 pub use plugin::{
     default_catalog, find_catalog_plugin, find_planned_plugin, planned_catalog, CapabilityStatus,
@@ -20,8 +27,12 @@ pub use plugin::{
 };
 
 pub use llm::{
-    resolve_model_path, ActivationFrame, DistributedLayerPlan, DistributedTokenResult, GgmlType,
-    GgufModel, GgufTensorInfo, GgufValue, LayerFootprint, GGUF_MAGIC,
+    check_preflight, discover_models, parse_llama_output, resolve_model_path,
+    resolve_project_root, validate_context_size, validate_layers, validate_model_path,
+    validate_prompt, ActivationFrame, DiscoveredModel, DistributedLayerPlan,
+    DistributedTokenResult, GgmlType, GgufModel, GgufTensorInfo, GgufValue,
+    InferenceMessage, InferenceOptions, InferencePreflightResult, InferenceResult,
+    InferenceSupervisor, LayerFootprint, ValidationError, GGUF_MAGIC,
 };
 
 pub use ai::{
@@ -38,25 +49,35 @@ pub use universal::{
 };
 
 pub use adapter::{
-    execute_chunk_transform, transform_record, AdapterExecutionResult, AdapterRegistry,
-    ChunkTransformParams, DataAnalyticsParams, ImageBatchParams, TransformOutput,
-    WorkloadAdapter, ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID, IMAGE_BATCH_ADAPTER_ID,
+    execute_analytics, execute_chunk_transform, execute_image_batch, generate_image_batch_manifest,
+    generate_renderer_command, partition_frame_range, partition_frames, process_single_image,
+    slice_canvas_tiles, slice_tiles, stitch_tile_packets, stitch_tiles, transform_record,
+    validate_image_batch_manifest, AdapterExecutionResult, AdapterRegistry, ChunkTransformParams,
+    DataAnalyticsParams, DeviceWorker, DistributedRenderingAdapter, FramePartition,
+    ImageBatchAdapter, ImageBatchManifest, ImageBatchParams, ImageItemManifest, PixelFormat,
+    RenderJob, RendererBackend, RenderingAdapter, RenderingAdapterImpl, RenderingError,
+    TileCoordinates, TilePacket, TransformOutput, WorkloadAdapter, ADAPTER_ID,
+    DATA_ANALYTICS_ADAPTER_ID, IMAGE_BATCH_ADAPTER_ID, RENDERING_ADAPTER_ID,
 };
 pub use coprocessor::{partition_workload, CoProcessingResult, CoProcessor, PartitionConfig};
 pub use fleet::{
-    ChunkResult, FleetCoordinator, FleetExecutionSummary, FleetHealthMonitor, FleetManager,
-    FleetWorkQueue, WorkChunk, WorkerNode, WorkerNodeState,
+    aggregate_chunk_transform_results, aggregate_data_analytics_results,
+    aggregate_image_batch_results, AggregationError, AttemptKey, ChunkKey, ChunkResult,
+    ChunkState, CommitError, FleetCoordinator, FleetExecutionSummary, FleetHealthMonitor,
+    FleetManager, FleetWorkQueue, JobFailedError, LeaseInfo, QueueConfig, StaleLeaseEvent,
+    WorkChunk, WorkerNode, WorkerNodeState,
 };
 pub use benchmark::{
-    calculate_stats, format_bytes, format_summary_table, run_benchmark_suite, run_single_echo,
-    save_benchmark_report, BenchmarkConfig, BenchmarkReport, BenchmarkStats, PayloadSizeResult,
-    SampleResult, TestType,
+    calculate_stats, format_bytes, format_comparison_table, format_summary_table,
+    run_benchmark_suite, run_single_echo, save_benchmark_report, BenchmarkConfig, BenchmarkReport,
+    BenchmarkStats, PayloadSizeResult, SampleResult, TestType,
 };
 pub use error::PocketBridgeError;
 pub use job::{JobExecutionResult, JobState, LocalExecutor, RemoteJobClient};
 pub use profiler::{collect_host_profile, DeviceProfile};
 pub use protocol::{
-    drain_raw_stream, read_envelope, write_envelope, write_raw_stream, AgentRole,
+    drain_raw_stream, drain_raw_stream_digest, read_envelope, write_envelope, write_raw_stream,
+    write_raw_stream_digest, AgentRole,
     BenchmarkEchoPayload, BenchmarkEchoReplyPayload, CancelJobPayload, Envelope, HeartbeatPayload,
     HelloPayload, JobAcceptedPayload, JobCancelledPayload, JobErrorPayload, JobLimits,
     JobProgressPayload, JobRejectedPayload, JobRequirements, JobStartedPayload, MessageKind,
@@ -66,4 +87,8 @@ pub use scheduler::{
     ConstraintEvaluation, CostEstimate, CostModel, ExecutionTarget, PerformanceBaseline,
     PolicyEngine, Scheduler, SchedulerConfig, SchedulingDecision,
 };
-pub use transport::{AdbTransport, DeviceMemoryInfo, DEFAULT_PORT};
+pub use transport::{
+    ensure_adb_on_path, AdbTransport, AoaConfig, AoaDeviceInfo, AoaStream, AoaTransport, DeviceMemoryInfo,
+    TransportKind, TransportPreference, TransportStream, UnifiedTransport, DEFAULT_PORT,
+    GOOGLE_VID,
+};

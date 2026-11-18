@@ -148,6 +148,7 @@ pub fn partition_workload(
                 height: p.height,
                 seed: p.seed,
                 operation: p.operation.clone(),
+                start_image_index: p.start_image_index,
             };
             let worker_params = ImageBatchParams {
                 image_count: worker_count,
@@ -155,6 +156,7 @@ pub fn partition_workload(
                 height: p.height,
                 seed: p.seed.wrapping_add(host_count as u64),
                 operation: p.operation,
+                start_image_index: p.start_image_index.wrapping_add(host_count),
             };
 
             Ok((
@@ -173,12 +175,14 @@ pub fn partition_workload(
                 seed: p.seed,
                 filter_min: p.filter_min,
                 filter_max: p.filter_max,
+                start_index: p.start_index,
             };
             let worker_params = DataAnalyticsParams {
                 record_count: worker_count,
                 seed: p.seed.wrapping_add(host_count as u64),
                 filter_min: p.filter_min,
                 filter_max: p.filter_max,
+                start_index: p.start_index.wrapping_add(host_count as u64),
             };
 
             Ok((
@@ -281,8 +285,37 @@ pub fn partition_workload(
             }
             Ok((host_p, worker_p))
         }
-        _ => Err(PocketBridgeError::AdapterError(format!(
-            "Unsupported adapter for hybrid co-processing: {adapter_id}"
-        ))),
+        _ => {
+            if let Some(total) = params.get("record_count").or_else(|| params.get("records")).or_else(|| params.get("items")).and_then(|v| v.as_u64()) {
+                let host_count = ((total as f64) * ratio).round() as u64;
+                let worker_count = total.saturating_sub(host_count);
+
+                let mut host_p = params.clone();
+                let mut worker_p = params.clone();
+                if let Some(obj) = host_p.as_object_mut() {
+                    if obj.contains_key("record_count") {
+                        obj.insert("record_count".to_string(), serde_json::json!(host_count));
+                    } else if obj.contains_key("items") {
+                        obj.insert("items".to_string(), serde_json::json!(host_count));
+                    } else {
+                        obj.insert("records".to_string(), serde_json::json!(host_count));
+                    }
+                }
+                if let Some(obj) = worker_p.as_object_mut() {
+                    if obj.contains_key("record_count") {
+                        obj.insert("record_count".to_string(), serde_json::json!(worker_count));
+                    } else if obj.contains_key("items") {
+                        obj.insert("items".to_string(), serde_json::json!(worker_count));
+                    } else {
+                        obj.insert("records".to_string(), serde_json::json!(worker_count));
+                    }
+                }
+                Ok((host_p, worker_p))
+            } else {
+                Err(PocketBridgeError::AdapterError(format!(
+                    "Unsupported adapter for hybrid co-processing: {adapter_id}"
+                )))
+            }
+        }
     }
 }

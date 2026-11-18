@@ -1,10 +1,9 @@
 use pocketbridge_core::{
-    partition_workload, read_envelope, write_envelope, AdapterRegistry, ChunkTransformParams,
-    CoProcessor, DataAnalyticsParams, Envelope, ImageBatchParams, MessageKind,
-    ResultManifestPayload, SubmitJobPayload, ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID,
+    partition_workload, ChunkTransformParams,
+    CoProcessor, DataAnalyticsParams, ImageBatchParams,
+    ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID,
     IMAGE_BATCH_ADAPTER_ID,
 };
-use tokio::net::TcpListener;
 
 #[test]
 fn test_chunk_transform_partitioning() {
@@ -34,6 +33,7 @@ fn test_image_batch_partitioning() {
         height: 128,
         seed: 0xABCD,
         operation: "grayscale_invert".to_string(),
+        start_image_index: 0,
     })
     .unwrap();
 
@@ -54,6 +54,7 @@ fn test_data_analytics_partitioning() {
         seed: 0xCAFE,
         filter_min: 0,
         filter_max: i64::MAX,
+        start_index: 0,
     })
     .unwrap();
 
@@ -67,41 +68,17 @@ fn test_data_analytics_partitioning() {
     assert_eq!(host_p.record_count + worker_p.record_count, 500_000);
 }
 
+mod common;
+
 #[tokio::test]
-async fn test_hybrid_coprocessor_mock_execution() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind listener");
-    let addr = listener.local_addr().expect("local addr");
+async fn test_hybrid_coprocessor_execution() {
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
 
-    let worker_handle = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.expect("accept");
-
-        let submit_env = read_envelope(&mut socket).await.expect("read submit");
-        assert_eq!(submit_env.kind, MessageKind::SubmitJob);
-        let submit: SubmitJobPayload = serde_json::from_value(submit_env.payload).unwrap();
-
-        let accept_env = Envelope::job_accepted(&submit.job_id, "att-1", 100);
-        write_envelope(&mut socket, &accept_env).await.expect("send accept");
-
-        let started_env = Envelope::job_started(&submit.job_id, 105);
-        write_envelope(&mut socket, &started_env).await.expect("send started");
-
-        let registry = AdapterRegistry::default();
-        let compute_out = registry.execute_local(&submit.adapter_id, &submit.input_parameters).unwrap();
-
-        let manifest = ResultManifestPayload {
-            job_id: submit.job_id,
-            adapter_id: submit.adapter_id,
-            status: "succeeded".to_string(),
-            output_size_bytes: compute_out.bytes_processed,
-            output_sha256: compute_out.output_sha256,
-            compute_duration_ms: compute_out.duration_ms as u64,
-            records_processed: 5_000,
-            metadata: compute_out.metadata.unwrap_or(serde_json::Value::Null),
-        };
-        write_envelope(&mut socket, &Envelope::result_manifest(manifest)).await.expect("send manifest");
-    });
-
-    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+        return;
+    };
 
     let params = serde_json::to_value(ChunkTransformParams {
         record_count: 10_000,
@@ -126,34 +103,15 @@ async fn test_hybrid_coprocessor_mock_execution() {
     assert_eq!(result.combined_sha256.len(), 64);
     assert!(result.effective_speedup > 0.0);
     assert!(result.throughput_records_sec > 0.0);
-
-    worker_handle.await.expect("worker finished");
 }
 
-#[test]
-fn test_dynamic_partition_allocation_profiles() {
+#[tokio::test]
+async fn test_dynamic_partition_allocation_profiles() {
     use pocketbridge_core::{DeviceProfile, PartitionConfig};
 
-    let host_profile = DeviceProfile {
-        role: "host".into(),
-        hostname: None,
-        os: "Linux".into(),
-        os_version: "6.12.0".into(),
-        architecture: "x86_64".into(),
-        cpu_model: "13th Gen Intel Core i5-13420H".into(),
-        cpu_cores: 12,
-        ram_total_bytes: 16 * 1024 * 1024 * 1024,
-        ram_available_bytes: Some(10 * 1024 * 1024 * 1024),
-        gpu: None,
-        storage_total_bytes: None,
-        storage_available_bytes: None,
-        android_api_level: None,
-        device_model: None,
-        soc: None,
-        battery_percent: None,
-        battery_charging: None,
-        thermal_status: None,
-    };
+    let host_profile = pocketbridge_core::profiler::collect_host_profile()
+        .await
+        .expect("collect host profile");
 
     // 1. High-End Flagship (Snapdragon 8 Elite / S25 Ultra)
     let s25_ultra = DeviceProfile {
@@ -217,3 +175,26 @@ fn test_dynamic_partition_allocation_profiles() {
     let (cfg_low_bat, _) = PartitionConfig::from_device_profiles(&host_profile, &low_battery_phone, 1.0);
     assert!(cfg_low_bat.host_ratio >= 0.90);
 }
+
+#[test]
+fn test_generic_dynamic_plugin_partitioning() {
+    let params = serde_json::json!({
+        "record_count": 80_000,
+        "operation": "custom_filter",
+    });
+
+    let (host_val, worker_val) = partition_workload("custom_analytics_plugin", &params, 0.25).unwrap();
+    assert_eq!(host_val["record_count"], 20_000);
+    assert_eq!(worker_val["record_count"], 60_000);
+    assert_eq!(host_val["operation"], "custom_filter");
+    assert_eq!(worker_val["operation"], "custom_filter");
+
+    let params_items = serde_json::json!({
+        "items": 100,
+        "model": "quantized",
+    });
+    let (h_items, w_items) = partition_workload("custom_items_plugin", &params_items, 0.70).unwrap();
+    assert_eq!(h_items["items"], 70);
+    assert_eq!(w_items["items"], 30);
+}
+

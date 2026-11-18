@@ -36,6 +36,9 @@ pub struct DeviceProfile {
 
 impl DeviceProfile {
     pub fn format_ram(bytes: u64) -> String {
+        if bytes == 0 {
+            return "N/A".to_string();
+        }
         let gb = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
         format!("{:.2} GB", gb)
     }

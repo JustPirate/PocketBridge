@@ -30,6 +30,8 @@ impl Default for BenchmarkConfig {
 pub struct BenchmarkReport {
     pub timestamp: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_profile: Option<DeviceProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_profile: Option<DeviceProfile>,
@@ -43,6 +45,8 @@ pub struct PayloadSizeResult {
     pub runs: u32,
     pub stats: BenchmarkStats,
     pub samples: Vec<SampleResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +75,8 @@ pub struct BenchmarkStats {
     pub stddev_ms: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub throughput_mbps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throughput_mbytes_per_sec: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +85,8 @@ pub struct SampleResult {
     pub round_trip_ms: f64,
     pub worker_processing_ms: f64,
     pub payload_size_bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256_digest: Option<String>,
 }
 
 pub fn calculate_stats(samples: &[SampleResult], payload_size: usize, is_throughput: bool) -> BenchmarkStats {
@@ -91,6 +99,7 @@ pub fn calculate_stats(samples: &[SampleResult], payload_size: usize, is_through
             max_ms: 0.0,
             stddev_ms: 0.0,
             throughput_mbps: None,
+            throughput_mbytes_per_sec: None,
         };
     }
 
@@ -116,14 +125,15 @@ pub fn calculate_stats(samples: &[SampleResult], payload_size: usize, is_through
     let variance = times.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / count as f64;
     let stddev_ms = variance.sqrt();
 
-    let throughput_mbps = if is_throughput && median_ms > 0.0 {
+    let (throughput_mbps, throughput_mbytes_per_sec) = if is_throughput && median_ms > 0.0 {
         // Round trip transfers: sent bytes + received bytes = 2 * payload_size
         let total_bits = payload_size as f64 * 8.0 * 2.0;
         let seconds = median_ms / 1000.0;
         let mbps = (total_bits / seconds) / 1_000_000.0;
-        Some(mbps)
+        let mb_s = (payload_size as f64 * 2.0 / (1024.0 * 1024.0)) / seconds;
+        (Some(mbps), Some(mb_s))
     } else {
-        None
+        (None, None)
     };
 
     BenchmarkStats {
@@ -134,5 +144,6 @@ pub fn calculate_stats(samples: &[SampleResult], payload_size: usize, is_through
         max_ms,
         stddev_ms,
         throughput_mbps,
+        throughput_mbytes_per_sec,
     }
 }

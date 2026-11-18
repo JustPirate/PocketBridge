@@ -1,7 +1,4 @@
-use std::time::Instant;
-use tokio::net::TcpStream;
-use tracing::{debug, info};
-use uuid::Uuid;
+use super::state::{JobExecutionResult, JobState};
 use crate::adapter::{ChunkTransformParams, TransformOutput, ADAPTER_ID};
 use crate::error::PocketBridgeError;
 use crate::protocol::{
@@ -9,19 +6,23 @@ use crate::protocol::{
     JobProgressPayload, JobRejectedPayload, JobRequirements, MessageKind, ResultManifestPayload,
     SubmitJobPayload,
 };
-use super::state::{JobExecutionResult, JobState};
+use std::time::Instant;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tracing::{debug, info};
+use uuid::Uuid;
 
 pub struct RemoteJobClient;
 
 impl RemoteJobClient {
     /// Submit and execute a chunk_transform job on the remote Android worker.
-    pub async fn execute_remote_job<F>(
-        stream: &mut TcpStream,
+    pub async fn execute_remote_job<S, F>(
+        stream: &mut S,
         params: &ChunkTransformParams,
         local_ref: Option<&TransformOutput>,
         progress: F,
     ) -> Result<JobExecutionResult, PocketBridgeError>
     where
+        S: AsyncRead + AsyncWrite + Unpin,
         F: FnMut(f32, &str),
     {
         let params_val = serde_json::to_value(params)?;
@@ -37,15 +38,42 @@ impl RemoteJobClient {
     }
 
     /// Submit and execute any registered workload adapter job on the remote Android worker.
-    pub async fn execute_generic_adapter_job<F>(
-        stream: &mut TcpStream,
+    pub async fn execute_generic_adapter_job<S, F>(
+        stream: &mut S,
+        adapter_id: &str,
+        params: &serde_json::Value,
+        local_sha256: Option<&str>,
+        local_duration_ms: Option<f64>,
+        progress: F,
+    ) -> Result<JobExecutionResult, PocketBridgeError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+        F: FnMut(f32, &str),
+    {
+        Self::execute_generic_adapter_job_cancellable(
+            stream,
+            adapter_id,
+            params,
+            local_sha256,
+            local_duration_ms,
+            progress,
+            None,
+        )
+        .await
+    }
+
+    /// Submit and execute any registered workload adapter job with optional cancellation receiver.
+    pub async fn execute_generic_adapter_job_cancellable<S, F>(
+        stream: &mut S,
         adapter_id: &str,
         params: &serde_json::Value,
         local_sha256: Option<&str>,
         local_duration_ms: Option<f64>,
         mut progress: F,
+        mut cancel_rx: Option<&mut tokio::sync::oneshot::Receiver<()>>,
     ) -> Result<JobExecutionResult, PocketBridgeError>
     where
+        S: AsyncRead + AsyncWrite + Unpin,
         F: FnMut(f32, &str),
     {
         let job_id = Uuid::new_v4().to_string();
@@ -80,12 +108,46 @@ impl RemoteJobClient {
 
         progress(0.05, "Job submitted. Awaiting worker acceptance...");
 
-        // 2. Read acceptance / rejection
-        let accept_env = read_envelope(stream).await?;
+        // 2. Read acceptance / rejection with cancellation support
+        let accept_env = tokio::select! {
+            env_res = read_envelope(stream) => env_res?,
+            _ = async {
+                if let Some(ref mut rx) = cancel_rx {
+                    let _ = rx.await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                info!("Cancellation received before worker acceptance. Sending CancelJob.");
+                let cancel_env = Envelope::cancel_job(&job_id, "Operator interrupted execution (Ctrl+C)");
+                let _ = write_envelope(stream, &cancel_env).await;
+                return Ok(JobExecutionResult {
+                    job_id,
+                    adapter_id: adapter_id.to_string(),
+                    state: JobState::Cancelled,
+                    local_duration_ms,
+                    remote_upload_ms: Some(upload_duration_ms),
+                    remote_compute_ms: None,
+                    remote_download_ms: None,
+                    remote_total_ms: Some(t_total_start.elapsed().as_secs_f64() * 1000.0),
+                    speedup: None,
+                    local_sha256: local_sha256.map(|s| s.to_string()),
+                    remote_sha256: None,
+                    outputs_match: false,
+                    records_processed: 0,
+                    output_size_bytes: None,
+                    error_message: Some("Job cancelled by operator (Ctrl+C)".into()),
+                });
+            }
+        };
+
         match accept_env.kind {
             MessageKind::JobAccepted => {
                 let accepted: JobAcceptedPayload = serde_json::from_value(accept_env.payload)?;
-                debug!("Worker accepted job {} with attempt {}", accepted.job_id, accepted.attempt_id);
+                debug!(
+                    "Worker accepted job {} with attempt {}",
+                    accepted.job_id, accepted.attempt_id
+                );
             }
             MessageKind::JobRejected => {
                 let rejected: JobRejectedPayload = serde_json::from_value(accept_env.payload)?;
@@ -104,7 +166,10 @@ impl RemoteJobClient {
                     outputs_match: false,
                     records_processed: 0,
                     output_size_bytes: None,
-                    error_message: Some(format!("Worker rejected: {} ({})", rejected.reason, rejected.code)),
+                    error_message: Some(format!(
+                        "Worker rejected: {} ({})",
+                        rejected.reason, rejected.code
+                    )),
                 });
             }
             other => {
@@ -115,7 +180,7 @@ impl RemoteJobClient {
             }
         }
 
-        // 3. Receive progress and execution results
+        // 3. Receive progress and execution results with cancellation support
         let remote_compute_ms;
         let remote_sha256;
         let records_processed;
@@ -123,7 +188,37 @@ impl RemoteJobClient {
         let output_size_bytes;
 
         loop {
-            let env = read_envelope(stream).await?;
+            let env = tokio::select! {
+                env_res = read_envelope(stream) => env_res?,
+                _ = async {
+                    if let Some(ref mut rx) = cancel_rx {
+                        let _ = rx.await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    info!("Cancellation received during job execution. Sending CancelJob.");
+                    let cancel_env = Envelope::cancel_job(&job_id, "Operator interrupted execution (Ctrl+C)");
+                    let _ = write_envelope(stream, &cancel_env).await;
+                    return Ok(JobExecutionResult {
+                        job_id,
+                        adapter_id: adapter_id.to_string(),
+                        state: JobState::Cancelled,
+                        local_duration_ms,
+                        remote_upload_ms: Some(upload_duration_ms),
+                        remote_compute_ms: None,
+                        remote_download_ms: None,
+                        remote_total_ms: Some(t_total_start.elapsed().as_secs_f64() * 1000.0),
+                        speedup: None,
+                        local_sha256: local_sha256.map(|s| s.to_string()),
+                        remote_sha256: None,
+                        outputs_match: false,
+                        records_processed: 0,
+                        output_size_bytes: None,
+                        error_message: Some("Job cancelled by operator (Ctrl+C)".into()),
+                    });
+                }
+            };
             match env.kind {
                 MessageKind::JobStarted => {
                     progress(0.10, "Worker started compute execution");
@@ -131,7 +226,10 @@ impl RemoteJobClient {
                 MessageKind::JobProgress => {
                     if let Ok(prog) = serde_json::from_value::<JobProgressPayload>(env.payload) {
                         let pct = (prog.progress_fraction * 100.0).clamp(0.0, 100.0);
-                        progress(prog.progress_fraction, &format!("Worker computing... ({:.0}%)", pct));
+                        progress(
+                            prog.progress_fraction,
+                            &format!("Worker computing... ({:.0}%)", pct),
+                        );
                     }
                 }
                 MessageKind::ResultManifest => {
@@ -147,7 +245,8 @@ impl RemoteJobClient {
                     break;
                 }
                 MessageKind::JobError => {
-                    let err: crate::protocol::JobErrorPayload = serde_json::from_value(env.payload)?;
+                    let err: crate::protocol::JobErrorPayload =
+                        serde_json::from_value(env.payload)?;
                     return Ok(JobExecutionResult {
                         job_id,
                         adapter_id: adapter_id.to_string(),
@@ -163,7 +262,10 @@ impl RemoteJobClient {
                         outputs_match: false,
                         records_processed: 0,
                         output_size_bytes: None,
-                        error_message: Some(format!("Worker error: {} ({})", err.message, err.error_code)),
+                        error_message: Some(format!(
+                            "Worker error: {} ({})",
+                            err.message, err.error_code
+                        )),
                     });
                 }
                 MessageKind::Cancelled => {
@@ -201,7 +303,11 @@ impl RemoteJobClient {
         let mut res = JobExecutionResult {
             job_id,
             adapter_id: adapter_id.to_string(),
-            state: if outputs_match { JobState::Succeeded } else { JobState::Failed },
+            state: if outputs_match {
+                JobState::Succeeded
+            } else {
+                JobState::Failed
+            },
             local_duration_ms,
             remote_upload_ms: Some(upload_duration_ms),
             remote_compute_ms,

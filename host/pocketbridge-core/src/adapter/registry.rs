@@ -4,6 +4,7 @@ use crate::error::PocketBridgeError;
 use super::chunk_adapter::ChunkTransformAdapter;
 use super::data_analytics::DataAnalyticsAdapter;
 use super::image_batch::ImageBatchAdapter;
+use super::rendering::DistributedRenderingAdapter;
 use super::traits::{AdapterExecutionResult, WorkloadAdapter};
 use crate::plugin::dynamic_adapter::DynamicPluginAdapter;
 use crate::plugin::manager::PluginManager;
@@ -37,12 +38,13 @@ impl AdapterRegistry {
         }
     }
 
-    /// Full standard suite (chunk_transform + image_batch + data_analytics + installed plugins).
+    /// Full standard suite (chunk_transform + image_batch + data_analytics + distributed_rendering + installed plugins).
     pub fn with_all_standard() -> Self {
         let mut reg = Self::new();
         reg.register(Arc::new(ChunkTransformAdapter));
         reg.register(Arc::new(ImageBatchAdapter));
         reg.register(Arc::new(DataAnalyticsAdapter));
+        reg.register(Arc::new(DistributedRenderingAdapter::default()));
         reg.load_installed_plugins();
         reg
     }

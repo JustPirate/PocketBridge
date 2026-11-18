@@ -134,12 +134,21 @@ impl PluginManager {
         Ok(())
     }
 
+    /// Safely resolve the plugin directory for a given plugin ID, strictly rejecting path traversal.
+    pub fn plugin_dir_for(&self, id: &str) -> Result<PathBuf, PocketBridgeError> {
+        PluginManifest::validate_id(id)?;
+        let plugin_dir = self.plugins_dir.join(id);
+        Ok(plugin_dir)
+    }
+
     /// Install a plugin manifest directly into the plugins directory.
     pub fn install_manifest(
         &self,
         manifest: &PluginManifest,
         payload_data: Option<&[u8]>,
     ) -> Result<PathBuf, PocketBridgeError> {
+        manifest.validate()?;
+
         if manifest.capability_status == super::manifest::CapabilityStatus::Planned {
             return Err(PocketBridgeError::PluginError(format!(
                 "Cannot install planned plugin '{}': no executable native package exists yet.",
@@ -147,7 +156,10 @@ impl PluginManager {
             )));
         }
 
-        let plugin_dir = self.plugins_dir.join(&manifest.id);
+        let plugin_dir = self.plugin_dir_for(&manifest.id)?;
+        let estimated_bytes = payload_data.map(|d| d.len() as u64).unwrap_or(4096) + 4096;
+        crate::storage::StorageGuard::validate_write_destination(&plugin_dir, estimated_bytes, 50)?;
+
         fs::create_dir_all(&plugin_dir)
             .map_err(|e| PocketBridgeError::PluginError(format!("Failed to create plugin dir: {e}")))?;
 
@@ -188,6 +200,7 @@ impl PluginManager {
         host_ram_mb: u64,
         worker_profile: Option<&DeviceProfile>,
     ) -> Result<PluginManifest, PocketBridgeError> {
+        PluginManifest::validate_id(plugin_id)?;
         let manifest = find_catalog_plugin(plugin_id)
             .ok_or_else(|| PocketBridgeError::PluginError(format!("Plugin '{}' not found in catalog.", plugin_id)))?;
 
@@ -207,7 +220,7 @@ impl PluginManager {
             .find(|p| p.id == id_or_adapter || p.adapter_id == id_or_adapter);
 
         if let Some(manifest) = target {
-            let plugin_dir = self.plugins_dir.join(&manifest.id);
+            let plugin_dir = self.plugin_dir_for(&manifest.id)?;
             if plugin_dir.exists() {
                 fs::remove_dir_all(plugin_dir)
                     .map_err(|e| PocketBridgeError::PluginError(format!("Failed to remove plugin: {e}")))?;
@@ -223,7 +236,8 @@ impl PluginManager {
         manifest: &PluginManifest,
         device_serial: Option<&str>,
     ) -> Result<String, PocketBridgeError> {
-        let plugin_dir = self.plugins_dir.join(&manifest.id);
+        manifest.validate()?;
+        let plugin_dir = self.plugin_dir_for(&manifest.id)?;
         if !plugin_dir.exists() {
             return Err(PocketBridgeError::PluginError(format!(
                 "Plugin '{}' is not installed locally; cannot sync to worker.",

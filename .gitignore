@@ -1,4 +1,5 @@
 # Rust
+host/target
 host/target/
 **/*.rs.bk
 
@@ -30,3 +31,10 @@ benchmarks/results/*.json
 # Local untracked / sub-repos
 ev/
 third_party/
+models/
+
+# Logs and agent artifacts
+*.log
+.agents/
+host/benchmarks/results/*.json
+

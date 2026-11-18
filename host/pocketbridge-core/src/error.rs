@@ -52,4 +52,7 @@ pub enum PocketBridgeError {
 
     #[error("Unsupported operation: {0}")]
     UnsupportedOperation(String),
+
+    #[error("Storage error: {0}")]
+    StorageError(String),
 }
