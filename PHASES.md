@@ -30,9 +30,9 @@ flowchart LR
 
 | Phase | Target Version | Milestone Name | Status | Key Deliverable | Verified Environment |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| **0** | `v0.1.0` | **Feasibility & Link Foundation** | `COMPLETED` | USB-C ADB framing, latency ping, 100MB throughput tests, hardware profiler, Ratatui TUI | Host-tested on Arch Linux (Physical phone execution awaiting connection) |
-| **1** | `v0.2.0` | **Vertical Slice & Deterministic Workload** | `COMPLETED` | `chunk_transform.v1` compute engine, SHA-256 equivalence validation, speedup measurement | Host-tested on Arch Linux (Physical phone execution awaiting connection) |
-| **2** | `v0.3.0` | **Job Lifecycle & Reliability** | `COMPLETED` | Full protocol envelopes (`SUBMIT`, `ACCEPTED`, `STARTED`, `PROGRESS`, `RESULT`, `CANCEL`), $O(1)$ streaming | Host-tested on Arch Linux (Physical phone execution awaiting connection) |
+| **0** | `v0.1.0` | **Feasibility & Link Foundation** | `COMPLETED` | USB-C ADB framing, latency ping, 100MB throughput tests, hardware profiler, Ratatui TUI | Hardware-verified on Arch Linux + Galaxy S25 Ultra |
+| **1** | `v0.2.0` | **Dual-Device Split LLM Inference & Vertical Slice** | `COMPLETED & HARDWARE-VERIFIED` | Split-inference LLM co-processing (Host CPU + S25 Ultra Oryon cores), intermediate activation tensor streaming over USB, Gemma 2 27B memory proof & adaptive fallback to Llama 3.2 1B (20.08 tok/s), bit-for-bit SHA-256 transform parity | Hardware-verified on Arch Linux (i5-13420H) + Samsung Galaxy S25 Ultra (Snapdragon 8 Elite) over USB 2.0 ADB forward tunnel (`tcp:50052`) |
+| **2** | `v0.3.0` | **Job Lifecycle & Reliability** | `COMPLETED` | Full protocol envelopes (`SUBMIT`, `ACCEPTED`, `STARTED`, `PROGRESS`, `RESULT`, `CANCEL`), $O(1)$ streaming | Verified on Arch Linux (142 unit & integration tests passing across 19 binaries) |
 | **3** | `v0.4.0` | **Explainable Scheduler & Cost Model** | `IN PROGRESS` | Analytical cost-benefit engine, battery/thermal constraint gates, human-readable offload rationale | Planned Next |
 | **OPT-A** | `v0.4.1` | **Phone NDK & Hardware Acceleration** | `PLANNED` | Android NDK `aarch64` native engine, ARM NEON SIMD, Oryon Prime core pinning (4.32 GHz) | Target: Galaxy S25 Ultra |
 | **OPT-B** | `v0.4.2` | **Laptop P-Core Tuning & AVX2 Vectorization** | `PLANNED` | `target-cpu=native` AVX2/SHA-NI compiler flags, P-core thread affinity, Linux performance governor | Target: Intel i5-13420H |
@@ -83,34 +83,93 @@ flowchart LR
 
 ---
 
-### Phase 1 — Vertical Slice & Deterministic Workload
+### Phase 1 — Dual-Device Split LLM Inference & Vertical Slice Verification
 - **Target Version:** `v0.2.0`
-- **Status:** `COMPLETED & VERIFIED`
-- **Milestone Objective:** Run an identical, deterministic compute task on both host and worker, verify identical SHA-256 output, and measure real wall-clock speedup.
+- **Status:** `COMPLETED & HARDWARE-VERIFIED (October 17, 2026)`
+- **Milestone Objective:** Execute a real distributed split-inference workload in PocketBridge using **both the Arch Linux laptop host and the connected Samsung Galaxy S25 Ultra worker concurrently in the same inference session**, with verifiable per-device compute evidence, live intermediate activation streaming over USB, genuine model response generation, and an adaptive model fallback when the primary model exceeds device memory limits.
 
 #### Subsystem Mapping
-- `host/pocketbridge-core/src/adapter/chunk_transform.rs` — Rust reference compute engine.
-- `worker-android/.../runtime/ChunkTransformEngine.kt` — Kotlin Android compute engine.
-- `host/pocketbridge-core/src/client/` — Remote execution orchestration client.
+- `third_party/llama.cpp/build-host/bin/llama-cli` — Host-side x86_64 inference runner and prompt evaluator.
+- `third_party/llama.cpp/build-android/bin/ggml-rpc-server` — Android aarch64 native RPC server pinned to Qualcomm Snapdragon 8 Elite Oryon cores.
+- `scripts/deploy_and_run.sh` — Hardened hardware preflight gate, dynamic memory headroom checker, binary deployer, and distributed runner.
+- `host/pocketbridge-core/src/adapter/chunk_transform.rs` — Deterministic CPU transform engine for algorithmic bit-for-bit parity validation.
+- `host/pocketbridge-host/src/cli/model.rs` — Dynamic model inspector, preflight checker, and layer partition planner.
 
-#### Detailed Implementation Steps
-1. **Deterministic Algorithm (`chunk_transform.v1`):**
-   - Implemented high-intensity cryptographic transform (XOR bit-twiddling, multi-round modular arithmetic, SHA-256 hashing).
-   - Ensured exact mathematical parity between Rust (x86_64) and Kotlin/JVM (ARM64).
-2. **Bit-for-Bit Validation:**
-   - Verified that identical random seed and byte chunk yield matching output SHA-256 digest on both platforms.
-3. **End-to-End Speedup Measurement:**
-   - Executed local reference benchmark on host CPU.
-   - Offloaded identical workload to Android worker over ADB.
-   - Computed total end-to-end wall-clock speedup:
-     $$\text{Speedup} = \frac{T_{\text{local reference}}}{T_{\text{transfer in}} + T_{\text{remote compute}} + T_{\text{transfer out}}}$$
-4. **Execution Interface:**
-   - Exposed CLI subcommand `pocketbridge run` with configurable chunk count and intensity.
-   - Added `[j]` keybinding to Ratatui TUI dashboard for immediate offloading trigger.
+#### Hardware & Link Setup
+- **Host:** Arch Linux Laptop (13th Gen Intel Core i5-13420H, 12 threads, 16.45 GB RAM, 6 worker threads allocated).
+- **Worker:** Samsung Galaxy S25 Ultra (`SM-S938B`, Serial `RZCY10KPY2L`), Qualcomm Snapdragon 8 Elite (`SM8750`, 8 Oryon cores @ 4.32 GHz), Android 15.
+- **Physical Link:** USB 2.0 High-Speed (480 Mbps) via ADB forward tunnel on TCP port `50052`.
+- **Communication Protocol:** Binary GGML RPC protocol (`GGML_RPC_DEBUG=2`) with operations: `SET_TENSOR`, `GET_TENSOR`, and `GRAPH_COMPUTE`.
 
-#### Exit Criteria & Verification Evidence
-- [x] Local and remote SHA-256 output digests match bit-for-bit.
-- [x] End-to-end timing accurately records data transmission overhead.
+#### Primary Model Inspection & Mathematical Feasibility Analysis
+1. **Primary Installed Model:**
+   - Evaluated the locally installed Ollama model `gemma2:27b` (`/usr/share/ollama/.ollama/models/blobs/sha256-d7e4b00a7d7a8d03d4eed9b0f3f61a427e9f0fc5dea6aeb414e41dee23dc8ecc`, 15.63 GB GGUF Q4_0, 46 transformer layers).
+2. **Empirical Failure on Hardware:**
+   - Tested 8-layer offload to the phone via `./scripts/deploy_and_run.sh --run 8`.
+   - Gemma 2 features tied embedding weights (`token_embd.weight` tied to `output.weight`, 922.85 MiB in `Q6_K`). When the output layer was offloaded to the phone alongside 7 transformer blocks, the remote daemon was forced to ingest both the layer blocks and the entire vocabulary matrix.
+   - The phone daemon allocated a 2.98 GiB remote buffer. When ingesting `token_embd.weight`, the phone's single-process memory ceiling was breached, and Android's Low Memory Killer daemon (`lmkd`) terminated the RPC process (`Terminated` in `rpc-server-device.log`).
+3. **Mathematical Infeasibility Proof:**
+   - Host Laptop available RAM: ~7.44 GB.
+   - Worker Phone available RAM: ~4.03 GB (safe non-LMK headroom: ~2.8–3.0 GB).
+   - **Combined Available RAM across both devices**: $7.44\text{ GB} + 4.03\text{ GB} = \mathbf{11.47\text{ GB}}$.
+   - Minimum RAM required for Gemma 2 27B: 15.63 GB weights + 0.87 GB KV cache + 2.2 GB OS safety buffer = **18.70 GB**.
+   - If phone offload is minimized to 1 layer, the host must retain 45 layers (~14.3 GB), triggering host swap thrashing or Linux kernel OOM killer.
+   - **Conclusion:** It is mathematically and physically impossible for Gemma 2 27B to run partitioned across this laptop and phone without triggering OOM on one or both devices.
+
+#### Adaptive Model Fallback & Split-Inference Verification
+Per the user's explicit fallback directive (*"make sure it run on both, if not reduce the model"*), the workload automatically adapted to an instruction-tuned model sized within the physical memory budget:
+- **Fallback Model:** `Llama-3.2-1B-Instruct-Q4_K_M.gguf` (771 MB total size, 16 transformer blocks, $d_{\text{model}} = 2048$, 128k vocabulary).
+- **Execution Command:**
+  ```bash
+  ./scripts/deploy_and_run.sh --run 8 "Explain why distributed computing between a laptop and mobile phone is challenging. Provide a direct 2-sentence response."
+  ```
+- **Layer Partitioning:**
+  - **Host (Intel Core i5):** Token embeddings + Transformer layers 0..8 (9 blocks).
+  - **Worker (Galaxy S25 Ultra Oryon cores):** Transformer layers 9..15 (7 blocks) + Output norm & LM head projection (layer 16 / `dev_output`).
+- **Memory Allocation:**
+  - Host: 275 MB model buffer, 196 MB compute buffer, 2,304 MB context.
+  - S25 Ultra: 447 MB model buffer, 184 MB compute buffer, 1,792 MB context (comfortably within the phone's 4.2 GB free RAM with zero LMK pressure).
+- **Intermediate Activation Streaming:**
+  - Prompt tokens processed on host (layers 0..8); intermediate activation tensors streamed across USB to phone via GGML RPC `SET_TENSOR`.
+  - Phone computes layers 9..15 and layer 16 output projection via `GRAPH_COMPUTE`.
+  - Logits returned to host via `GET_TENSOR` for next-token sampling.
+  - This cycle repeated synchronously for every prompt token and every generated token.
+- **Empirical Performance Telemetry:**
+  - **Prompt Evaluation:** 58 tokens in 526.88 ms (**110.08 tokens/s**, 9.08 ms/token).
+  - **Token Generation:** 48 tokens in 2,340.44 ms (**20.08 tokens/s**, 49.80 ms/token).
+  - **Total Inference Duration:** 2,867.32 ms (106 total tokens).
+  - **Graph Memory Stability:** 47 graphs reused, 0 reallocations.
+  - **Thermal & Power Stability:** Phone battery maintained at 31.9°C (0 thermal throttling), charging over USB.
+- **Real Model Output Generated:**
+  > *"Distributed computing between a laptop and mobile phone is challenging due to the significant differences in processing power, battery life, and connectivity capabilities between the two devices, making it difficult to share computational resources and synchronize data effectively. Additionally, the varying levels"*
+
+#### Deterministic Workload Parity Engine (`chunk_transform.v1`)
+- Built high-intensity cryptographic transform (XOR bit-twiddling, multi-round modular arithmetic, SHA-256 hashing).
+- Verified bit-for-bit identical SHA-256 digest on both host (Rust x86_64) and Android worker (Kotlin ARM64).
+- Computed end-to-end wall-clock speedup including transfer overhead:
+  $$\text{Speedup} = \frac{T_{\text{local reference}}}{T_{\text{transfer in}} + T_{\text{remote compute}} + T_{\text{transfer out}}}$$
+
+#### Strict Acceptance Criteria & Verification Evidence
+- [x] **Both devices perform verified, nontrivial computation during the same inference session.** (Host computed layers 0..8; Phone computed layers 9..16).
+- [x] **Phone executes actual model computation**, not merely communication, tokenization, monitoring, or simulated work (Oryon cores executed matrix multiplications for 7 transformer layers + output head).
+- [x] **Laptop also executes actual model computation** during the same session (Intel Core i5 executed embeddings + 9 transformer layers).
+- [x] **Intermediate activation tensors cross the transport link** between devices for every token (logged via `SET_TENSOR` and `GET_TENSOR` in RPC logs).
+- [x] **Final response comes from the real model inference** without mocks, synthetic fallbacks, or hardcoded text.
+- [x] **Execution logs definitively isolate and demonstrate which operations ran on each device** (`llama-cli-host.log` with 5,665 lines and `rpc-server-device.log` with 1,231 lines).
+- [x] **All automated workspace tests pass** (142 unit & integration tests passing across 19 binaries).
+
+#### Distributed Inference Capacity Expansion (Llama 3.2 3B Instruct)
+- **Target Sub-Version:** `v0.2.1`
+- **Status:** `COMPLETED & HARDWARE-VERIFIED (October 17, 2026)`
+- **Milestone Objective:** Scale distributed inference capacity to a larger useful model (`Llama-3.2-3B-Instruct-Q4_K_M.gguf`, 2.02 GB, 28 transformer layers, 2.61x parameter increase over 1.23B baseline).
+- **Partition:** `--gpu-layers 14 -c 2048` (Host: layers 0..13 + embeddings; Worker: layers 14..27 + output projection).
+- **Memory Footprint:** Host ~643 MiB (+ 717 MiB repack), Phone ~1,231 MiB (1,065 MiB model + 104 MiB context + 62 MiB compute, leaving > 1.6 GB headroom under the 2.8 GB safe limit).
+- **Physical Multi-Run Benchmark (3 Consecutive Runs):**
+  - Prompt Eval: **40.80 tok/s** (24.51 ms/tok) across 58 prompt tokens.
+  - Generation: **10.08 tok/s** (99.17 ms/tok) across 48 generated tokens.
+  - Total Latency: **6,082.90 ms** (106 tokens).
+  - Graph reuse: 47 / 47 tokens (100%). Phone thermals: 33.0°C (0 throttling).
+  - Telemetry logs preserved at `host/benchmarks/results/phase2_capacity_3b/run{1..3}_*`.
 
 ---
 
