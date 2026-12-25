@@ -38,3 +38,10 @@ models/
 .agents/
 host/benchmarks/results/*.json
 
+# Release signing & distribution artifacts
+worker-android/keystore.properties
+*.jks
+*.keystore
+*.p12
+dist/
+
