@@ -1,5 +1,5 @@
 mod common;
-use common::{get_free_port, RealRpcServerProcess};
+use common::{find_test_model_path, get_free_port, RealRpcServerProcess};
 
 use std::time::Duration;
 
@@ -7,8 +7,6 @@ use pocketbridge_host::gateway::{
     spawn_gateway_manager, ChatChunkResponse, GatewayCommand, GatewayConfig, GatewayEvent,
     GatewayServer, GenerateChunkResponse,
 };
-
-const TEST_MODEL_PATH: &str = "/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf";
 
 /// 1. Lifecycle: Rapid Start/Stop cycles, zero-delay hammering, and double-stop robustness
 #[tokio::test]
@@ -167,11 +165,16 @@ async fn test_adversarial_port_collision_and_recovery() {
     match event {
         GatewayEvent::Error(err_msg) => {
             assert!(
-                err_msg.contains("Address already in use") || err_msg.contains("os error 98") || err_msg.contains("error"),
+                err_msg.contains("Address already in use")
+                    || err_msg.contains("os error 98")
+                    || err_msg.contains("error"),
                 "Error message should indicate address conflict, got: {err_msg}"
             );
         }
-        other => panic!("Expected GatewayEvent::Error on port collision, got {:?}", other),
+        other => panic!(
+            "Expected GatewayEvent::Error on port collision, got {:?}",
+            other
+        ),
     }
 
     // Now release the conflicting socket
@@ -191,7 +194,11 @@ async fn test_adversarial_port_collision_and_recovery() {
         .expect("Timeout waiting for recovery Start")
         .expect("Event channel closed");
 
-    assert_eq!(event, GatewayEvent::Started { port }, "Gateway should recover and bind once port is freed");
+    assert_eq!(
+        event,
+        GatewayEvent::Started { port },
+        "Gateway should recover and bind once port is freed"
+    );
 
     // Verify gateway responds
     let client = reqwest::Client::new();
@@ -262,7 +269,10 @@ async fn test_adversarial_malformed_json_payloads() {
                 "Expected application/json error header for {ep} ({label}), got: {content_type}"
             );
 
-            let json: serde_json::Value = resp.json().await.expect("Error response must be valid JSON");
+            let json: serde_json::Value = resp
+                .json()
+                .await
+                .expect("Error response must be valid JSON");
             assert!(
                 json.get("error").is_some(),
                 "Response JSON must have 'error' key for {ep} ({label})"
@@ -480,10 +490,11 @@ async fn test_adversarial_unknown_models_routing() {
 /// 7. NDJSON Streaming Integrity: Line Delimiters, Single JSON lines, done: true, and Durations
 #[tokio::test]
 async fn test_adversarial_ndjson_integrity_generate_and_chat() {
-    if !std::path::Path::new(TEST_MODEL_PATH).exists() {
-        eprintln!("Skipping test_adversarial_ndjson_integrity: model not present at {TEST_MODEL_PATH}");
+    let Some(model_pb) = find_test_model_path() else {
+        eprintln!("Skipping test_adversarial_ndjson_integrity: no local test GGUF model found");
         return;
-    }
+    };
+    let model_path = model_pb.to_string_lossy().to_string();
 
     let rpc = RealRpcServerProcess::spawn().await.unwrap();
     let rpc_port = rpc.port;
@@ -508,7 +519,7 @@ async fn test_adversarial_ndjson_integrity_generate_and_chat() {
     let resp = client
         .post(format!("http://127.0.0.1:{port}/api/generate"))
         .json(&serde_json::json!({
-            "model": TEST_MODEL_PATH,
+            "model": &model_path,
             "prompt": "Verify NDJSON integrity and nanosecond metrics",
             "stream": true
         }))
@@ -518,12 +529,17 @@ async fn test_adversarial_ndjson_integrity_generate_and_chat() {
 
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(
-        resp.headers().get("content-type").unwrap().to_str().unwrap(),
+        resp.headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "application/x-ndjson"
     );
 
     let raw_bytes = resp.bytes().await.unwrap();
-    let raw_text = String::from_utf8(raw_bytes.to_vec()).expect("NDJSON stream must be valid UTF-8");
+    let raw_text =
+        String::from_utf8(raw_bytes.to_vec()).expect("NDJSON stream must be valid UTF-8");
 
     // Must end with newline
     assert!(
@@ -541,44 +557,90 @@ async fn test_adversarial_ndjson_integrity_generate_and_chat() {
     for (idx, line) in raw_lines.iter().enumerate() {
         // Every single line must deserialize into GenerateChunkResponse
         let chunk: GenerateChunkResponse = serde_json::from_str(line).unwrap_or_else(|e| {
-            panic!("Line {idx} failed to parse as valid JSON GenerateChunkResponse: {e}\nLine: {line}")
+            panic!(
+                "Line {idx} failed to parse as valid JSON GenerateChunkResponse: {e}\nLine: {line}"
+            )
         });
 
-        assert_eq!(chunk.model, TEST_MODEL_PATH);
+        assert_eq!(chunk.model, model_path);
         assert!(!chunk.created_at.is_empty());
 
         if idx < total_chunks - 1 {
             // Intermediate token chunk
             assert!(!chunk.done, "Intermediate chunk {idx} must have done=false");
-            assert!(chunk.done_reason.is_none(), "Intermediate chunk {idx} must have done_reason=None");
-            assert!(!chunk.response.is_empty(), "Intermediate chunk {idx} must have response text");
-            assert!(chunk.total_duration.is_none(), "Intermediate chunk {idx} must not have duration");
-            assert!(chunk.eval_count.is_none(), "Intermediate chunk {idx} must not have eval_count");
+            assert!(
+                chunk.done_reason.is_none(),
+                "Intermediate chunk {idx} must have done_reason=None"
+            );
+            assert!(
+                !chunk.response.is_empty(),
+                "Intermediate chunk {idx} must have response text"
+            );
+            assert!(
+                chunk.total_duration.is_none(),
+                "Intermediate chunk {idx} must not have duration"
+            );
+            assert!(
+                chunk.eval_count.is_none(),
+                "Intermediate chunk {idx} must not have eval_count"
+            );
         } else {
             // Final terminating chunk
             assert!(chunk.done, "Final chunk must have done=true");
-            assert_eq!(chunk.done_reason.as_deref(), Some("stop"), "Final chunk must have done_reason='stop'");
-            assert!(chunk.response.is_empty(), "Final terminating chunk should have empty response string");
+            assert_eq!(
+                chunk.done_reason.as_deref(),
+                Some("stop"),
+                "Final chunk must have done_reason='stop'"
+            );
+            assert!(
+                chunk.response.is_empty(),
+                "Final terminating chunk should have empty response string"
+            );
 
             // Validate duration metrics
-            let total_dur = chunk.total_duration.expect("Final chunk must include total_duration");
+            let total_dur = chunk
+                .total_duration
+                .expect("Final chunk must include total_duration");
             assert!(total_dur > 0, "total_duration must be positive nanoseconds");
 
-            let load_dur = chunk.load_duration.expect("Final chunk must include load_duration");
+            let load_dur = chunk
+                .load_duration
+                .expect("Final chunk must include load_duration");
             assert!(load_dur > 0, "load_duration must be positive nanoseconds");
 
-            let prompt_eval_cnt = chunk.prompt_eval_count.expect("Final chunk must include prompt_eval_count");
+            let prompt_eval_cnt = chunk
+                .prompt_eval_count
+                .expect("Final chunk must include prompt_eval_count");
             assert!(prompt_eval_cnt >= 1, "prompt_eval_count must be >= 1");
 
-            let prompt_eval_dur = chunk.prompt_eval_duration.expect("Final chunk must include prompt_eval_duration");
-            assert!(prompt_eval_dur <= total_dur, "prompt_eval_duration must be <= total_duration");
+            let prompt_eval_dur = chunk
+                .prompt_eval_duration
+                .expect("Final chunk must include prompt_eval_duration");
+            assert!(
+                prompt_eval_dur <= total_dur,
+                "prompt_eval_duration must be <= total_duration"
+            );
 
-            let eval_cnt = chunk.eval_count.expect("Final chunk must include eval_count");
-            assert_eq!(eval_cnt, total_chunks - 1, "eval_count must match generated token chunks count");
+            let eval_cnt = chunk
+                .eval_count
+                .expect("Final chunk must include eval_count");
+            assert_eq!(
+                eval_cnt,
+                total_chunks - 1,
+                "eval_count must match generated token chunks count"
+            );
 
-            let eval_dur = chunk.eval_duration.expect("Final chunk must include eval_duration");
-            assert!(eval_dur <= total_dur, "eval_duration must be <= total_duration");
-            assert!(chunk.context.is_some(), "Final chunk should include context vector");
+            let eval_dur = chunk
+                .eval_duration
+                .expect("Final chunk must include eval_duration");
+            assert!(
+                eval_dur <= total_dur,
+                "eval_duration must be <= total_duration"
+            );
+            assert!(
+                chunk.context.is_some(),
+                "Final chunk should include context vector"
+            );
         }
     }
 
@@ -586,7 +648,7 @@ async fn test_adversarial_ndjson_integrity_generate_and_chat() {
     let resp_chat = client
         .post(format!("http://127.0.0.1:{port}/api/chat"))
         .json(&serde_json::json!({
-            "model": TEST_MODEL_PATH,
+            "model": &model_path,
             "messages": [
                 { "role": "system", "content": "You are PocketBridge." },
                 { "role": "user", "content": "Challenge test chat stream." }
@@ -599,7 +661,12 @@ async fn test_adversarial_ndjson_integrity_generate_and_chat() {
 
     assert_eq!(resp_chat.status(), reqwest::StatusCode::OK);
     assert_eq!(
-        resp_chat.headers().get("content-type").unwrap().to_str().unwrap(),
+        resp_chat
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "application/x-ndjson"
     );
 
@@ -612,11 +679,10 @@ async fn test_adversarial_ndjson_integrity_generate_and_chat() {
 
     let total_chat_chunks = chat_lines.len();
     for (idx, line) in chat_lines.iter().enumerate() {
-        let chunk: ChatChunkResponse = serde_json::from_str(line).unwrap_or_else(|e| {
-            panic!("Chat line {idx} failed to parse: {e}\nLine: {line}")
-        });
+        let chunk: ChatChunkResponse = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("Chat line {idx} failed to parse: {e}\nLine: {line}"));
 
-        assert_eq!(chunk.model, TEST_MODEL_PATH);
+        assert_eq!(chunk.model, model_path);
         assert_eq!(chunk.message.role, "assistant");
 
         if idx < total_chat_chunks - 1 {
@@ -640,9 +706,10 @@ async fn test_adversarial_ndjson_integrity_generate_and_chat() {
 /// 8. NDJSON Stream Framing with Special Characters, Newlines, and Unicode
 #[tokio::test]
 async fn test_adversarial_ndjson_special_characters_and_escaping() {
-    if !std::path::Path::new(TEST_MODEL_PATH).exists() {
+    let Some(model_pb) = find_test_model_path() else {
         return;
-    }
+    };
+    let model_path = model_pb.to_string_lossy().to_string();
 
     let rpc = RealRpcServerProcess::spawn().await.unwrap();
     let rpc_port = rpc.port;
@@ -669,7 +736,7 @@ async fn test_adversarial_ndjson_special_characters_and_escaping() {
     let resp = client
         .post(format!("http://127.0.0.1:{port}/api/generate"))
         .json(&serde_json::json!({
-            "model": TEST_MODEL_PATH,
+            "model": &model_path,
             "prompt": complex_prompt,
             "stream": true
         }))
@@ -686,7 +753,10 @@ async fn test_adversarial_ndjson_special_characters_and_escaping() {
             continue;
         }
         let val: Result<serde_json::Value, _> = serde_json::from_str(line);
-        assert!(val.is_ok(), "NDJSON line must parse as valid JSON even with special characters: {line}");
+        assert!(
+            val.is_ok(),
+            "NDJSON line must parse as valid JSON even with special characters: {line}"
+        );
     }
 
     let _ = stop_tx.send(());

@@ -117,7 +117,8 @@ fn test_forensic_host_crate_source_zero_mock_memory_constants() {
                 } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
                     let content = std::fs::read_to_string(&path).unwrap_or_default();
                     if content.contains("10_500_000_000") {
-                        forbidden_found.push(format!("{}: contains 10_500_000_000", path.display()));
+                        forbidden_found
+                            .push(format!("{}: contains 10_500_000_000", path.display()));
                     }
                     if content.contains("2_800_000_000") {
                         forbidden_found.push(format!("{}: contains 2_800_000_000", path.display()));
@@ -126,10 +127,14 @@ fn test_forensic_host_crate_source_zero_mock_memory_constants() {
                         forbidden_found.push(format!("{}: contains host_ram / 4", path.display()));
                     }
                     if content.contains("PocketBridge distributed inference completed") {
-                        forbidden_found.push(format!("{}: contains canned inference string", path.display()));
+                        forbidden_found.push(format!(
+                            "{}: contains canned inference string",
+                            path.display()
+                        ));
                     }
                     if content.contains("PocketBridge distributed assistant reply") {
-                        forbidden_found.push(format!("{}: contains canned chat reply", path.display()));
+                        forbidden_found
+                            .push(format!("{}: contains canned chat reply", path.display()));
                     }
                 }
             }
@@ -163,7 +168,10 @@ async fn test_empirical_model_plan_fails_cleanly_when_phone_absent_and_no_worker
     )
     .await;
 
-    assert!(res.is_err(), "model::plan must return Err when worker ram is unspecified and phone is absent");
+    assert!(
+        res.is_err(),
+        "model::plan must return Err when worker ram is unspecified and phone is absent"
+    );
     let err_str = format!("{:#}", res.unwrap_err());
 
     // If model resolution failed first, that is also valid, but let's test with a resolved model query if possible
@@ -191,7 +199,9 @@ fn test_empirical_tui_dashboard_renders_truthful_offline_state_when_disconnected
 
     let backend = TestBackend::new(140, 30);
     let mut terminal = Terminal::new(backend).expect("Terminal init failed");
-    terminal.draw(|f| render(f, &app, f.area())).expect("Draw failed");
+    terminal
+        .draw(|f| render(f, &app, f.area()))
+        .expect("Draw failed");
     let out = buffer_to_string(terminal.backend().buffer());
     println!("=== RENDERED BUFFER ===\n{}", out);
 
@@ -275,12 +285,36 @@ async fn test_empirical_gateway_proxy_routing_upstream_absent_returns_honest_502
 
     // Challenge diverse unhandled routes that require upstream Ollama
     let test_routes = vec![
-        ("POST", format!("http://127.0.0.1:{gateway_port}/api/pull"), r#"{"name":"llama3"}"#),
-        ("POST", format!("http://127.0.0.1:{gateway_port}/api/embeddings"), r#"{"model":"llama3","prompt":"test"}"#),
-        ("POST", format!("http://127.0.0.1:{gateway_port}/api/create"), r#"{"name":"m1","modelfile":"FROM llama3"}"#),
-        ("POST", format!("http://127.0.0.1:{gateway_port}/api/push"), r#"{"name":"m1"}"#),
-        ("DELETE", format!("http://127.0.0.1:{gateway_port}/api/delete"), r#"{"name":"m1"}"#),
-        ("POST", format!("http://127.0.0.1:{gateway_port}/api/copy"), r#"{"source":"m1","destination":"m2"}"#),
+        (
+            "POST",
+            format!("http://127.0.0.1:{gateway_port}/api/pull"),
+            r#"{"name":"llama3"}"#,
+        ),
+        (
+            "POST",
+            format!("http://127.0.0.1:{gateway_port}/api/embeddings"),
+            r#"{"model":"llama3","prompt":"test"}"#,
+        ),
+        (
+            "POST",
+            format!("http://127.0.0.1:{gateway_port}/api/create"),
+            r#"{"name":"m1","modelfile":"FROM llama3"}"#,
+        ),
+        (
+            "POST",
+            format!("http://127.0.0.1:{gateway_port}/api/push"),
+            r#"{"name":"m1"}"#,
+        ),
+        (
+            "DELETE",
+            format!("http://127.0.0.1:{gateway_port}/api/delete"),
+            r#"{"name":"m1"}"#,
+        ),
+        (
+            "POST",
+            format!("http://127.0.0.1:{gateway_port}/api/copy"),
+            r#"{"source":"m1","destination":"m2"}"#,
+        ),
     ];
 
     for (method, url, body) in test_routes {
@@ -290,7 +324,10 @@ async fn test_empirical_gateway_proxy_routing_upstream_absent_returns_honest_502
             _ => unreachable!(),
         };
 
-        let resp = req.send().await.expect("Gateway must respond without crashing");
+        let resp = req
+            .send()
+            .await
+            .expect("Gateway must respond without crashing");
 
         assert_eq!(
             resp.status(),
@@ -301,7 +338,9 @@ async fn test_empirical_gateway_proxy_routing_upstream_absent_returns_honest_502
         );
 
         let err_json: serde_json::Value = resp.json().await.expect("Must return JSON body");
-        let err_msg = err_json["error"].as_str().expect("Error body must contain string");
+        let err_msg = err_json["error"]
+            .as_str()
+            .expect("Error body must contain string");
 
         assert!(
             err_msg.contains("Upstream Ollama daemon unreachable"),
@@ -323,7 +362,10 @@ async fn test_empirical_gateway_proxy_routing_upstream_absent_returns_honest_502
             }
         }
     }
-    assert!(saw_error_event, "Gateway must emit GatewayEvent::Error when upstream is absent");
+    assert!(
+        saw_error_event,
+        "Gateway must emit GatewayEvent::Error when upstream is absent"
+    );
 
     let _ = stop_tx.send(());
 }

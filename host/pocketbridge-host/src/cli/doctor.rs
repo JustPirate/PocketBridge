@@ -1,5 +1,4 @@
 use anyhow::Result;
-use pocketbridge_core::{profiler::build_worker_profile_from_props, AdbTransport};
 
 use crate::tui::doctor::{
     DiagnosticCategory, DiagnosticCheck, DiagnosticStatus, DoctorEngine, DoctorReport,
@@ -7,16 +6,10 @@ use crate::tui::doctor::{
 
 /// Execute Doctor system health audit from CLI and report results.
 pub async fn run(port: u16, json: bool) -> Result<()> {
-    let adb = AdbTransport::new(port);
-    let worker_profile = if adb.check_device().await.is_ok() {
-        if let Ok(props) = adb.query_getprop().await {
-            Some(build_worker_profile_from_props(&props))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let worker_profile = crate::cli::connect::probe_worker_session(port)
+        .await
+        .ok()
+        .map(|(_, _, _, profile, _)| profile);
 
     let report = DoctorEngine::run_all_checks(port, worker_profile.as_ref()).await;
 
@@ -177,14 +170,12 @@ mod tests {
             timestamp_epoch_ms: 2000,
             checks: vec![
                 DiagnosticCheck {
-                    id: "adb_auth".into(),
+                    id: "worker_transport_auth".into(),
                     category: DiagnosticCategory::Connectivity,
-                    title: "ADB Device Authorization".into(),
+                    title: "Worker Transport & Auth Status".into(),
                     status: DiagnosticStatus::Fail,
-                    explanation: "Device unauthorized on USB".into(),
-                    remediation: Some(
-                        "Accept the 'Allow USB debugging' prompt on phone screen".into(),
-                    ),
+                    explanation: "Worker requires 6-digit pairing code".into(),
+                    remediation: Some("Pair via 'pocketbridge connect --pair-code <code>'".into()),
                     recorded_at_epoch_ms: Some(2000),
                 },
                 DiagnosticCheck {
@@ -206,7 +197,7 @@ mod tests {
         assert!(output.contains("[ FAIL ] CRITICAL SYSTEM FAILURES DETECTED"));
         assert!(output.contains("FAIL: 1 | BLOCKED: 1"));
         assert!(output.contains("Actionable Remediation & Diagnostics Guidance:"));
-        assert!(output.contains("Accept the 'Allow USB debugging' prompt on phone screen"));
+        assert!(output.contains("Pair via 'pocketbridge connect --pair-code <code>'"));
         assert!(output.contains("Attach a second physical phone to enable data-parallel cluster"));
     }
 

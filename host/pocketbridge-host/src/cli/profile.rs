@@ -1,9 +1,7 @@
 use anyhow::{Context, Result};
-use pocketbridge_core::{
-    collect_host_profile, profiler::build_worker_profile_from_props, AdbTransport, DeviceProfile,
-};
+use pocketbridge_core::{collect_host_profile, DeviceProfile};
 
-pub async fn run(_port: u16) -> Result<()> {
+pub async fn run(port: u16) -> Result<()> {
     println!("PocketBridge Device Profiler");
     println!("==========================================================================");
 
@@ -14,28 +12,21 @@ pub async fn run(_port: u16) -> Result<()> {
     println!("\n[Host Profile - {}]", host.os);
     print_profile(&host);
 
-    // 2. Worker Profile via ADB
-    println!("\n[Worker Profile - Android Device via ADB]");
-    let transport = AdbTransport::default();
-    match transport.check_device().await {
-        Ok(device_str) => {
-            println!("Attached ADB device: {device_str}");
-            match transport.query_getprop().await {
-                Ok(mut props) => {
-                    if let Some(mem) = transport.query_mem_total_bytes().await {
-                        props.insert("PB_MEM_TOTAL_BYTES".to_string(), mem.to_string());
-                    }
-                    if let Some(storage) = transport.query_storage_available_bytes().await {
-                        props.insert("PB_STORAGE_AVAIL_BYTES".to_string(), storage.to_string());
-                    }
-                    let worker = build_worker_profile_from_props(&props);
-                    print_profile(&worker);
-                }
-                Err(e) => eprintln!("Failed to query device properties via adb: {e}"),
-            }
+    // 2. Worker Profile via authenticated zero-ADB UnifiedTransport (AOA USB / LAN)
+    println!("\n[Worker Profile - Android Device via UnifiedTransport]");
+    match crate::cli::connect::probe_worker_session(port).await {
+        Ok((_, auth_info, kind, worker, rtt_ms)) => {
+            println!(
+                "Authenticated worker '{}' via {} (RTT: {:.2} ms, auth: {})",
+                auth_info.worker_id,
+                kind,
+                rtt_ms,
+                auth_info.auth_mode_used.as_deref().unwrap_or("none")
+            );
+            print_profile(&worker);
         }
         Err(e) => {
-            println!("No ADB worker device currently attached: {e}");
+            println!("No authenticated worker device currently reachable via AOA/LAN: {e}");
         }
     }
 

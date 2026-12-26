@@ -164,12 +164,18 @@ pub async fn handle_unintercepted_or_proxy(
 
                     let (family, param_str, quant_level) = match GgufModel::open(&m.path) {
                         Ok(model) => {
-                            let fam = if model.architecture.is_empty() || model.architecture == "unknown" {
+                            let fam = if model.architecture.is_empty()
+                                || model.architecture == "unknown"
+                            {
                                 "llama".to_string()
                             } else {
                                 model.architecture
                             };
-                            let total_params: u64 = model.tensors.iter().map(|t| t.dimensions.iter().product::<u64>()).sum();
+                            let total_params: u64 = model
+                                .tensors
+                                .iter()
+                                .map(|t| t.dimensions.iter().product::<u64>())
+                                .sum();
                             let p_str = if total_params >= 1_000_000_000 {
                                 format!("{:.1}B", total_params as f64 / 1_000_000_000.0)
                             } else if total_params >= 1_000_000 {
@@ -177,23 +183,27 @@ pub async fn handle_unintercepted_or_proxy(
                             } else {
                                 String::new()
                             };
-                            let q_lvl = model.tensors
+                            let q_lvl = model
+                                .tensors
                                 .iter()
-                                .find(|t| t.name.ends_with(".weight") && t.ggml_type != GgmlType::F32)
+                                .find(|t| {
+                                    t.name.ends_with(".weight") && t.ggml_type != GgmlType::F32
+                                })
                                 .map(|t| ggml_type_to_quant_string(t.ggml_type))
                                 .unwrap_or_else(|| {
-                                    if m.name.to_uppercase().contains("Q4_K_M") { "Q4_K_M" }
-                                    else if m.name.to_uppercase().contains("Q4_0") { "Q4_0" }
-                                    else if m.name.to_uppercase().contains("Q8_0") { "Q8_0" }
-                                    else { "unknown" }
+                                    if m.name.to_uppercase().contains("Q4_K_M") {
+                                        "Q4_K_M"
+                                    } else if m.name.to_uppercase().contains("Q4_0") {
+                                        "Q4_0"
+                                    } else if m.name.to_uppercase().contains("Q8_0") {
+                                        "Q8_0"
+                                    } else {
+                                        "unknown"
+                                    }
                                 });
                             (fam, p_str, q_lvl)
                         }
-                        Err(_) => (
-                            "unknown".to_string(),
-                            String::new(),
-                            "unknown",
-                        ),
+                        Err(_) => ("unknown".to_string(), String::new(), "unknown"),
                     };
 
                     json!({
@@ -247,44 +257,54 @@ pub async fn handle_unintercepted_or_proxy(
                 .and_then(|r| r.model.or(r.name));
             if let Some(target_name) = target {
                 if let Ok(path) = resolve_model_path(&target_name) {
-                    let (family, param_str, quant_level, parameters, modelfile) = match GgufModel::open(&path) {
-                        Ok(m_info) => {
-                            let fam = if m_info.architecture.is_empty() || m_info.architecture == "unknown" {
-                                "llama".to_string()
-                            } else {
-                                m_info.architecture.clone()
-                            };
-                            let total_params: u64 = m_info.tensors.iter().map(|t| t.dimensions.iter().product::<u64>()).sum();
-                            let p_str = if total_params >= 1_000_000_000 {
-                                format!("{:.1}B", total_params as f64 / 1_000_000_000.0)
-                            } else if total_params >= 1_000_000 {
-                                format!("{}M", total_params / 1_000_000)
-                            } else {
-                                String::new()
-                            };
-                            let q_lvl = m_info.tensors
-                                .iter()
-                                .find(|t| t.name.ends_with(".weight") && t.ggml_type != GgmlType::F32)
-                                .map(|t| ggml_type_to_quant_string(t.ggml_type))
-                                .unwrap_or("unknown");
-                            let params = format!(
+                    let (family, param_str, quant_level, parameters, modelfile) =
+                        match GgufModel::open(&path) {
+                            Ok(m_info) => {
+                                let fam = if m_info.architecture.is_empty()
+                                    || m_info.architecture == "unknown"
+                                {
+                                    "llama".to_string()
+                                } else {
+                                    m_info.architecture.clone()
+                                };
+                                let total_params: u64 = m_info
+                                    .tensors
+                                    .iter()
+                                    .map(|t| t.dimensions.iter().product::<u64>())
+                                    .sum();
+                                let p_str = if total_params >= 1_000_000_000 {
+                                    format!("{:.1}B", total_params as f64 / 1_000_000_000.0)
+                                } else if total_params >= 1_000_000 {
+                                    format!("{}M", total_params / 1_000_000)
+                                } else {
+                                    String::new()
+                                };
+                                let q_lvl = m_info
+                                    .tensors
+                                    .iter()
+                                    .find(|t| {
+                                        t.name.ends_with(".weight") && t.ggml_type != GgmlType::F32
+                                    })
+                                    .map(|t| ggml_type_to_quant_string(t.ggml_type))
+                                    .unwrap_or("unknown");
+                                let params = format!(
                                 "context_length\t{}\nembedding_length\t{}\nblock_count\t{}\nfeed_forward_length\t{}\nhead_count\t{}",
                                 m_info.context_length, m_info.embedding_length, m_info.block_count, m_info.feed_forward_length, m_info.attention_head_count
                             );
-                            let mf = format!(
+                                let mf = format!(
                                 "# PocketBridge GGUF: {}\n# Architecture: {}\n# Parameters: {}\n# Quantization: {}\n# Context Length: {}",
                                 path.display(), fam, p_str, q_lvl, m_info.context_length
                             );
-                            (fam, p_str, q_lvl, params, mf)
-                        }
-                        Err(_) => (
-                            "unknown".to_string(),
-                            String::new(),
-                            "unknown",
-                            String::new(),
-                            format!("# PocketBridge GGUF: {}", path.display()),
-                        ),
-                    };
+                                (fam, p_str, q_lvl, params, mf)
+                            }
+                            Err(_) => (
+                                "unknown".to_string(),
+                                String::new(),
+                                "unknown",
+                                String::new(),
+                                format!("# PocketBridge GGUF: {}", path.display()),
+                            ),
+                        };
 
                     return (
                         StatusCode::OK,

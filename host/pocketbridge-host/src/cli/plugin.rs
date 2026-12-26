@@ -1,19 +1,19 @@
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use pocketbridge_core::{
-    collect_host_profile, find_catalog_plugin, AdbTransport, DeviceProfile, PluginManager,
-    ADAPTER_ID, DEFAULT_PORT,
+    collect_host_profile, find_catalog_plugin, DeviceProfile, PluginManager, ADAPTER_ID,
+    DEFAULT_PORT,
 };
 
 #[derive(Subcommand, Debug)]
 pub enum PluginCommands {
     /// List installed plugins, built-in engines, and catalog plugins
     List,
-    /// Install a plugin from the community catalog or local file
+    /// Install a plugin from the community catalog
     Install {
-        /// Plugin identifier (e.g., 'image-batch', 'data-analytics', 'ai-whisper', 'browser-cdp', 'media-ffmpeg')
+        /// Plugin identifier (e.g., 'image-batch', 'data-analytics', 'llm-llama', 'ai-whisper', 'browser-cdp', 'media-ffmpeg', 'phone-cluster', or 'all')
         id: String,
-        /// Port for worker ADB query and sync (default: 9876)
+        /// Port for worker query and over-transport sync (default: 9876)
         #[arg(short, long, default_value_t = DEFAULT_PORT)]
         port: u16,
     },
@@ -53,7 +53,7 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
                 for p in &installed {
                     let size_mb = p.size_bytes as f64 / (1024.0 * 1024.0);
                     println!(
-                        "  * {:<16} v{:<7} [{:?}] {:.1} MB - {}",
+                        "  * {:<16} v{:<7} [{:?}] {:.2} MB - {}",
                         p.id, p.version, p.kind, size_mb, p.name
                     );
                 }
@@ -70,7 +70,7 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
                 };
                 let size_mb = p.size_bytes as f64 / (1024.0 * 1024.0);
                 println!(
-                    "  {:<12} {:<16} v{:<7} ({:.1} MB) - {}",
+                    "  {:<12} {:<16} v{:<7} ({:.2} MB) - {}",
                     status_str, p.id, p.version, size_mb, p.name
                 );
                 println!("               Description: {}", p.description);
@@ -100,23 +100,12 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
                 .context("Failed to collect host hardware profile")?;
             let host_ram_mb = host_profile.ram_total_bytes / (1024 * 1024);
 
-            // 2. Query worker profile over ADB if available
-            let transport = AdbTransport::new(port);
-            let worker_profile: Option<DeviceProfile> = if transport.check_device().await.is_ok() {
-                let mut props = transport.query_getprop().await.unwrap_or_default();
-                if let Some(mem_bytes) = transport.query_mem_total_bytes().await {
-                    props.insert("PB_MEM_TOTAL_BYTES".to_string(), mem_bytes.to_string());
-                }
-                if let Some(storage_bytes) = transport.query_storage_available_bytes().await {
-                    props.insert(
-                        "PB_STORAGE_AVAIL_BYTES".to_string(),
-                        storage_bytes.to_string(),
-                    );
-                }
-                Some(pocketbridge_core::profiler::build_worker_profile_from_props(&props))
-            } else {
-                None
-            };
+            // 2. Query worker profile over authenticated zero-ADB UnifiedTransport if connected
+            let worker_profile: Option<DeviceProfile> =
+                match crate::cli::connect::probe_worker_session(port).await {
+                    Ok((_, _, _, prof, _)) => Some(prof),
+                    Err(_) => None,
+                };
 
             for manifest in plugins_to_install {
                 println!("\nInstalling Plugin: '{}' ({})", manifest.id, manifest.name);
@@ -143,13 +132,18 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
                     .context("Pre-flight hardware check failed")?;
                 println!("[OK]");
 
-                // 4. Install locally
-                print!(">> [4/4] Installing plugin package to host... ");
-                let dir = manager.install_manifest(&manifest, None)?;
-                println!("[OK] Installed at {}", dir.display());
+                // 4. Install locally with real bundled payload.bin + SHA-256 verification
+                print!(">> [4/4] Installing verified plugin payload to host... ");
+                let installed_manifest = manager
+                    .install_from_catalog(&manifest.id, host_ram_mb, worker_profile.as_ref())
+                    .context("Failed to install plugin payload from catalog")?;
+                println!(
+                    "[OK] Installed at {}",
+                    manager.plugin_dir_for(&installed_manifest.id)?.display()
+                );
 
-                // 5. Worker sync over ADB
-                let sync_note = manager.sync_to_worker(&manifest, None).await?;
+                // 5. Worker sync over authenticated transport (no adb run-as)
+                let sync_note = manager.sync_to_worker(&installed_manifest, None).await?;
                 println!(">> [Sync] {}", sync_note);
 
                 println!(
@@ -157,11 +151,11 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
                 );
                 println!(
                     "Plugin '{}' (v{}) successfully installed!",
-                    manifest.name, manifest.version
+                    installed_manifest.name, installed_manifest.version
                 );
                 println!(
                     "Adapter '{}' is now active. Run: pocketbridge run -a {}",
-                    manifest.adapter_id, manifest.adapter_id
+                    installed_manifest.adapter_id, installed_manifest.adapter_id
                 );
             }
         }

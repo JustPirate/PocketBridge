@@ -11,7 +11,7 @@ pub use proxy::{handle_unintercepted_or_proxy, is_hop_by_hop};
 pub use server::{run_gateway_manager, GatewayServer};
 pub use types::{
     ChatChunkResponse, ChatMessage, ChatRequest, GatewayCommand, GatewayConfig, GatewayEvent,
-    GatewayState, GenerateChunkResponse, GenerateRequest, ModelOptions,
+    GatewayState, GenerateChunkResponse, GenerateRequest, InferenceParams, ModelOptions,
 };
 
 /// Spawns the gateway lifecycle manager in a background Tokio task.

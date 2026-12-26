@@ -1,9 +1,10 @@
 #![allow(dead_code)]
 use pocketbridge_core::{
-    read_envelope, write_envelope, AdbTransport, Envelope, HeartbeatPayload, HelloPayload,
-    MessageKind,
+    HeartbeatPayload, HelloPayload, PocketBridgeError, StreamMux, TransportKind,
+    TransportPreference, UnifiedTransport,
 };
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::fs;
 
 /// Real Host metrics collected directly from Linux /proc filesystem
@@ -234,12 +235,16 @@ fn calculate_cpu_usage(stat: &str, last_sample: &mut Option<CpuSample>) -> f64 {
     0.0
 }
 
-/// Transport & Worker link telemetry collected over USB / ADB
-#[derive(Debug, Clone)]
+/// Transport & Worker link telemetry collected over authenticated zero-ADB UnifiedTransport
+#[derive(Clone)]
 pub struct TransportTelemetry {
     pub is_connected: bool,
     pub is_connecting: bool,
     pub adb_device: Option<String>,
+    pub transport_kind: Option<TransportKind>,
+    pub worker_id: Option<String>,
+    pub auth_mode: Option<String>,
+    pub auth_required: bool,
     pub port: u16,
     pub rtt_ms: Option<f64>,
     pub measured_throughput_mbps: Option<f64>,
@@ -248,6 +253,23 @@ pub struct TransportTelemetry {
     pub last_heartbeat_time: Option<Instant>,
     pub hello: Option<HelloPayload>,
     pub last_error: Option<String>,
+    pub mux: Option<Arc<StreamMux>>,
+}
+
+impl std::fmt::Debug for TransportTelemetry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransportTelemetry")
+            .field("is_connected", &self.is_connected)
+            .field("is_connecting", &self.is_connecting)
+            .field("adb_device", &self.adb_device)
+            .field("transport_kind", &self.transport_kind)
+            .field("worker_id", &self.worker_id)
+            .field("auth_mode", &self.auth_mode)
+            .field("auth_required", &self.auth_required)
+            .field("port", &self.port)
+            .field("rtt_ms", &self.rtt_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TransportTelemetry {
@@ -256,6 +278,10 @@ impl TransportTelemetry {
             is_connected: false,
             is_connecting: false,
             adb_device: None,
+            transport_kind: None,
+            worker_id: None,
+            auth_mode: None,
+            auth_required: false,
             port,
             rtt_ms: None,
             measured_throughput_mbps: None,
@@ -264,6 +290,7 @@ impl TransportTelemetry {
             last_heartbeat_time: None,
             hello: None,
             last_error: None,
+            mux: None,
         }
     }
 
@@ -292,44 +319,82 @@ impl TransportTelemetry {
         }
     }
 
-    /// Query one heartbeat ping over ADB port to measure RTT and fetch worker telemetry
+    /// Query one heartbeat ping over the shared multiplexed `StreamMux` (or establish a
+    /// zero-ADB authenticated `StreamMux` session via `UnifiedTransport`), avoiding AOA
+    /// Interface 0 contention.
     pub async fn query_heartbeat(&mut self) -> Result<HeartbeatPayload, String> {
-        let transport = AdbTransport::new(self.port);
-        let t_start = Instant::now();
-
-        let mut stream = transport.connect_tcp().await.map_err(|e| e.to_string())?;
-
-        let hb = Envelope::heartbeat(HeartbeatPayload {
-            uptime_ms: 0,
-            cpu_usage_percent: None,
-            memory_used_bytes: None,
-            memory_total_bytes: None,
-            temperature_celsius: None,
-            battery_percent: None,
-            battery_charging: None,
-            thermal_status: None,
-        });
-
-        write_envelope(&mut stream, &hb)
-            .await
-            .map_err(|e| e.to_string())?;
-        let reply = read_envelope(&mut stream)
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let rtt = t_start.elapsed().as_secs_f64() * 1000.0;
-        self.rtt_ms = Some(rtt);
-
-        if reply.kind == MessageKind::Heartbeat {
-            let worker_hb = serde_json::from_value::<HeartbeatPayload>(reply.payload)
-                .map_err(|e| e.to_string())?;
-            self.last_heartbeat = Some(worker_hb.clone());
-            self.last_heartbeat_time = Some(Instant::now());
-            self.is_connected = true;
-            self.last_error = None;
-            Ok(worker_hb)
+        let mux = if let Some(ref existing) = self.mux {
+            if existing.is_alive() {
+                Arc::clone(existing)
+            } else {
+                self.mux = None;
+                self.establish_mux().await?
+            }
         } else {
-            Err(format!("Unexpected reply kind: {:?}", reply.kind))
+            self.establish_mux().await?
+        };
+
+        let t_start = Instant::now();
+        match mux.request_heartbeat(0, Duration::from_millis(1500)).await {
+            Ok(worker_hb) => {
+                self.rtt_ms = Some(t_start.elapsed().as_secs_f64() * 1000.0);
+                self.last_heartbeat = Some(worker_hb.clone());
+                self.last_heartbeat_time = Some(Instant::now());
+                self.is_connected = true;
+                self.auth_required = false;
+                self.last_error = None;
+                Ok(worker_hb)
+            }
+            Err(e) => {
+                if !mux.is_alive() {
+                    self.mux = None;
+                    self.is_connected = false;
+                }
+                let msg = e.to_string();
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    async fn establish_mux(&mut self) -> Result<Arc<StreamMux>, String> {
+        let mut transport =
+            UnifiedTransport::new(self.port).with_preference(TransportPreference::AoaOrLan);
+        if let Ok(code) = std::env::var("POCKETBRIDGE_PAIR_CODE") {
+            if !code.trim().is_empty() {
+                transport = transport.with_pairing_code(code);
+            }
+        }
+
+        match transport
+            .connect_multiplexed(
+                "pocketbridge-tui",
+                env!("CARGO_PKG_VERSION"),
+                pocketbridge_core::AgentRole::Host,
+            )
+            .await
+        {
+            Ok((mux, auth_info, kind)) => {
+                self.transport_kind = Some(kind);
+                self.worker_id = Some(auth_info.worker_id.clone());
+                self.adb_device = Some(auth_info.worker_id.clone());
+                self.auth_mode = auth_info.auth_mode_used.clone();
+                self.hello = Some(auth_info.worker_hello);
+                self.auth_required = false;
+                self.mux = Some(Arc::clone(&mux));
+                Ok(mux)
+            }
+            Err(PocketBridgeError::AuthRequired(msg)) => {
+                self.auth_required = true;
+                self.is_connected = false;
+                self.last_error = Some(msg.clone());
+                Err(format!("AUTH_REQUIRED: {msg}"))
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.last_error = Some(msg.clone());
+                Err(msg)
+            }
         }
     }
 }

@@ -14,8 +14,9 @@ use super::app::App;
 use super::theme::*;
 use crate::config::AppConfig;
 use pocketbridge_core::{
-    collect_host_profile, AdbTransport, CostModel, DeviceProfile, Scheduler, SchedulerConfig,
-    StorageGuard, MIN_LARGE_ARTIFACT_SPACE_BYTES, MIN_METADATA_OS_RESERVE_BYTES,
+    collect_host_profile, AoaTransport, CostModel, DeviceProfile, LanTransport, PairedDevicesStore,
+    RuntimeProvisioner, Scheduler, SchedulerConfig, StorageGuard, TransportPreference,
+    UnifiedTransport, MIN_LARGE_ARTIFACT_SPACE_BYTES, MIN_METADATA_OS_RESERVE_BYTES,
 };
 
 /// Diagnostic health status classification
@@ -707,134 +708,192 @@ impl DoctorEngine {
         }
     }
 
-    /// Check 7: ADB authorization and device states
-    pub async fn check_adb_authorization() -> DiagnosticCheck {
+    /// Check 7: Zero-ADB Worker Transport & Mutual Pairing Authentication Status
+    pub async fn check_worker_transport_auth(
+        port: u16,
+        worker_profile: Option<&DeviceProfile>,
+    ) -> DiagnosticCheck {
         let recorded_at = Some(Self::current_epoch_ms());
-        match Command::new("adb").args(["devices", "-l"]).output().await {
-            Ok(output) if output.status.success() => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                Self::parse_adb_devices_output(&stdout, recorded_at)
-            }
-            Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                DiagnosticCheck {
-                    id: "adb_authorization".into(),
-                    category: DiagnosticCategory::Connectivity,
-                    title: "ADB Device Authorization Status".into(),
-                    status: DiagnosticStatus::Fail,
-                    explanation: format!("'adb devices' command failed: {}", stderr.trim()),
-                    remediation: Some("Check ADB server status with 'adb start-server'".into()),
-                    recorded_at_epoch_ms: recorded_at,
-                }
-            }
-            Err(e) => DiagnosticCheck {
-                id: "adb_authorization".into(),
+        let paired_count = PairedDevicesStore::load_default()
+            .map(|s| s.list_workers().len())
+            .unwrap_or(0);
+        let udev_ok = RuntimeProvisioner::check_udev_rule_installed();
+
+        if worker_profile.is_some() {
+            return DiagnosticCheck {
+                id: "worker_transport_auth".into(),
                 category: DiagnosticCategory::Connectivity,
-                title: "ADB Device Authorization Status".into(),
-                status: DiagnosticStatus::Fail,
-                explanation: format!("Could not execute 'adb devices': {e}"),
-                remediation: Some("Install ADB platform tools and ensure 'adb' is in PATH".into()),
+                title: "Worker Transport & Auth Status".into(),
+                status: DiagnosticStatus::Pass,
+                explanation: format!(
+                    "Authenticated worker connected (paired store: {} worker(s), AOA udev rules: {})",
+                    paired_count,
+                    if udev_ok { "installed" } else { "missing" }
+                ),
+                remediation: None,
                 recorded_at_epoch_ms: recorded_at,
-            },
+            };
+        }
+
+        let aoa_present = AoaTransport::default().check_available();
+        let lan_found = LanTransport::discover(std::time::Duration::from_millis(250))
+            .await
+            .map(|v| v.len())
+            .unwrap_or(0);
+
+        if aoa_present || lan_found > 0 {
+            let transport =
+                UnifiedTransport::new(port).with_preference(TransportPreference::AoaOrLan);
+            match transport
+                .connect_and_authenticate(
+                    "pocketbridge-doctor",
+                    env!("CARGO_PKG_VERSION"),
+                    pocketbridge_core::AgentRole::Host,
+                )
+                .await
+            {
+                Ok((_, auth_info, kind)) => DiagnosticCheck {
+                    id: "worker_transport_auth".into(),
+                    category: DiagnosticCategory::Connectivity,
+                    title: "Worker Transport & Auth Status".into(),
+                    status: DiagnosticStatus::Pass,
+                    explanation: format!(
+                        "Authenticated worker '{}' via {} (auth={})",
+                        auth_info.worker_id, kind, auth_info.auth_mode_used.as_deref().unwrap_or("none")
+                    ),
+                    remediation: None,
+                    recorded_at_epoch_ms: recorded_at,
+                },
+                Err(pocketbridge_core::PocketBridgeError::AuthRequired(reason)) => DiagnosticCheck {
+                    id: "worker_transport_auth".into(),
+                    category: DiagnosticCategory::Connectivity,
+                    title: "Worker Transport & Auth Status".into(),
+                    status: DiagnosticStatus::Warn,
+                    explanation: format!("Worker detected but pairing required: {reason}"),
+                    remediation: Some(
+                        "Pair via 'pocketbridge connect --pair-code <6-digit>' or press 'p' in TUI"
+                            .into(),
+                    ),
+                    recorded_at_epoch_ms: recorded_at,
+                },
+                Err(e) => DiagnosticCheck {
+                    id: "worker_transport_auth".into(),
+                    category: DiagnosticCategory::Connectivity,
+                    title: "Worker Transport & Auth Status".into(),
+                    status: DiagnosticStatus::Fail,
+                    explanation: format!("Worker transport authentication failed: {e}"),
+                    remediation: Some(
+                        "Verify pairing code via 'pocketbridge connect --pair-code <code>'".into(),
+                    ),
+                    recorded_at_epoch_ms: recorded_at,
+                },
+            }
+        } else {
+            DiagnosticCheck {
+                id: "worker_transport_auth".into(),
+                category: DiagnosticCategory::Connectivity,
+                title: "Worker Transport & Auth Status".into(),
+                status: DiagnosticStatus::Blocked,
+                explanation: format!(
+                    "No worker detected over AOA USB or LAN mDNS (paired store: {}, AOA udev rules: {}).",
+                    paired_count,
+                    if udev_ok { "installed" } else { "missing" }
+                ),
+                remediation: Some(
+                    "Connect phone via USB-C (AOA) or enable Local Network mode, then pair via 'pocketbridge connect --pair-code <code>'".into(),
+                ),
+                recorded_at_epoch_ms: recorded_at,
+            }
         }
     }
 
-    /// Check 8: Worker Fleet Readiness & Connected Device Count
-    pub async fn check_worker_fleet_readiness(port: u16) -> DiagnosticCheck {
+    /// Check 8: Worker Fleet Readiness & Connected Device Count (Zero-ADB AOA / LAN)
+    pub async fn check_worker_fleet_readiness(_port: u16) -> DiagnosticCheck {
         let recorded_at = Some(Self::current_epoch_ms());
-        let transport = AdbTransport::new(port);
-        match transport.list_devices().await {
-            Ok(devices) => {
-                let count = devices.len();
-                if count == 0 {
-                    DiagnosticCheck {
-                        id: "worker_fleet_readiness".into(),
-                        category: DiagnosticCategory::WorkerFleet,
-                        title: "Worker Fleet Device Readiness".into(),
-                        status: DiagnosticStatus::Warn,
-                        explanation: "No active ADB devices connected. Android offload compute is currently inactive".into(),
-                        remediation: Some(
-                            "Connect an Android device via USB with USB debugging enabled to offload workloads".into(),
-                        ),
-                        recorded_at_epoch_ms: recorded_at,
-                    }
-                } else {
-                    DiagnosticCheck {
-                        id: "worker_fleet_readiness".into(),
-                        category: DiagnosticCategory::WorkerFleet,
-                        title: "Worker Fleet Device Readiness".into(),
-                        status: DiagnosticStatus::Pass,
-                        explanation: format!(
-                            "{} authorized Android worker device(s) ready: {}",
-                            count,
-                            devices.join(", ")
-                        ),
-                        remediation: None,
-                        recorded_at_epoch_ms: recorded_at,
-                    }
-                }
-            }
-            Err(e) => DiagnosticCheck {
+        let aoa_devices = AoaTransport::default()
+            .list_devices()
+            .map(|v| v.len())
+            .unwrap_or(0);
+        let lan_devices = LanTransport::discover(std::time::Duration::from_millis(250))
+            .await
+            .map(|v| v.len())
+            .unwrap_or(0);
+        let paired_count = PairedDevicesStore::load_default()
+            .map(|s| s.list_workers().len())
+            .unwrap_or(0);
+        let total_live = aoa_devices + lan_devices;
+
+        if total_live == 0 {
+            DiagnosticCheck {
                 id: "worker_fleet_readiness".into(),
                 category: DiagnosticCategory::WorkerFleet,
                 title: "Worker Fleet Device Readiness".into(),
-                status: DiagnosticStatus::Fail,
-                explanation: format!("Failed to enumerate worker fleet devices: {e}"),
-                remediation: Some("Verify ADB daemon is running and responsive".into()),
+                status: DiagnosticStatus::Warn,
+                explanation: format!(
+                    "No active zero-ADB workers currently discovered (AOA: 0, LAN: 0, paired store: {}). Android offload compute is inactive.",
+                    paired_count
+                ),
+                remediation: Some(
+                    "Open PocketBridge Worker on Android via USB AOA or Local Network and press 'c' / 'p' to connect".into(),
+                ),
                 recorded_at_epoch_ms: recorded_at,
-            },
+            }
+        } else {
+            DiagnosticCheck {
+                id: "worker_fleet_readiness".into(),
+                category: DiagnosticCategory::WorkerFleet,
+                title: "Worker Fleet Device Readiness".into(),
+                status: DiagnosticStatus::Pass,
+                explanation: format!(
+                    "{total_live} zero-ADB worker device(s) discovered (AOA USB: {aoa_devices}, LAN mDNS: {lan_devices}, paired: {paired_count})"
+                ),
+                remediation: None,
+                recorded_at_epoch_ms: recorded_at,
+            }
         }
     }
 
-    /// Check 9: Multi-Device Testing & Cluster Capability Gate
-    pub async fn check_multi_device_gate(port: u16) -> DiagnosticCheck {
+    /// Check 9: Multi-Device Testing & Cluster Capability Gate (Zero-ADB AOA / LAN)
+    pub async fn check_multi_device_gate(_port: u16) -> DiagnosticCheck {
         let recorded_at = Some(Self::current_epoch_ms());
-        let transport = AdbTransport::new(port);
-        match transport.list_devices().await {
-            Ok(devices) => {
-                let count = devices.len();
-                if count >= 2 {
-                    DiagnosticCheck {
-                        id: "multi_device_gate".into(),
-                        category: DiagnosticCategory::WorkerFleet,
-                        title: "Multi-Device Cluster Capability Gate".into(),
-                        status: DiagnosticStatus::Pass,
-                        explanation: format!(
-                            "Multi-device cluster gate satisfied: {} physical devices detected for data-parallel partitioning",
-                            count
-                        ),
-                        remediation: None,
-                        recorded_at_epoch_ms: recorded_at,
-                    }
-                } else {
-                    DiagnosticCheck {
-                        id: "multi_device_gate".into(),
-                        category: DiagnosticCategory::WorkerFleet,
-                        title: "Multi-Device Cluster Capability Gate".into(),
-                        status: DiagnosticStatus::Blocked,
-                        explanation: format!(
-                            "Multi-device cluster capabilities are gated until >= 2 physical devices are connected (currently connected: {}). Single-device and local execution remain fully operational.",
-                            count
-                        ),
-                        remediation: Some(
-                            "Attach a second physical Android device via USB to unlock multi-device cluster scheduling and work-stealing".into(),
-                        ),
-                        recorded_at_epoch_ms: recorded_at,
-                    }
-                }
+        let aoa_devices = AoaTransport::default()
+            .list_devices()
+            .map(|v| v.len())
+            .unwrap_or(0);
+        let lan_devices = LanTransport::discover(std::time::Duration::from_millis(250))
+            .await
+            .map(|v| v.len())
+            .unwrap_or(0);
+        let count = aoa_devices + lan_devices;
+
+        if count >= 2 {
+            DiagnosticCheck {
+                id: "multi_device_gate".into(),
+                category: DiagnosticCategory::WorkerFleet,
+                title: "Multi-Device Cluster Capability Gate".into(),
+                status: DiagnosticStatus::Pass,
+                explanation: format!(
+                    "Multi-device cluster gate satisfied: {} worker devices discovered (AOA: {}, LAN: {}) for data-parallel partitioning",
+                    count, aoa_devices, lan_devices
+                ),
+                remediation: None,
+                recorded_at_epoch_ms: recorded_at,
             }
-            Err(_) => DiagnosticCheck {
+        } else {
+            DiagnosticCheck {
                 id: "multi_device_gate".into(),
                 category: DiagnosticCategory::WorkerFleet,
                 title: "Multi-Device Cluster Capability Gate".into(),
                 status: DiagnosticStatus::Blocked,
-                explanation:
-                    "Multi-device cluster gate blocked: unable to enumerate attached devices".into(),
+                explanation: format!(
+                    "Multi-device cluster capabilities are gated until >= 2 physical devices are connected (currently connected: {}). Single-device and local execution remain fully operational.",
+                    count
+                ),
                 remediation: Some(
-                    "Resolve ADB connectivity before evaluating multi-device capabilities".into(),
+                    "Attach a second physical Android device via USB AOA or LAN to unlock multi-device cluster scheduling and work-stealing".into(),
                 ),
                 recorded_at_epoch_ms: recorded_at,
-            },
+            }
         }
     }
 
@@ -1229,7 +1288,7 @@ impl DoctorEngine {
 
         // Connectivity checks
         checks.push(Self::check_adb_binary().await);
-        checks.push(Self::check_adb_authorization().await);
+        checks.push(Self::check_worker_transport_auth(port, worker_profile).await);
 
         // Worker fleet checks
         checks.push(Self::check_worker_fleet_readiness(port).await);
@@ -2801,10 +2860,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_doctor_refresh_trigger_and_polling_lifecycle() {
-        let _guard = theme::THEME_TEST_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut app = App::new();
+        let mut app = {
+            let _guard = theme::THEME_TEST_MUTEX
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            App::new()
+        };
         assert!(!app.doctor_running);
         assert!(app.doctor_rx.is_none());
         assert!(app.doctor_report.is_none());

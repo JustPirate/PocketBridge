@@ -21,7 +21,7 @@ pub struct FleetRunOptions {
 
 impl FleetRunOptions {
     /// Returns the effective chunk count, guaranteeing at least 12 chunks when
-    /// include_host is enabled so that all three nodes (Host CPU + mobile phone workers)
+    /// include_host is enabled so that all nodes (Host CPU + phone workers)
     /// have plenty of micro-chunks to pull concurrently without host starvation.
     pub fn effective_chunks_count(&self) -> usize {
         if self.include_host && self.chunks_count < 12 {
@@ -97,29 +97,41 @@ pub async fn run(options: FleetRunOptions) -> Result<()> {
     println!("Base Port:   {}", base_port);
     println!("--------------------------------------------------------------------------");
 
-    // 1. Discover ADB workers
-    println!("Scanning connected ADB worker fleet...");
+    // 1. Discover authenticated zero-ADB workers (AOA USB + LAN mDNS/paired)
+    println!("Scanning connected worker fleet via zero-ADB (AOA USB / LAN)...");
     let mut fleet = FleetManager::new(base_port);
+    if let Ok(code) = std::env::var("POCKETBRIDGE_PAIR_CODE") {
+        if !code.trim().is_empty() {
+            fleet = fleet.with_pairing_code(code);
+        }
+    }
     let count = fleet
         .discover_and_setup()
         .await
-        .context("Failed to run ADB fleet discovery")?;
+        .context("Failed to run fleet discovery")?;
 
     if count == 0 && !include_host {
         anyhow::bail!(
-            "No online ADB worker devices discovered. Connect phone(s) with USB debugging enabled."
+            "No authenticated worker devices discovered over AOA USB or LAN. Pair phone via 'pocketbridge connect' or pass '--include-host'."
         );
     }
 
-    println!("Configured {} total worker node(s):", count + if include_host { 1 } else { 0 });
+    println!(
+        "Configured {} total worker node(s):",
+        count + if include_host { 1 } else { 0 }
+    );
     for node in fleet.active_nodes() {
-        println!(
-            "  - Worker: {:<20} -> Forwarded Port: {}",
-            node.serial, node.port
-        );
+        let via = fleet
+            .node_transport_kind(&node.serial)
+            .map(|k| k.to_string())
+            .unwrap_or_else(|| format!("Port {}", node.port));
+        println!("  - Worker: {:<20} -> {}", node.serial, via);
     }
     if include_host {
-        println!("  - Worker: {:<20} -> Local Host CPU Core Pool", "HOST_LOCAL_CPU");
+        println!(
+            "  - Worker: {:<20} -> Local Host CPU Core Pool",
+            "HOST_LOCAL_CPU"
+        );
     }
     println!("--------------------------------------------------------------------------");
 
@@ -145,7 +157,11 @@ pub async fn run(options: FleetRunOptions) -> Result<()> {
             filter_max: i64::MAX,
             start_index: 0,
         })?,
-        _ => return Err(anyhow::anyhow!("Unsupported adapter {adapter_id}")),
+        _ => {
+            return Err(anyhow::anyhow!(
+                "Unsupported fleet chunk adapter {adapter_id}"
+            ))
+        }
     };
 
     let work_chunks = partition_workload_chunks(adapter_id, &global_params, chunks_count)
@@ -187,21 +203,26 @@ pub async fn run(options: FleetRunOptions) -> Result<()> {
     });
 
     // 3. Execute Distributed Workload
-    let exec_res =
-        FleetCoordinator::execute_distributed_with_host(&mut fleet, Arc::clone(&queue), include_host, |completed, total, msg| {
+    let exec_res = FleetCoordinator::execute_distributed_with_host(
+        &mut fleet,
+        Arc::clone(&queue),
+        include_host,
+        |completed, total, msg| {
             println!("  [{:>2}/{:>2}] {}", completed, total, msg);
-        })
-        .await;
+        },
+    )
+    .await;
 
     cancel_task.abort();
 
-    // Clean up forwarding - always ensure ports are unforwarded
+    // Clean up sessions cleanly
     fleet.clean_forwarding().await;
 
     match exec_res {
         Ok(summary) => {
-            // 4. Report Fleet Performance
-            println!("\n==========================================================================");
+            println!(
+                "\n=========================================================================="
+            );
             println!("Fleet Execution Summary");
             println!("==========================================================================");
             println!("  Total Chunks:          {}", summary.total_chunks);
@@ -232,7 +253,11 @@ pub async fn run(options: FleetRunOptions) -> Result<()> {
             for c in &summary.chunk_details {
                 println!(
                     "  Chunk {:>2}: worker={:<15} records={:<6} duration={:>6.2} ms  sha256={}",
-                    c.chunk_id, c.worker_serial, c.records_processed, c.duration_ms, c.output_sha256
+                    c.chunk_id,
+                    c.worker_serial,
+                    c.records_processed,
+                    c.duration_ms,
+                    c.output_sha256
                 );
             }
 
@@ -247,18 +272,30 @@ pub async fn run(options: FleetRunOptions) -> Result<()> {
             let err_str = e.to_string();
             if err_str.contains("JobCancelled") {
                 let q = queue.lock().await;
-                println!("\n==========================================================================");
+                println!(
+                    "\n=========================================================================="
+                );
                 println!("Fleet Execution Cancelled");
-                println!("==========================================================================");
+                println!(
+                    "=========================================================================="
+                );
                 println!("  Terminal State:        CANCELLED");
-                println!("  Cancellation Reason:   {}", q.cancel_reason().unwrap_or("Job cancelled"));
+                println!(
+                    "  Cancellation Reason:   {}",
+                    q.cancel_reason().unwrap_or("Job cancelled")
+                );
                 println!("  Completed Chunks:      {}", q.completed_count());
-                println!("  In-Flight Leases:      {} (all worker leases revoked)", q.in_flight_count());
+                println!(
+                    "  In-Flight Leases:      {} (all worker leases revoked)",
+                    q.in_flight_count()
+                );
                 println!("  Pending Chunks:        {} (cleared)", q.pending_count());
                 println!("  Late Commits Rejected: Verified (CommitError::Cancelled enforced)");
                 println!("  Partial Aggregate:     NONE (Safe terminal integrity preserved)");
-                println!("  ADB Port Forwarding:   Cleaned up successfully ✅");
-                println!("==========================================================================");
+                println!("  Worker Sessions:       Cleaned up successfully ✅");
+                println!(
+                    "=========================================================================="
+                );
                 Ok(())
             } else {
                 Err(e).context("Distributed fleet execution failed")
@@ -299,4 +336,3 @@ mod tests {
         assert_eq!(opts.effective_chunks_count(), 24);
     }
 }
-

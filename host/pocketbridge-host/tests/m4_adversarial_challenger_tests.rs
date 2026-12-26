@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use pocketbridge_host::gateway::{
-    is_hop_by_hop, GatewayConfig, GatewayEvent, GatewayServer,
-};
+use pocketbridge_host::gateway::{is_hop_by_hop, GatewayConfig, GatewayEvent, GatewayServer};
 use pocketbridge_host::tui::app::App;
 
 async fn get_free_port() -> u16 {
@@ -47,7 +45,11 @@ async fn test_adversarial_upstream_proxy_chunked_streaming() {
 
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(
-        resp.headers().get("content-type").unwrap().to_str().unwrap(),
+        resp.headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "application/x-ndjson"
     );
 
@@ -59,7 +61,10 @@ async fn test_adversarial_upstream_proxy_chunked_streaming() {
 
     assert!(!received_chunks.is_empty(), "Expected streaming chunks");
     let full_stream = received_chunks.concat();
-    assert!(full_stream.contains("pulling manifest"), "Stream must contain live Ollama progress");
+    assert!(
+        full_stream.contains("pulling manifest"),
+        "Stream must contain live Ollama progress"
+    );
 
     // Verify GatewayEvent::UpstreamProxied was emitted
     let mut got_proxied_event = false;
@@ -70,7 +75,10 @@ async fn test_adversarial_upstream_proxy_chunked_streaming() {
             }
         }
     }
-    assert!(got_proxied_event, "Expected UpstreamProxied event for /api/pull");
+    assert!(
+        got_proxied_event,
+        "Expected UpstreamProxied event for /api/pull"
+    );
 
     let _ = stop_tx.send(());
 }
@@ -97,23 +105,45 @@ async fn test_adversarial_upstream_proxy_non_streaming_status_codes() {
     let client = reqwest::Client::new();
 
     // 1. Status 200 OK from live Ollama
-    let resp = client.get(format!("http://127.0.0.1:{gateway_port}/api/version")).send().await.unwrap();
+    let resp = client
+        .get(format!("http://127.0.0.1:{gateway_port}/api/version"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
     // 2. Status 400 Bad Request from live Ollama
-    let resp = client.post(format!("http://127.0.0.1:{gateway_port}/api/show")).body("{bad json}").send().await.unwrap();
+    let resp = client
+        .post(format!("http://127.0.0.1:{gateway_port}/api/show"))
+        .body("{bad json}")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
 
     // 3. Status 404 Not Found from live Ollama
-    let resp = client.post(format!("http://127.0.0.1:{gateway_port}/api/show")).json(&serde_json::json!({ "name": "nonexistent:latest" })).send().await.unwrap();
+    let resp = client
+        .post(format!("http://127.0.0.1:{gateway_port}/api/show"))
+        .json(&serde_json::json!({ "name": "nonexistent:latest" }))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
 
     // 4. Status 405 Method Not Allowed from live Ollama
-    let resp = client.delete(format!("http://127.0.0.1:{gateway_port}/api/version")).send().await.unwrap();
+    let resp = client
+        .delete(format!("http://127.0.0.1:{gateway_port}/api/version"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
 
     // 5. Empty body from live Ollama via HEAD
-    let resp = client.head(format!("http://127.0.0.1:{gateway_port}/api/version")).send().await.unwrap();
+    let resp = client
+        .head(format!("http://127.0.0.1:{gateway_port}/api/version"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(resp.bytes().await.unwrap().len(), 0);
 
@@ -201,7 +231,9 @@ async fn test_adversarial_proxy_query_parameters_and_methods() {
 
     // 1. Test GET with query parameters to live Ollama /api/tags
     let resp = client
-        .get(format!("http://127.0.0.1:{gateway_port}/api/tags?format=json&sort=name&limit=42"))
+        .get(format!(
+            "http://127.0.0.1:{gateway_port}/api/tags?format=json&sort=name&limit=42"
+        ))
         .send()
         .await
         .unwrap();
@@ -209,7 +241,9 @@ async fn test_adversarial_proxy_query_parameters_and_methods() {
 
     // 2. Test DELETE method with query parameters to live Ollama /api/delete
     let resp2 = client
-        .delete(format!("http://127.0.0.1:{gateway_port}/api/delete?model=temp-delete"))
+        .delete(format!(
+            "http://127.0.0.1:{gateway_port}/api/delete?model=temp-delete"
+        ))
         .json(&serde_json::json!({ "name": "nonexistent" }))
         .send()
         .await
@@ -325,7 +359,10 @@ async fn test_adversarial_fallback_upstream_none_comprehensive() {
             .await
             .expect("Connection should not drop on unhandled endpoint");
 
-        if resp.status().is_success() || resp.status() == reqwest::StatusCode::BAD_REQUEST || resp.status() == reqwest::StatusCode::NOT_FOUND {
+        if resp.status().is_success()
+            || resp.status() == reqwest::StatusCode::BAD_REQUEST
+            || resp.status() == reqwest::StatusCode::NOT_FOUND
+        {
             // Successfully proxied to live upstream Ollama on 11434
         } else {
             assert_eq!(
@@ -494,7 +531,11 @@ fn test_adversarial_tui_event_deduplication() {
         .iter()
         .filter(|i| i.event_type == "GATEWAY_START")
         .collect();
-    assert_eq!(start_events.len(), 1, "Consecutive Started events must be deduplicated");
+    assert_eq!(
+        start_events.len(),
+        1,
+        "Consecutive Started events must be deduplicated"
+    );
 
     // Send 5 consecutive Stopped events
     for _ in 0..5 {
@@ -507,7 +548,11 @@ fn test_adversarial_tui_event_deduplication() {
         .iter()
         .filter(|i| i.event_type == "GATEWAY_STOP")
         .collect();
-    assert_eq!(stop_events.len(), 1, "Consecutive Stopped events must be deduplicated");
+    assert_eq!(
+        stop_events.len(),
+        1,
+        "Consecutive Stopped events must be deduplicated"
+    );
 }
 
 #[test]
@@ -695,7 +740,10 @@ async fn test_adversarial_huge_body_fallback() {
 
     assert_eq!(resp.status(), reqwest::StatusCode::BAD_GATEWAY);
     let json: serde_json::Value = resp.json().await.unwrap();
-    assert!(json["error"].as_str().unwrap().contains(&offline_port.to_string()));
+    assert!(json["error"]
+        .as_str()
+        .unwrap()
+        .contains(&offline_port.to_string()));
 
     let _ = stop_tx.send(());
 }
@@ -764,7 +812,9 @@ fn test_adversarial_tui_long_error_string_and_special_characters() {
         "Error: \x1b[31mCritical failure\x1b[0m \u{1F525} {}\nSecond line \0 with nulls",
         "A".repeat(10_000)
     );
-    event_tx.send(GatewayEvent::Error(huge_error.clone())).unwrap();
+    event_tx
+        .send(GatewayEvent::Error(huge_error.clone()))
+        .unwrap();
 
     app.poll_gateway_events();
 
@@ -818,7 +868,10 @@ async fn test_adversarial_proxy_upstream_error_codes_relayed_not_intercepted() {
             }
         }
     }
-    assert!(got_proxied, "Expected UpstreamProxied event with status 404");
+    assert!(
+        got_proxied,
+        "Expected UpstreamProxied event with status 404"
+    );
 
     let _ = stop_tx.send(());
 }

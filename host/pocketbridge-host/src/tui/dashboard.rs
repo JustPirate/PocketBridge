@@ -118,7 +118,10 @@ pub fn render_host_panel(f: &mut Frame, app: &App, area: Rect) {
         ),
         Span::styled("Load: ", style_label()),
         Span::styled(
-            format!("{:.2}, {:.2}, {:.2}", host.load_1m, host.load_5m, host.load_15m),
+            format!(
+                "{:.2}, {:.2}, {:.2}",
+                host.load_1m, host.load_5m, host.load_15m
+            ),
             style_value(),
         ),
     ]);
@@ -165,7 +168,11 @@ pub fn render_host_panel(f: &mut Frame, app: &App, area: Rect) {
     ]);
 
     let lines = vec![line0, line1, line2, line3, line4, line5];
-    let title = format!(" HOST RESOURCES — {} ({}) ", host.os, std::env::consts::ARCH);
+    let title = format!(
+        " HOST RESOURCES — {} ({}) ",
+        host.os,
+        std::env::consts::ARCH
+    );
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(active_border_type())
@@ -174,7 +181,6 @@ pub fn render_host_panel(f: &mut Frame, app: &App, area: Rect) {
 
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
-
 
 /// Render the Connected Phone Fleet Panel (Tier 1 Right)
 pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
@@ -194,13 +200,23 @@ pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
             .and_then(|p| p.device_model.clone())
             .or_else(|| app.transport.adb_device.clone())
             .unwrap_or_else(|| "Phone Worker".to_string());
-        (name, Style::default().fg(color_accent()).add_modifier(Modifier::BOLD))
+        (
+            name,
+            Style::default()
+                .fg(color_accent())
+                .add_modifier(Modifier::BOLD),
+        )
     } else {
         let name = worker_prof
             .and_then(|p| p.device_model.clone())
             .or_else(|| app.transport.adb_device.clone())
             .unwrap_or_else(|| "No Phone Attached".to_string());
-        (name, Style::default().fg(color_muted()).add_modifier(Modifier::BOLD))
+        (
+            name,
+            Style::default()
+                .fg(color_muted())
+                .add_modifier(Modifier::BOLD),
+        )
     };
 
     let line0 = Line::from(vec![
@@ -216,7 +232,11 @@ pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
     let line1 = if app.transport.is_connected {
         if let Some(p) = worker_prof {
             let soc = p.soc.as_deref().unwrap_or(p.cpu_model.as_str());
-            let arch = if p.architecture.is_empty() { "aarch64" } else { &p.architecture };
+            let arch = if p.architecture.is_empty() {
+                "aarch64"
+            } else {
+                &p.architecture
+            };
             Line::from(vec![
                 Span::styled("SoC / CPU: ", style_label()),
                 Span::styled(
@@ -232,7 +252,11 @@ pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
         }
     } else if let Some(p) = worker_prof {
         let soc = p.soc.as_deref().unwrap_or(p.cpu_model.as_str());
-        let arch = if p.architecture.is_empty() { "aarch64" } else { &p.architecture };
+        let arch = if p.architecture.is_empty() {
+            "aarch64"
+        } else {
+            &p.architecture
+        };
         Line::from(vec![
             Span::styled("SoC / CPU: ", style_label()),
             Span::styled(
@@ -274,10 +298,15 @@ pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
             Span::styled("Free RAM:  ", style_label()),
             Span::styled(
                 format!("{:<9}", format_bytes(free_ram)),
-                Style::default().fg(color_success()).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(color_success())
+                    .add_modifier(Modifier::BOLD),
             ),
             render_mini_bar(ram_ratio, bar_width),
-            Span::styled(format!(" (Used: {})", format_bytes(used_ram)), style_value()),
+            Span::styled(
+                format!(" (Used: {})", format_bytes(used_ram)),
+                style_value(),
+            ),
         ])
     } else {
         Line::from(vec![
@@ -307,7 +336,9 @@ pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
 
     let line3 = if let Some(pct) = battery_pct {
         let bat_style = if pct < 20 {
-            Style::default().fg(color_error()).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(color_error())
+                .add_modifier(Modifier::BOLD)
         } else {
             style_value()
         };
@@ -394,7 +425,10 @@ pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
         Line::from(vec![
             Span::styled("Heartbeat: ", style_label()),
             Span::styled(app.transport.age_string(), style_value()),
-            Span::styled(" | Mode: Distributed Worker Online", Style::default().fg(color_success())),
+            Span::styled(
+                " | Mode: Distributed Worker Online",
+                Style::default().fg(color_success()),
+            ),
         ])
     } else {
         Line::from(vec![
@@ -416,8 +450,6 @@ pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
 
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
-
-
 
 /// Render the 1-Click Plugin Toggles Panel (Tier 2)
 pub fn render_plugin_toggles(f: &mut Frame, app: &App, area: Rect) {
@@ -447,9 +479,11 @@ pub fn render_plugin_toggles(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_llm_card(f: &mut Frame, app: &App, area: Rect, is_focused: bool) {
-    let last_llm_task = app.tasks.iter().rev().find(|t| {
-        t.adapter_id == "llm_pipeline.v1" || t.adapter_id == "model_plan.v1"
-    });
+    let last_llm_task = app
+        .tasks
+        .iter()
+        .rev()
+        .find(|t| t.adapter_id == "llm_pipeline.v1" || t.adapter_id == "model_plan.v1");
 
     let (status_badge, status_detail) = if app.benchmark_running {
         (
@@ -464,7 +498,10 @@ fn render_llm_card(f: &mut Frame, app: &App, area: Rect, is_focused: bool) {
         if app.llm_plugin_active {
             (
                 badge_ok("LISTENING"),
-                format!("127.0.0.1:{} ({})", app.llm_gateway_port, task.parameters_summary),
+                format!(
+                    "127.0.0.1:{} ({})",
+                    app.llm_gateway_port, task.parameters_summary
+                ),
             )
         } else {
             (
@@ -478,14 +515,13 @@ fn render_llm_card(f: &mut Frame, app: &App, area: Rect, is_focused: bool) {
             format!("127.0.0.1:{}", app.llm_gateway_port),
         )
     } else {
-        (
-            badge_neutral("OFF"),
-            "Gateway Standby".to_string(),
-        )
+        (badge_neutral("OFF"), "Gateway Standby".to_string())
     };
 
     let title_style = if is_focused {
-        Style::default().fg(color_accent()).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(color_accent())
+            .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(color_secondary())
     };
@@ -502,10 +538,19 @@ fn render_llm_card(f: &mut Frame, app: &App, area: Rect, is_focused: bool) {
 
     let line0 = Line::from(vec![
         Span::styled(
-            if is_focused { "▶ [1] LLM Auto-Split" } else { "  [1] LLM Auto-Split" },
+            if is_focused {
+                "▶ [1] LLM Auto-Split"
+            } else {
+                "  [1] LLM Auto-Split"
+            },
             title_style,
         ),
-        Span::styled(toggle_hint, Style::default().fg(color_accent()).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            toggle_hint,
+            Style::default()
+                .fg(color_accent())
+                .add_modifier(Modifier::BOLD),
+        ),
     ]);
 
     let line1 = Line::from(vec![
@@ -516,12 +561,18 @@ fn render_llm_card(f: &mut Frame, app: &App, area: Rect, is_focused: bool) {
     ]);
 
     let (target_label, target_detail) = if app.transport.is_connected {
-        let dev = app.worker_profile.as_ref()
+        let dev = app
+            .worker_profile
+            .as_ref()
             .and_then(|p| p.soc.clone().or_else(|| p.device_model.clone()))
             .unwrap_or_else(|| "Phone Worker".to_string());
         (dev, format!(" (RPC :{})", app.transport.port))
     } else if let Some(p) = app.worker_profile.as_ref() {
-        let dev = p.soc.clone().or_else(|| p.device_model.clone()).unwrap_or_else(|| "Phone Worker".to_string());
+        let dev = p
+            .soc
+            .clone()
+            .or_else(|| p.device_model.clone())
+            .unwrap_or_else(|| "Phone Worker".to_string());
         (dev, " (Offline)".to_string())
     } else {
         ("No Phone Attached".to_string(), " (Standby)".to_string())
@@ -542,10 +593,20 @@ fn render_llm_card(f: &mut Frame, app: &App, area: Rect, is_focused: bool) {
 
     if let Some(task) = last_llm_task {
         let summary = if task.parameters_summary.contains("Split:") {
-            let split_part = task.parameters_summary.split('|').nth(1).unwrap_or("").trim();
+            let split_part = task
+                .parameters_summary
+                .split('|')
+                .nth(1)
+                .unwrap_or("")
+                .trim();
             format!(" [{}]", split_part)
         } else if task.parameters_summary.contains("->") {
-            let split_part = task.parameters_summary.split("->").nth(1).unwrap_or("").trim();
+            let split_part = task
+                .parameters_summary
+                .split("->")
+                .nth(1)
+                .unwrap_or("")
+                .trim();
             format!(" [{}]", split_part)
         } else {
             format!(" [{}]", task.parameters_summary)
@@ -573,19 +634,15 @@ fn render_llm_card(f: &mut Frame, app: &App, area: Rect, is_focused: bool) {
 
 fn render_rendering_card(f: &mut Frame, app: &App, area: Rect, is_focused: bool) {
     let (status_badge, status_detail) = if app.rendering_plugin_active {
-        (
-            badge_ok("ACTIVE"),
-            "Workers Ready".to_string(),
-        )
+        (badge_ok("ACTIVE"), "Workers Ready".to_string())
     } else {
-        (
-            badge_neutral("INACTIVE"),
-            "Dispatcher Standby".to_string(),
-        )
+        (badge_neutral("INACTIVE"), "Dispatcher Standby".to_string())
     };
 
     let title_style = if is_focused {
-        Style::default().fg(color_accent()).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(color_accent())
+            .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(color_secondary())
     };
@@ -602,10 +659,19 @@ fn render_rendering_card(f: &mut Frame, app: &App, area: Rect, is_focused: bool)
 
     let line0 = Line::from(vec![
         Span::styled(
-            if is_focused { "▶ [2] Rendering Dispatcher" } else { "  [2] Rendering Dispatcher" },
+            if is_focused {
+                "▶ [2] Rendering Dispatcher"
+            } else {
+                "  [2] Rendering Dispatcher"
+            },
             title_style,
         ),
-        Span::styled(toggle_hint, Style::default().fg(color_accent()).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            toggle_hint,
+            Style::default()
+                .fg(color_accent())
+                .add_modifier(Modifier::BOLD),
+        ),
     ]);
 
     let line1 = Line::from(vec![
@@ -885,8 +951,14 @@ mod tests {
             );
         }
         assert_eq!(app.activity_feed.len(), 100);
-        assert_eq!(app.activity_feed.first().unwrap().description, "Benchmark payload run #050");
-        assert_eq!(app.activity_feed.last().unwrap().description, "Benchmark payload run #149");
+        assert_eq!(
+            app.activity_feed.first().unwrap().description,
+            "Benchmark payload run #050"
+        );
+        assert_eq!(
+            app.activity_feed.last().unwrap().description,
+            "Benchmark payload run #149"
+        );
 
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).expect("Terminal creation failed");
@@ -915,7 +987,7 @@ mod tests {
         app.host.ram_used_bytes = 18 * 1024 * 1024 * 1024;
         app.host.ram_total_bytes = 64 * 1024 * 1024 * 1024;
         app.host.ram_available_bytes = 46 * 1024 * 1024 * 1024;
-        app.host.swap_used_bytes = 1 * 1024 * 1024 * 1024;
+        app.host.swap_used_bytes = 1024 * 1024 * 1024;
         app.host.swap_total_bytes = 32 * 1024 * 1024 * 1024;
         app.host.load_1m = 1.15;
         app.host.load_5m = 0.95;
@@ -947,7 +1019,7 @@ mod tests {
         app.transport.port = 50052;
         app.transport.rtt_ms = Some(0.45);
         app.transport.last_heartbeat = Some(pocketbridge_core::HeartbeatPayload {
-            uptime_ms: 3600_000,
+            uptime_ms: 3_600_000,
             cpu_usage_percent: Some(18.5),
             memory_used_bytes: Some(6 * 1024 * 1024 * 1024),
             memory_total_bytes: Some(12 * 1024 * 1024 * 1024),
@@ -958,26 +1030,41 @@ mod tests {
         });
 
         // Add activity events
-        app.record_activity_with_timestamp("14:10:01", "OLLAMA", "INTERCEPT", "GET /api/tags: 2 models returned");
-        app.record_activity_with_timestamp("14:10:05", "OFFLOAD", "LAYER_SPLIT", "Offloaded 20/33 layers to Galaxy S25 Ultra");
-        app.record_activity_with_timestamp("14:10:09", "RENDER", "TILE_PACKET", "Tile 0,0 stitched successfully");
+        app.record_activity_with_timestamp(
+            "14:10:01",
+            "OLLAMA",
+            "INTERCEPT",
+            "GET /api/tags: 2 models returned",
+        );
+        app.record_activity_with_timestamp(
+            "14:10:05",
+            "OFFLOAD",
+            "LAYER_SPLIT",
+            "Offloaded 20/33 layers to Galaxy S25 Ultra",
+        );
+        app.record_activity_with_timestamp(
+            "14:10:09",
+            "RENDER",
+            "TILE_PACKET",
+            "Tile 0,0 stitched successfully",
+        );
 
         // 1. Multi-resolution stress testing
         let test_resolutions = [
-            (80, 24),   // Standard 80x24
-            (100, 30),  // 100x30
-            (120, 40),  // 120x40
-            (160, 50),  // Ultrawide
-            (200, 60),  // Giant terminal
-            (69, 24),   // Narrow threshold (<70 cols, stacking trigger)
-            (60, 24),   // Narrow
-            (50, 24),   // Narrow 50 col
-            (40, 20),   // Extreme narrow 40 col
-            (30, 15),   // Extreme narrow 30 col
-            (20, 10),   // Extreme small
-            (10, 5),    // Extreme minimal
-            (80, 10),   // Short terminal
-            (80, 17),   // Exact budget
+            (80, 24),  // Standard 80x24
+            (100, 30), // 100x30
+            (120, 40), // 120x40
+            (160, 50), // Ultrawide
+            (200, 60), // Giant terminal
+            (69, 24),  // Narrow threshold (<70 cols, stacking trigger)
+            (60, 24),  // Narrow
+            (50, 24),  // Narrow 50 col
+            (40, 20),  // Extreme narrow 40 col
+            (30, 15),  // Extreme narrow 30 col
+            (20, 10),  // Extreme small
+            (10, 5),   // Extreme minimal
+            (80, 10),  // Short terminal
+            (80, 17),  // Exact budget
         ];
 
         for (w, h) in test_resolutions {
@@ -992,30 +1079,97 @@ mod tests {
             }
             // For standard resolutions, verify all four panels are present
             if w >= 80 && h >= 24 {
-                assert!(out.contains("HOST RESOURCES"), "Host panel missing at {}x{}", w, h);
-                assert!(out.contains("Memory:"), "Memory line missing at {}x{}", w, h);
+                assert!(
+                    out.contains("HOST RESOURCES"),
+                    "Host panel missing at {}x{}",
+                    w,
+                    h
+                );
+                assert!(
+                    out.contains("Memory:"),
+                    "Memory line missing at {}x{}",
+                    w,
+                    h
+                );
                 assert!(out.contains("CPU:"), "CPU line missing at {}x{}", w, h);
 
-                assert!(out.contains("PHONE RESOURCES") || out.contains("FLEET PANEL"), "Fleet panel missing at {}x{}", w, h);
-                assert!(out.contains("Galaxy S25 Ultra"), "Device name missing at {}x{}", w, h);
-                assert!(out.contains("Snapdragon 8 Elite"), "SoC missing at {}x{}", w, h);
-                assert!(out.contains("ONLINE"), "Status badge missing at {}x{}", w, h);
+                assert!(
+                    out.contains("PHONE RESOURCES") || out.contains("FLEET PANEL"),
+                    "Fleet panel missing at {}x{}",
+                    w,
+                    h
+                );
+                assert!(
+                    out.contains("Galaxy S25 Ultra"),
+                    "Device name missing at {}x{}",
+                    w,
+                    h
+                );
+                assert!(
+                    out.contains("Snapdragon 8 Elite"),
+                    "SoC missing at {}x{}",
+                    w,
+                    h
+                );
+                assert!(
+                    out.contains("ONLINE"),
+                    "Status badge missing at {}x{}",
+                    w,
+                    h
+                );
 
-                assert!(out.contains("PLUGIN TOGGLES"), "Plugin toggles missing at {}x{}", w, h);
-                assert!(out.contains("LLM Auto-Split"), "LLM card missing at {}x{}", w, h);
-                assert!(out.contains("Rendering Dispatcher"), "Rendering card missing at {}x{}", w, h);
+                assert!(
+                    out.contains("PLUGIN TOGGLES"),
+                    "Plugin toggles missing at {}x{}",
+                    w,
+                    h
+                );
+                assert!(
+                    out.contains("LLM Auto-Split"),
+                    "LLM card missing at {}x{}",
+                    w,
+                    h
+                );
+                assert!(
+                    out.contains("Rendering Dispatcher"),
+                    "Rendering card missing at {}x{}",
+                    w,
+                    h
+                );
 
-                assert!(out.contains("LIVE ACTIVITY FEED"), "Activity feed missing at {}x{}", w, h);
-                assert!(out.contains("[OLLAMA ]"), "Ollama badge missing at {}x{}", w, h);
-                assert!(out.contains("[OFFLOAD]"), "Offload badge missing at {}x{}", w, h);
-                assert!(out.contains("[RENDER ]"), "Render badge missing at {}x{}", w, h);
+                assert!(
+                    out.contains("LIVE ACTIVITY FEED"),
+                    "Activity feed missing at {}x{}",
+                    w,
+                    h
+                );
+                assert!(
+                    out.contains("[OLLAMA ]"),
+                    "Ollama badge missing at {}x{}",
+                    w,
+                    h
+                );
+                assert!(
+                    out.contains("[OFFLOAD]"),
+                    "Offload badge missing at {}x{}",
+                    w,
+                    h
+                );
+                assert!(
+                    out.contains("[RENDER ]"),
+                    "Render badge missing at {}x{}",
+                    w,
+                    h
+                );
             }
         }
 
         // 2. Test narrow stacking (<70 cols)
         let backend_narrow = TestBackend::new(65, 30);
         let mut term_narrow = Terminal::new(backend_narrow).expect("Narrow terminal init failed");
-        term_narrow.draw(|f| render(f, &app, f.area())).expect("Narrow draw failed");
+        term_narrow
+            .draw(|f| render(f, &app, f.area()))
+            .expect("Narrow draw failed");
         let narrow_out = buffer_to_string(term_narrow.backend().buffer());
         assert!(narrow_out.contains("HOST RESOURCES"));
         assert!(narrow_out.contains("PHONE RESOURCES"));
@@ -1046,7 +1200,10 @@ mod tests {
         // Space on plugin 0 -> LLM active
         app.toggle_dashboard_selected_plugin();
         assert!(app.llm_plugin_active);
-        assert_eq!(app.activity_feed.last().unwrap().event_type, "GATEWAY_START");
+        assert_eq!(
+            app.activity_feed.last().unwrap().event_type,
+            "GATEWAY_START"
+        );
 
         // Space on plugin 0 again -> LLM inactive
         app.toggle_dashboard_selected_plugin();
@@ -1060,12 +1217,18 @@ mod tests {
         // Space on plugin 1 -> Rendering active
         app.toggle_dashboard_selected_plugin();
         assert!(app.rendering_plugin_active);
-        assert_eq!(app.activity_feed.last().unwrap().event_type, "DISPATCHER_ACTIVATE");
+        assert_eq!(
+            app.activity_feed.last().unwrap().event_type,
+            "DISPATCHER_ACTIVATE"
+        );
 
         // Space on plugin 1 again -> Rendering inactive
         app.toggle_dashboard_selected_plugin();
         assert!(!app.rendering_plugin_active);
-        assert_eq!(app.activity_feed.last().unwrap().event_type, "DISPATCHER_DEACTIVATE");
+        assert_eq!(
+            app.activity_feed.last().unwrap().event_type,
+            "DISPATCHER_DEACTIVATE"
+        );
 
         // 5. Rapid toggle stress (500 cycles)
         for _ in 0..500 {
@@ -1081,8 +1244,11 @@ mod tests {
         app.transport.is_connected = false;
         app.transport.is_connecting = false;
         let backend_offline = TestBackend::new(80, 24);
-        let mut term_offline = Terminal::new(backend_offline).expect("Offline terminal init failed");
-        term_offline.draw(|f| render(f, &app, f.area())).expect("Offline draw failed");
+        let mut term_offline =
+            Terminal::new(backend_offline).expect("Offline terminal init failed");
+        term_offline
+            .draw(|f| render(f, &app, f.area()))
+            .expect("Offline draw failed");
         let offline_out = buffer_to_string(term_offline.backend().buffer());
         assert!(offline_out.contains("OFFLINE"));
         assert!(offline_out.contains("No Phone Attached"));
@@ -1105,7 +1271,10 @@ mod tests {
 
         // Press Space on Dashboard (index 0: LLM Auto-Split)
         app.toggle_dashboard_selected_plugin();
-        assert!(app.llm_plugin_active, "LLM plugin must be active after Space");
+        assert!(
+            app.llm_plugin_active,
+            "LLM plugin must be active after Space"
+        );
         assert_eq!(app.activity_feed.len(), 1);
         assert_eq!(app.activity_feed[0].component, "OLLAMA");
         assert_eq!(app.activity_feed[0].event_type, "GATEWAY_START");
@@ -1114,22 +1283,38 @@ mod tests {
         // Render and verify UI card 0 reflects LISTENING
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).expect("Terminal init failed");
-        terminal.draw(|f| render(f, &app, f.area())).expect("Draw failed");
+        terminal
+            .draw(|f| render(f, &app, f.area()))
+            .expect("Draw failed");
         let buf_str = buffer_to_string(terminal.backend().buffer());
-        assert!(buf_str.contains("LISTENING"), "Card must display LISTENING badge");
-        assert!(buf_str.contains("127.0.0.1:11434"), "Card must display gateway address");
+        assert!(
+            buf_str.contains("LISTENING"),
+            "Card must display LISTENING badge"
+        );
+        assert!(
+            buf_str.contains("127.0.0.1:11434"),
+            "Card must display gateway address"
+        );
 
         // Press Space again on LLM Auto-Split -> OFF
         app.toggle_dashboard_selected_plugin();
-        assert!(!app.llm_plugin_active, "LLM plugin must be inactive after second Space");
+        assert!(
+            !app.llm_plugin_active,
+            "LLM plugin must be inactive after second Space"
+        );
         assert_eq!(app.activity_feed.len(), 2);
         assert_eq!(app.activity_feed[1].component, "OLLAMA");
         assert_eq!(app.activity_feed[1].event_type, "GATEWAY_STOP");
 
-        terminal.draw(|f| render(f, &app, f.area())).expect("Draw failed");
+        terminal
+            .draw(|f| render(f, &app, f.area()))
+            .expect("Draw failed");
         let buf_str = buffer_to_string(terminal.backend().buffer());
         assert!(buf_str.contains("OFF"), "Card must display OFF badge");
-        assert!(buf_str.contains("Gateway Standby"), "Card must display Standby");
+        assert!(
+            buf_str.contains("Gateway Standby"),
+            "Card must display Standby"
+        );
 
         // Navigate cursor to Card 1 (Rendering Dispatcher)
         app.dashboard_select_next_plugin();
@@ -1137,36 +1322,61 @@ mod tests {
 
         // Press Space on Rendering Dispatcher -> ACTIVE
         app.toggle_dashboard_selected_plugin();
-        assert!(app.rendering_plugin_active, "Rendering plugin must be active after Space");
+        assert!(
+            app.rendering_plugin_active,
+            "Rendering plugin must be active after Space"
+        );
         assert_eq!(app.activity_feed.len(), 3);
         assert_eq!(app.activity_feed[2].component, "RENDER");
         assert_eq!(app.activity_feed[2].event_type, "DISPATCHER_ACTIVATE");
 
-        terminal.draw(|f| render(f, &app, f.area())).expect("Draw failed");
+        terminal
+            .draw(|f| render(f, &app, f.area()))
+            .expect("Draw failed");
         let buf_str = buffer_to_string(terminal.backend().buffer());
         assert!(buf_str.contains("ACTIVE"), "Card must display ACTIVE badge");
-        assert!(buf_str.contains("Workers Ready"), "Card must display Workers Ready");
+        assert!(
+            buf_str.contains("Workers Ready"),
+            "Card must display Workers Ready"
+        );
 
         // Press Space again on Rendering Dispatcher -> INACTIVE
         app.toggle_dashboard_selected_plugin();
-        assert!(!app.rendering_plugin_active, "Rendering plugin must be inactive after second Space");
+        assert!(
+            !app.rendering_plugin_active,
+            "Rendering plugin must be inactive after second Space"
+        );
         assert_eq!(app.activity_feed.len(), 4);
         assert_eq!(app.activity_feed[3].component, "RENDER");
         assert_eq!(app.activity_feed[3].event_type, "DISPATCHER_DEACTIVATE");
 
-        terminal.draw(|f| render(f, &app, f.area())).expect("Draw failed");
+        terminal
+            .draw(|f| render(f, &app, f.area()))
+            .expect("Draw failed");
         let buf_str = buffer_to_string(terminal.backend().buffer());
-        assert!(buf_str.contains("INACTIVE"), "Card must display INACTIVE badge");
-        assert!(buf_str.contains("Dispatcher Standby"), "Card must display Standby");
+        assert!(
+            buf_str.contains("INACTIVE"),
+            "Card must display INACTIVE badge"
+        );
+        assert!(
+            buf_str.contains("Dispatcher Standby"),
+            "Card must display Standby"
+        );
 
         // 2. Cursor navigation bounds & clamp stress testing
         for _ in 0..100 {
             app.dashboard_select_next_plugin();
-            assert_eq!(app.dashboard_selected_plugin, 1, "Cursor next must clamp at 1");
+            assert_eq!(
+                app.dashboard_selected_plugin, 1,
+                "Cursor next must clamp at 1"
+            );
         }
         for _ in 0..100 {
             app.dashboard_select_prev_plugin();
-            assert_eq!(app.dashboard_selected_plugin, 0, "Cursor prev must clamp at 0");
+            assert_eq!(
+                app.dashboard_selected_plugin, 0,
+                "Cursor prev must clamp at 0"
+            );
         }
 
         // 3. Stress-test ring buffer bounds: pushing 5,000 items strictly caps at 100
@@ -1180,43 +1390,79 @@ mod tests {
                 "BOUND_CHECK",
                 format!("Stress payload sequence #{:05}", i),
             );
-            assert!(app.activity_feed.len() <= 100, "Ring buffer breached 100 at iteration {}", i);
+            assert!(
+                app.activity_feed.len() <= 100,
+                "Ring buffer breached 100 at iteration {}",
+                i
+            );
         }
-        assert_eq!(app.activity_feed.len(), 100, "Ring buffer must strictly cap at 100");
-        assert_eq!(app.activity_feed.first().unwrap().description, "Stress payload sequence #04900");
-        assert_eq!(app.activity_feed.last().unwrap().description, "Stress payload sequence #04999");
+        assert_eq!(
+            app.activity_feed.len(),
+            100,
+            "Ring buffer must strictly cap at 100"
+        );
+        assert_eq!(
+            app.activity_feed.first().unwrap().description,
+            "Stress payload sequence #04900"
+        );
+        assert_eq!(
+            app.activity_feed.last().unwrap().description,
+            "Stress payload sequence #04999"
+        );
 
         // 4. Auto-scrolling tail-follow in render_activity_feed
         // Terminal 80x24: activity feed gets 11 rows (border=2, inner=9)
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).expect("Terminal init failed");
-        term.draw(|f| render(f, &app, f.area())).expect("Draw failed");
+        term.draw(|f| render(f, &app, f.area()))
+            .expect("Draw failed");
         let out = buffer_to_string(term.backend().buffer());
 
         // Must display the newest 9 items (#04991 through #04999)
-        assert!(out.contains("sequence #04999"), "Must contain latest item #04999");
+        assert!(
+            out.contains("sequence #04999"),
+            "Must contain latest item #04999"
+        );
         assert!(out.contains("sequence #04995"), "Must contain item #04995");
         assert!(out.contains("sequence #04991"), "Must contain item #04991");
         // Must NOT contain older items (#04900 through #04990)
-        assert!(!out.contains("sequence #04900"), "Must NOT contain evicted/scrolled #04900");
-        assert!(!out.contains("sequence #04950"), "Must NOT contain scrolled-off #04950");
-        assert!(!out.contains("sequence #04990"), "Must NOT contain scrolled-off #04990");
+        assert!(
+            !out.contains("sequence #04900"),
+            "Must NOT contain evicted/scrolled #04900"
+        );
+        assert!(
+            !out.contains("sequence #04950"),
+            "Must NOT contain scrolled-off #04950"
+        );
+        assert!(
+            !out.contains("sequence #04990"),
+            "Must NOT contain scrolled-off #04990"
+        );
 
         // Verify explicit slice logic with a small render area (inner height = 2)
         // Draw activity feed directly into a 80x4 Rect (inner height = 2)
         let test_area = Rect::new(0, 0, 80, 4);
-        term.draw(|f| render_activity_feed(f, &app, test_area)).expect("Draw failed");
+        term.draw(|f| render_activity_feed(f, &app, test_area))
+            .expect("Draw failed");
         let out_small = buffer_to_string(term.backend().buffer());
-        assert!(out_small.contains("sequence #04999"), "Height 2 slice must contain latest item #04999");
-        assert!(out_small.contains("sequence #04998"), "Height 2 slice must contain second latest #04998");
-        assert!(!out_small.contains("sequence #04997"), "Height 2 slice must NOT contain #04997");
+        assert!(
+            out_small.contains("sequence #04999"),
+            "Height 2 slice must contain latest item #04999"
+        );
+        assert!(
+            out_small.contains("sequence #04998"),
+            "Height 2 slice must contain second latest #04998"
+        );
+        assert!(
+            !out_small.contains("sequence #04997"),
+            "Height 2 slice must NOT contain #04997"
+        );
 
         // Zero-height and minimal height resilience
         for h in 0..4 {
             let zero_area = Rect::new(0, 0, 80, h);
-            term.draw(|f| render_activity_feed(f, &app, zero_area)).expect("Draw failed");
+            term.draw(|f| render_activity_feed(f, &app, zero_area))
+                .expect("Draw failed");
         }
     }
 }
-
-

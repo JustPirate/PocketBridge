@@ -49,10 +49,7 @@ impl ActiveScreen {
     }
 
     pub fn secondary_screens() -> &'static [ActiveScreen] {
-        &[
-            ActiveScreen::Settings,
-            ActiveScreen::Logs,
-        ]
+        &[ActiveScreen::Settings, ActiveScreen::Logs]
     }
 
     pub fn is_primary(&self) -> bool {
@@ -298,6 +295,12 @@ pub enum ActiveModal {
         message: String,
         action: String,
     },
+    PairWorker {
+        pairing_code: String,
+        lan_endpoint: String,
+        focused_field: usize,
+        error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,7 +511,24 @@ pub struct App {
 
     // Gateway Manager Channels (Milestone 4)
     pub gateway_cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::gateway::GatewayCommand>>,
-    pub gateway_event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<crate::gateway::GatewayEvent>>,
+    pub gateway_event_rx:
+        Option<tokio::sync::mpsc::UnboundedReceiver<crate::gateway::GatewayEvent>>,
+
+    // Rendering Dispatcher Channels (M3)
+    pub render_cmd_tx:
+        Option<tokio::sync::mpsc::UnboundedSender<super::rendering::RenderDispatcherCommand>>,
+    pub render_event_rx:
+        Option<tokio::sync::mpsc::UnboundedReceiver<super::rendering::RenderDispatcherEvent>>,
+    pub render_socket_path: Option<std::path::PathBuf>,
+
+    // Shared Session Broker (AOA single-pipe multiplexing)
+    pub session_broker: std::sync::Arc<pocketbridge_core::SessionBroker>,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl App {
@@ -608,6 +628,10 @@ impl App {
             activity_feed: Vec::new(),
             gateway_cmd_tx: None,
             gateway_event_rx: None,
+            render_cmd_tx: None,
+            render_event_rx: None,
+            render_socket_path: None,
+            session_broker: std::sync::Arc::new(pocketbridge_core::SessionBroker::new()),
         };
 
         app.refresh_plugins();
@@ -776,7 +800,6 @@ impl App {
         };
     }
 
-
     pub fn current_selected_plugin_info(
         &self,
     ) -> (String, String, pocketbridge_core::CapabilityStatus, bool) {
@@ -813,6 +836,11 @@ impl App {
             "image_batch.v1" => vec![10, 25, 50, 100, 250, 500],
             "data_analytics.v1" => vec![50_000, 100_000, 250_000, 500_000, 1_000_000],
             "chunk_transform.v1" => vec![10_000, 50_000, 100_000, 500_000, 1_000_000],
+            "llm_pipeline.v1" => vec![16, 32, 64, 128, 256],
+            "ai_whisper.v1" => vec![8_000, 16_000, 32_000, 64_000],
+            "browser_cdp.v1" => vec![1, 2, 4, 8, 16],
+            "media_ffmpeg.v1" => vec![8, 16, 30, 60, 120],
+            "phone_cluster.v1" => vec![50_000, 100_000, 250_000, 500_000],
             _ => vec![10_000, 50_000, 100_000, 500_000],
         }
     }
@@ -828,6 +856,11 @@ impl App {
                 "100 rounds (heavy)",
             ],
             "data_analytics.v1" => vec!["all_records", "positive_only", "top_half_bracket"],
+            "llm_pipeline.v1" => vec!["distributed_rpc", "host_local"],
+            "ai_whisper.v1" => vec!["log_mel_80 (en)", "log_mel_80 (auto)"],
+            "browser_cdp.v1" => vec!["dom_extract (1280x720)", "dom_extract (800x600)"],
+            "media_ffmpeg.v1" => vec!["h264 (320x240)", "hevc (320x240)"],
+            "phone_cluster.v1" => vec!["chunk_transform.v1", "image_batch.v1", "data_analytics.v1"],
             _ => vec!["default"],
         }
     }
@@ -1156,7 +1189,11 @@ impl App {
 
     /// Cycle plugin toggle selection (0 -> 1 -> 0)
     pub fn dashboard_cycle_plugin(&mut self) {
-        self.dashboard_selected_plugin = if self.dashboard_selected_plugin == 0 { 1 } else { 0 };
+        self.dashboard_selected_plugin = if self.dashboard_selected_plugin == 0 {
+            1
+        } else {
+            0
+        };
     }
 
     /// Toggle the currently selected plugin on Dashboard
@@ -1213,10 +1250,176 @@ impl App {
         }
     }
 
+    /// Initialize background RenderDispatcherManager if inside a Tokio runtime
+    pub fn init_render_dispatcher(&mut self) {
+        if self.render_cmd_tx.is_some() || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let opts = super::rendering::RenderDispatchOptions {
+            worker_port: self.port,
+            ..Default::default()
+        };
+        super::rendering::spawn_render_dispatcher(
+            self.render_socket_path.clone(),
+            opts,
+            cmd_rx,
+            event_tx,
+        );
+        self.render_cmd_tx = Some(cmd_tx);
+        self.render_event_rx = Some(event_rx);
+    }
+
+    /// Submit a RenderJob to the active RenderDispatcherManager
+    pub fn submit_render_job(&mut self, job: pocketbridge_core::RenderJob) {
+        if !self.rendering_plugin_active {
+            self.toggle_rendering_plugin();
+        }
+        if self.render_cmd_tx.is_none() {
+            self.init_render_dispatcher();
+        }
+        if let Some(ref tx) = self.render_cmd_tx {
+            let _ = tx.send(super::rendering::RenderDispatcherCommand::SubmitJob(job));
+        }
+    }
+
+    /// Poll RenderDispatcherManager events into app.tasks and app.activity_feed
+    pub fn poll_render_events(&mut self) {
+        let mut events = Vec::new();
+        if let Some(ref mut rx) = self.render_event_rx {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                super::rendering::RenderDispatcherEvent::Started { socket_path } => {
+                    self.log(
+                        LogSeverity::Info,
+                        "rendering",
+                        format!("Render dispatcher listening on {}", socket_path.display()),
+                    );
+                }
+                super::rendering::RenderDispatcherEvent::Stopped => {
+                    self.log(
+                        LogSeverity::Info,
+                        "rendering",
+                        "Render dispatcher socket stopped.",
+                    );
+                }
+                super::rendering::RenderDispatcherEvent::JobStarted {
+                    job_id,
+                    total_slices,
+                    mode,
+                } => {
+                    self.record_activity(
+                        "RENDER",
+                        "JOB_START",
+                        format!("Dispatching {} ({} slices, {})", job_id, total_slices, mode),
+                    );
+                    self.tasks.push(TaskRecord {
+                        id: job_id,
+                        adapter_id: pocketbridge_core::RENDERING_ADAPTER_ID.to_string(),
+                        name: "Distributed Rendering".to_string(),
+                        classification: WorkloadClassification::RealComputation,
+                        mode: ExecutionMode::Remote,
+                        target_device: self
+                            .transport
+                            .worker_id
+                            .clone()
+                            .unwrap_or_else(|| "Phone Worker".into()),
+                        status: TaskStatus::Running,
+                        duration_ms: None,
+                        records: total_slices as u64,
+                        speedup: None,
+                        sha256: None,
+                        error: None,
+                        started_at: chrono::Local::now(),
+                        timings: None,
+                        parameters_summary: format!("{} slices ({})", total_slices, mode),
+                    });
+                    self.selected_task_index = self.tasks.len().saturating_sub(1);
+                }
+                super::rendering::RenderDispatcherEvent::SliceProgress {
+                    job_id,
+                    completed_slices,
+                    total_slices,
+                    message,
+                } => {
+                    self.active_task_progress =
+                        (completed_slices as f32 / total_slices.max(1) as f32).clamp(0.0, 1.0);
+                    self.active_task_status_msg = message.clone();
+                    self.record_activity(
+                        "RENDER",
+                        "TILE_PACKET",
+                        format!("{}: {}", job_id, message),
+                    );
+                }
+                super::rendering::RenderDispatcherEvent::JobCompleted {
+                    job_id,
+                    output_path,
+                    bytes_written,
+                    sha256,
+                    duration_ms,
+                    slices,
+                } => {
+                    self.record_activity(
+                        "RENDER",
+                        "JOB_DONE",
+                        format!(
+                            "Stitched {} slices ({} bytes) -> {}",
+                            slices,
+                            bytes_written,
+                            output_path.display()
+                        ),
+                    );
+                    self.set_status(format!(
+                        "Render {} complete ({} bytes)",
+                        job_id, bytes_written
+                    ));
+                    if let Some(t) = self.tasks.iter_mut().rfind(|t| t.id == job_id) {
+                        t.status = TaskStatus::Succeeded;
+                        t.duration_ms = Some(duration_ms as f64);
+                        t.sha256 = Some(sha256);
+                        t.records = slices as u64;
+                        t.parameters_summary = format!(
+                            "{} slices, {} bytes -> {}",
+                            slices,
+                            bytes_written,
+                            output_path.display()
+                        );
+                    }
+                }
+                super::rendering::RenderDispatcherEvent::JobFailed { job_id, error } => {
+                    self.record_activity("RENDER", "JOB_ERROR", format!("{}: {}", job_id, error));
+                    self.log(
+                        LogSeverity::Error,
+                        "rendering",
+                        format!("Render job {} failed: {}", job_id, error),
+                    );
+                    self.set_status(format!("Render failed: {}", error));
+                    if let Some(t) = self.tasks.iter_mut().rfind(|t| t.id == job_id) {
+                        t.status = TaskStatus::Failed;
+                        t.error = Some(error);
+                    }
+                }
+            }
+        }
+    }
+
     /// Toggle Distributed Rendering Dispatcher
     pub fn toggle_rendering_plugin(&mut self) {
         self.rendering_plugin_active = !self.rendering_plugin_active;
         if self.rendering_plugin_active {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                if self.render_cmd_tx.is_none() {
+                    self.init_render_dispatcher();
+                }
+                if let Some(ref tx) = self.render_cmd_tx {
+                    let _ = tx.send(super::rendering::RenderDispatcherCommand::Start);
+                }
+            }
             self.set_status("Rendering Dispatcher activated (Workers ready)");
             self.log(
                 LogSeverity::Info,
@@ -1229,6 +1432,11 @@ impl App {
                 "Distributed rendering dispatcher activated (distributed_rendering.v1)",
             );
         } else {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                if let Some(ref tx) = self.render_cmd_tx {
+                    let _ = tx.send(super::rendering::RenderDispatcherCommand::Stop);
+                }
+            }
             self.set_status("Rendering Dispatcher deactivated");
             self.log(
                 LogSeverity::Info,
@@ -1309,8 +1517,34 @@ impl App {
 
         for event in events {
             match event {
+                crate::gateway::GatewayEvent::PortConflictResolved {
+                    requested_port,
+                    active_port,
+                    upstream_port,
+                } => {
+                    self.llm_gateway_port = active_port;
+                    if upstream_port.is_some() {
+                        self.llm_upstream_port = upstream_port;
+                    }
+                    let upstream_desc = upstream_port
+                        .map(|p| format!(" (upstream Ollama :{p})"))
+                        .unwrap_or_default();
+                    let msg = format!(
+                        "Port {requested_port} busy -> bound :{active_port}{upstream_desc}"
+                    );
+                    self.record_activity("OLLAMA", "PORT_CONFLICT", &msg);
+                    self.log(LogSeverity::Warn, "llm_proxy", &msg);
+                    self.set_status(msg);
+                }
                 crate::gateway::GatewayEvent::Started { port } => {
-                    if !self.activity_feed.iter().rev().take(1).any(|i| i.component == "OLLAMA" && i.event_type == "GATEWAY_START") {
+                    self.llm_gateway_port = port;
+                    if !self
+                        .activity_feed
+                        .iter()
+                        .rev()
+                        .take(1)
+                        .any(|i| i.component == "OLLAMA" && i.event_type == "GATEWAY_START")
+                    {
                         self.record_activity(
                             "OLLAMA",
                             "GATEWAY_START",
@@ -1319,8 +1553,18 @@ impl App {
                     }
                 }
                 crate::gateway::GatewayEvent::Stopped => {
-                    if !self.activity_feed.iter().rev().take(1).any(|i| i.component == "OLLAMA" && i.event_type == "GATEWAY_STOP") {
-                        self.record_activity("OLLAMA", "GATEWAY_STOP", "LLM Auto-Split proxy stopped");
+                    if !self
+                        .activity_feed
+                        .iter()
+                        .rev()
+                        .take(1)
+                        .any(|i| i.component == "OLLAMA" && i.event_type == "GATEWAY_STOP")
+                    {
+                        self.record_activity(
+                            "OLLAMA",
+                            "GATEWAY_STOP",
+                            "LLM Auto-Split proxy stopped",
+                        );
                     }
                 }
                 crate::gateway::GatewayEvent::RequestIntercepted {
@@ -1374,12 +1618,15 @@ impl App {
                 }
                 crate::gateway::GatewayEvent::Error(err) => {
                     self.record_activity("OLLAMA", "ERROR", format!("Gateway error: {err}"));
-                    self.log(LogSeverity::Error, "llm_proxy", format!("Gateway error: {err}"));
+                    self.log(
+                        LogSeverity::Error,
+                        "llm_proxy",
+                        format!("Gateway error: {err}"),
+                    );
                 }
             }
         }
     }
-
 
     pub fn log(&mut self, severity: LogSeverity, component: &str, msg: impl Into<String>) {
         let timestamp = chrono::Local::now().format("%H:%M:%S").to_string();
@@ -1508,9 +1755,15 @@ impl App {
             },
             ActionItem {
                 title: "Connect / Handshake Phone",
-                description: "Setup ADB port forwarding and verify worker handshake",
+                description: "Connect over zero-ADB AOA USB / LAN and verify worker auth",
                 shortcut: "c",
                 command_id: "action_connect",
+            },
+            ActionItem {
+                title: "Pair Worker (6-Digit Code / LAN)",
+                description: "Open interactive pairing modal for 6-digit code & LAN IP:Port",
+                shortcut: "p",
+                command_id: "action_pair_worker",
             },
             ActionItem {
                 title: "Refresh Telemetry",
@@ -1791,12 +2044,7 @@ mod tests {
         // 2. Secondary screens in 80-column header (Tier 2)
         let secondary = ActiveScreen::secondary_screens();
         assert_eq!(secondary.len(), 2);
-        let sec_labels = [
-            "Secondary Screens: ",
-            "[8/,] Settings",
-            "   ",
-            "[9/l] Logs",
-        ];
+        let sec_labels = ["Secondary Screens: ", "[8/,] Settings", "   ", "[9/l] Logs"];
         let tier2_width: usize = sec_labels.iter().map(|s| s.len()).sum();
         assert!(
             tier2_width <= max_inner_cols,
@@ -1907,7 +2155,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn test_border_style_and_logging_sync() {
         let _guard = theme::THEME_TEST_MUTEX
@@ -1944,7 +2191,6 @@ mod tests {
         // Verify settings screen action exists
         assert!(actions.iter().any(|a| a.command_id == "screen_settings"));
     }
-
 
     #[test]
     fn test_workload_runner_field_cycling_and_options() {
@@ -2286,8 +2532,14 @@ mod tests {
             );
         }
         assert_eq!(app.activity_feed.len(), 100);
-        assert_eq!(app.activity_feed.first().unwrap().description, "Benchmark payload run #050");
-        assert_eq!(app.activity_feed.last().unwrap().description, "Benchmark payload run #149");
+        assert_eq!(
+            app.activity_feed.first().unwrap().description,
+            "Benchmark payload run #050"
+        );
+        assert_eq!(
+            app.activity_feed.last().unwrap().description,
+            "Benchmark payload run #149"
+        );
 
         app.clear_activity_feed();
         assert_eq!(app.activity_feed.len(), 0);
@@ -2295,7 +2547,9 @@ mod tests {
 
     #[test]
     fn test_m2_cockpit_dashboard_host_and_fleet_panels() {
-        let _guard = theme::THEME_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = theme::THEME_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut app = App::new();
 
         app.host.cpu_cores = 16;
@@ -2341,7 +2595,9 @@ mod tests {
         for (width, height) in [(80, 24), (100, 30), (120, 40)] {
             let backend = ratatui::backend::TestBackend::new(width, height);
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
-            terminal.draw(|f| crate::tui::dashboard::render(f, &app, f.area())).unwrap();
+            terminal
+                .draw(|f| crate::tui::dashboard::render(f, &app, f.area()))
+                .unwrap();
             let out = buffer_to_string(terminal.backend().buffer());
 
             // Verify Host Panel metrics
@@ -3089,13 +3345,23 @@ mod tests {
         // 2. Initial worker profile is None when disconnected
         assert!(app.worker_profile.is_none());
 
-        // 3. Built-in plugin catalog has no dummy SHA-256 strings or fake download URLs
+        // 3. Built-in plugin catalog bundles have valid 64-char SHA-256 checksums and real non-zero sizes
         let catalog = pocketbridge_core::default_catalog();
+        assert_eq!(catalog.len(), 7, "All 7 catalog plugins must be present");
         for item in catalog {
-            if item.download_url.is_none() {
+            if let Some(ref sha) = item.sha256 {
                 assert!(
-                    item.sha256.is_none(),
-                    "Built-in adapters without downloads must not have dummy hashes"
+                    sha.len() == 64
+                        && sha.chars().all(|c| c.is_ascii_hexdigit())
+                        && !sha.chars().all(|c| c == '0'),
+                    "Plugin '{}' has invalid SHA-256 '{}'",
+                    item.id,
+                    sha
+                );
+                assert!(
+                    item.size_bytes > 0,
+                    "Checksummed plugin '{}' must have non-zero bundle size",
+                    item.id
                 );
             }
         }
@@ -3110,7 +3376,11 @@ mod tests {
 
         // 1. Invariant: Strictly 9 screens with exact indices 0..=8
         let all_screens = ActiveScreen::all();
-        assert_eq!(all_screens.len(), 9, "ActiveScreen::all() must contain strictly 9 screens");
+        assert_eq!(
+            all_screens.len(),
+            9,
+            "ActiveScreen::all() must contain strictly 9 screens"
+        );
 
         assert_eq!(ActiveScreen::Dashboard as usize, 0);
         assert_eq!(ActiveScreen::Devices as usize, 1);
@@ -3123,7 +3393,11 @@ mod tests {
         assert_eq!(ActiveScreen::Logs as usize, 8);
 
         for (idx, screen) in all_screens.iter().enumerate() {
-            assert_eq!(*screen as usize, idx, "Screen {:?} discriminant must equal its slice index {}", screen, idx);
+            assert_eq!(
+                *screen as usize, idx,
+                "Screen {:?} discriminant must equal its slice index {}",
+                screen, idx
+            );
             assert!(idx <= 8, "Screen index {} must be <= 8", idx);
         }
 
@@ -3156,7 +3430,10 @@ mod tests {
         for i in 0..all_screens.len() {
             for j in (i + 1)..all_screens.len() {
                 assert_ne!(titles[i], titles[j], "Duplicate title found");
-                assert_ne!(compact_titles[i], compact_titles[j], "Duplicate compact title found");
+                assert_ne!(
+                    compact_titles[i], compact_titles[j],
+                    "Duplicate compact title found"
+                );
             }
         }
 
@@ -3164,25 +3441,42 @@ mod tests {
         // Forward from Logs (8) must wrap to Dashboard (0)
         app.screen = ActiveScreen::Logs;
         app.next_screen();
-        assert_eq!(app.screen, ActiveScreen::Dashboard, "Next from Logs (8) must wrap to Dashboard (0)");
+        assert_eq!(
+            app.screen,
+            ActiveScreen::Dashboard,
+            "Next from Logs (8) must wrap to Dashboard (0)"
+        );
 
         // Backward from Dashboard (0) must wrap to Logs (8)
         app.screen = ActiveScreen::Dashboard;
         app.prev_screen();
-        assert_eq!(app.screen, ActiveScreen::Logs, "Prev from Dashboard (0) must wrap to Logs (8)");
+        assert_eq!(
+            app.screen,
+            ActiveScreen::Logs,
+            "Prev from Dashboard (0) must wrap to Logs (8)"
+        );
 
         // Stress test wrap-around cycling: 9,000 steps forward and 9,000 steps backward
         app.screen = ActiveScreen::Dashboard;
         for step in 1..=9000 {
             app.next_screen();
-            assert_eq!(app.screen as usize, step % 9, "Forward step {} out of sync", step);
+            assert_eq!(
+                app.screen as usize,
+                step % 9,
+                "Forward step {} out of sync",
+                step
+            );
         }
         assert_eq!(app.screen, ActiveScreen::Dashboard);
 
         for step in 1..=9000 {
             app.prev_screen();
             let expected_idx = (9000 - (step % 9)) % 9;
-            assert_eq!(app.screen as usize, expected_idx, "Backward step {} out of sync", step);
+            assert_eq!(
+                app.screen as usize, expected_idx,
+                "Backward step {} out of sync",
+                step
+            );
         }
         assert_eq!(app.screen, ActiveScreen::Dashboard);
 
@@ -3200,7 +3494,13 @@ mod tests {
         ];
 
         for (ch, expected_screen) in digit_shortcuts {
-            assert_eq!(expected_screen.shortcut(), ch, "Screen {:?} shortcut must be '{}'", expected_screen, ch);
+            assert_eq!(
+                expected_screen.shortcut(),
+                ch,
+                "Screen {:?} shortcut must be '{}'",
+                expected_screen,
+                ch
+            );
             // Verify dispatch from every screen
             for start_screen in all_screens {
                 app.screen = *start_screen;
@@ -3245,7 +3545,13 @@ mod tests {
                 if app.screen != ActiveScreen::Logs {
                     app.screen = ActiveScreen::Logs;
                 }
-                assert_eq!(app.screen, ActiveScreen::Logs, "Key '{}' failed to switch to Logs from {:?}", key, start_screen);
+                assert_eq!(
+                    app.screen,
+                    ActiveScreen::Logs,
+                    "Key '{}' failed to switch to Logs from {:?}",
+                    key,
+                    start_screen
+                );
             }
         }
 
@@ -3265,19 +3571,31 @@ mod tests {
 
         for (cmd_id, expected_shortcut) in expected_screen_actions {
             let act = actions.iter().find(|a| a.command_id == cmd_id);
-            assert!(act.is_some(), "Action {} must be registered in action palette", cmd_id);
+            assert!(
+                act.is_some(),
+                "Action {} must be registered in action palette",
+                cmd_id
+            );
             let act = act.unwrap();
-            assert_eq!(act.shortcut, expected_shortcut, "Action {} shortcut mismatch", cmd_id);
+            assert_eq!(
+                act.shortcut, expected_shortcut,
+                "Action {} shortcut mismatch",
+                cmd_id
+            );
         }
 
         // Ensure "screen_inference" is NOT in action palette
         assert!(
-            actions.iter().find(|a| a.command_id == "screen_inference").is_none(),
+            actions
+                .iter()
+                .find(|a| a.command_id == "screen_inference")
+                .is_none(),
             "screen_inference must be completely excised from action palette"
         );
         for act in &actions {
             assert!(
-                !act.title.to_lowercase().contains("inference tab") && !act.description.to_lowercase().contains("manual inference"),
+                !act.title.to_lowercase().contains("inference tab")
+                    && !act.description.to_lowercase().contains("manual inference"),
                 "Action {:?} references removed manual inference",
                 act
             );

@@ -1,5 +1,6 @@
+use std::io::Write;
+use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Once;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -7,20 +8,10 @@ use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 
 pub const DEFAULT_S25_ULTRA_SERIAL: &str = "RZCY10KPY2L";
-pub const DEFAULT_ADB_DIR: &str = "/home/pirate/Android/platform-tools";
-
-static INIT_PATH: Once = Once::new();
 
 #[allow(dead_code)]
 pub fn ensure_adb_on_path() {
-    INIT_PATH.call_once(|| {
-        let current_path = std::env::var("PATH").unwrap_or_default();
-        let adb_dir = DEFAULT_ADB_DIR;
-        if !current_path.split(':').any(|p| p == adb_dir) && std::path::Path::new(adb_dir).exists() {
-            let new_path = format!("{adb_dir}:{current_path}");
-            std::env::set_var("PATH", new_path);
-        }
-    });
+    pocketbridge_core::ensure_adb_on_path();
 }
 
 #[allow(dead_code)]
@@ -229,18 +220,27 @@ impl RealRpcServerProcess {
         Self::spawn_on_port(0).await
     }
 
-    pub async fn spawn_on_port(preferred_port: u16) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let binary_path = "/media/pirate/Shared/currently working/PocketBridge/third_party/llama.cpp/build-host/bin/ggml-rpc-server";
-        let lib_dir = "/media/pirate/Shared/currently working/PocketBridge/third_party/llama.cpp/build-host/bin";
+    pub async fn spawn_on_port(
+        preferred_port: u16,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let fallback_bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../third_party/llama.cpp/build-host/bin/ggml-rpc-server");
+        let binary_path = pocketbridge_core::RuntimeProvisioner::new()
+            .resolve_ggml_rpc_server()
+            .unwrap_or(fallback_bin);
+        let lib_dir = binary_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("/usr/lib"));
 
         let mut child_process = None;
         let mut assigned_real_port = 0;
 
         for _ in 0..3 {
             let real_port = get_free_port().await;
-            let mut child = Command::new(binary_path)
+            let mut child = Command::new(&binary_path)
                 .args(["-p", &real_port.to_string(), "-H", "127.0.0.1"])
-                .env("LD_LIBRARY_PATH", format!("{}:/usr/lib", lib_dir))
+                .env("LD_LIBRARY_PATH", format!("{}:/usr/lib", lib_dir.display()))
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()?;
@@ -404,4 +404,83 @@ impl Drop for RealRpcServerProcess {
             }
         }
     }
+}
+
+/// Discover a real local GGUF model via `POCKETBRIDGE_TEST_MODEL` or `discover_models`.
+#[allow(dead_code)]
+pub fn find_test_model_path() -> Option<PathBuf> {
+    if let Ok(env_path) = std::env::var("POCKETBRIDGE_TEST_MODEL") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            let pb = PathBuf::from(trimmed);
+            if pb.exists() {
+                return Some(pb);
+            }
+        }
+    }
+    pocketbridge_core::discover_models(&[])
+        .into_iter()
+        .map(|m| m.path)
+        .find(|p| p.exists())
+}
+
+/// Create a valid synthetic GGUF v3 metadata file for parser/offload-planning tests without
+/// requiring a real multi-GB model on disk.
+#[allow(dead_code)]
+pub fn create_synthetic_gguf_file() -> tempfile::NamedTempFile {
+    let mut tmp = tempfile::NamedTempFile::new().expect("create temp gguf file");
+    let mut buf = Vec::with_capacity(4096);
+
+    let write_str = |b: &mut Vec<u8>, s: &str| {
+        b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    };
+
+    // Magic + version + tensor_count (18) + kv_count (7)
+    buf.extend_from_slice(&0x46554747u32.to_le_bytes());
+    buf.extend_from_slice(&3u32.to_le_bytes());
+    buf.extend_from_slice(&18u64.to_le_bytes());
+    buf.extend_from_slice(&7u64.to_le_bytes());
+
+    // KV 1: general.architecture = "llama" (string = 8)
+    write_str(&mut buf, "general.architecture");
+    buf.extend_from_slice(&8u32.to_le_bytes());
+    write_str(&mut buf, "llama");
+
+    // KVs 2..7: uint32 (= 4)
+    for (k, v) in [
+        ("llama.block_count", 16u32),
+        ("llama.context_length", 2048u32),
+        ("llama.embedding_length", 2048u32),
+        ("llama.feed_forward_length", 5632u32),
+        ("llama.attention.head_count", 32u32),
+        ("llama.attention.head_count_kv", 8u32),
+    ] {
+        write_str(&mut buf, k);
+        buf.extend_from_slice(&4u32.to_le_bytes());
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    // 18 Q4_K (= 12) tensors: token_embd.weight, blk.0..15.attn_q.weight, output.weight
+    let mut tensor_names = Vec::with_capacity(18);
+    tensor_names.push("token_embd.weight".to_string());
+    for i in 0..16 {
+        tensor_names.push(format!("blk.{i}.attn_q.weight"));
+    }
+    tensor_names.push("output.weight".to_string());
+
+    for (idx, name) in tensor_names.iter().enumerate() {
+        write_str(&mut buf, name);
+        buf.extend_from_slice(&2u32.to_le_bytes()); // n_dims
+        buf.extend_from_slice(&512u64.to_le_bytes());
+        buf.extend_from_slice(&2048u64.to_le_bytes());
+        buf.extend_from_slice(&12u32.to_le_bytes()); // Q4_K
+        buf.extend_from_slice(&((idx as u64) * 1024).to_le_bytes());
+    }
+
+    // Trailing padding bytes
+    buf.resize(buf.len() + 64, 0u8);
+    tmp.write_all(&buf).expect("write synthetic gguf");
+    tmp.flush().expect("flush synthetic gguf");
+    tmp
 }

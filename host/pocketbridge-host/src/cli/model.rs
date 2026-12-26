@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use pocketbridge_core::{resolve_model_path, AdbTransport, DistributedLayerPlan, GgufModel};
+use pocketbridge_core::{
+    resolve_model_path, DistributedLayerPlan, GgufModel, RuntimeProvisioner, DEFAULT_PORT,
+};
 
 #[derive(Subcommand, Debug)]
 pub enum ModelCommands {
@@ -18,7 +20,7 @@ pub enum ModelCommands {
         /// Host available RAM in GB (default: auto-detected from /proc/meminfo)
         #[arg(long)]
         host_ram_gb: Option<f64>,
-        /// Worker available RAM in GB (default: auto-detected from connected ADB device)
+        /// Worker available RAM in GB (default: auto-detected from connected worker)
         #[arg(long)]
         worker_ram_gb: Option<f64>,
         /// Worker available RAM in MB (explicit safe limit from device)
@@ -30,8 +32,8 @@ pub enum ModelCommands {
         /// Output plan as JSON
         #[arg(long, default_value_t = false)]
         json: bool,
-        /// TCP port for ADB forwarding / GGML RPC (default: 50052)
-        #[arg(short, long, default_value_t = 50052)]
+        /// Worker transport port for memory probing (default: 9876)
+        #[arg(short, long, default_value_t = DEFAULT_PORT)]
         port: u16,
     },
     /// Hardware preflight safety gate: checks real device RAM/battery/thermals, local binaries, and model readiness
@@ -42,8 +44,8 @@ pub enum ModelCommands {
         /// Run host-only preflight without querying phone (e.g. when phone is physically unavailable)
         #[arg(long, default_value_t = false)]
         offline: bool,
-        /// Port for ADB forwarding (default: 50052)
-        #[arg(short, long, default_value_t = 50052)]
+        /// Worker transport port (default: 9876)
+        #[arg(short, long, default_value_t = DEFAULT_PORT)]
         port: u16,
     },
     /// Execute distributed LLM inference across laptop host and connected worker phone
@@ -108,7 +110,6 @@ pub fn inspect(model_query: &str) -> Result<()> {
     );
     println!("==========================================================================");
 
-    // Group tensors by category
     let mut block_tensors = 0;
     let mut global_tensors = 0;
     for t in &model.tensors {
@@ -153,7 +154,6 @@ pub async fn plan(
     let model = GgufModel::open(&path)
         .with_context(|| format!("Failed to parse GGUF binary at {:?}", path))?;
 
-    // Determine host available RAM dynamically from /proc/meminfo or explicit CLI argument
     let host_avail_bytes = if let Some(gb) = host_ram_gb {
         (gb * 1e9) as u64
     } else {
@@ -162,42 +162,45 @@ pub async fn plan(
         })?
     };
 
-    // Determine worker available RAM: from CLI flags or by probing connected phone over ADB
+    // Determine worker available RAM from CLI flags or authenticated zero-ADB UnifiedTransport
     let worker_avail_bytes = if let Some(mb) = worker_ram_mb {
         mb * 1024 * 1024
     } else if let Some(gb) = worker_ram_gb {
         (gb * 1e9) as u64
     } else {
-        let adb_base = AdbTransport::new(port);
-        let target_device = adb_base.resolve_target_device().await.map_err(|e| {
-            anyhow::anyhow!(
-                "Worker RAM was not specified (--worker-ram-gb or --worker-ram-mb) and no Android phone is attached via ADB ({e}).\n\
-                 Please either connect an Android phone via USB with USB debugging authorized,\n\
-                 or explicitly specify worker memory: '--worker-ram-gb <GB>' or '--worker-ram-mb <MB>'."
-            )
-        })?;
-        let adb = AdbTransport::with_device(port, &target_device);
-        let mem = adb.query_meminfo().await.map_err(|e| {
-            anyhow::anyhow!(
-                "Failed to query device memory over ADB for device '{target_device}': {e}.\n\
-                 Please specify worker memory explicitly via '--worker-ram-gb <GB>' or '--worker-ram-mb <MB>'."
-            )
-        })?;
-        let safe_headroom = mem.available_bytes.saturating_sub(1200 * 1024 * 1024);
+        let probe_port = if port == 50052 { DEFAULT_PORT } else { port };
+        let (_, auth_info, _, profile, _) = crate::cli::connect::probe_worker_session(probe_port)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "Worker RAM was not specified (--worker-ram-gb or --worker-ram-mb) and no authenticated worker is reachable via AOA/LAN ({e}).\n\
+                     Please either connect and pair your Android worker via 'pocketbridge connect',\n\
+                     or explicitly specify worker memory: '--worker-ram-gb <GB>' or '--worker-ram-mb <MB>'."
+                )
+            })?;
+        let avail = profile
+            .ram_available_bytes
+            .unwrap_or(profile.ram_total_bytes);
+        if avail == 0 {
+            anyhow::bail!(
+                "Connected worker '{}' did not report available memory; specify '--worker-ram-gb <GB>' or '--worker-ram-mb <MB>'.",
+                auth_info.worker_id
+            );
+        }
+        let safe_headroom = avail.saturating_sub(1200 * 1024 * 1024);
         if safe_headroom < 300 * 1024 * 1024 {
             anyhow::bail!(
-                "Connected phone '{target_device}' has insufficient available RAM ({:.2} GB, safe headroom: {:.0} MB < 300 MB).\n\
+                "Connected worker '{}' has insufficient available RAM ({:.2} GB, safe headroom: {:.0} MB < 300 MB).\n\
                  Free up phone memory or override with '--worker-ram-gb <GB>'.",
-                mem.available_bytes as f64 / 1e9,
+                auth_info.worker_id,
+                avail as f64 / 1e9,
                 safe_headroom as f64 / 1048576.0
             );
         }
         safe_headroom
     };
 
-    // Baseline USB link budget estimate (empirical rate measured via `pocketbridge bench` when connected)
     let baseline_link_mbps = 350.0;
-
     let plan = DistributedLayerPlan::plan_with_context(
         &model,
         host_avail_bytes,
@@ -273,7 +276,7 @@ pub async fn plan(
         plan.activation_tensor_bytes_per_token, model.embedding_length
     );
     println!(
-        "• Transfer Latency over USB: {:.3} ms / token (at baseline {:.1} Mbps link estimate)",
+        "• Transfer Latency over Link:{:.3} ms / token (at baseline {:.1} Mbps link estimate)",
         plan.activation_transfer_ms_est, plan.adb_link_bandwidth_mbps
     );
     println!("--------------------------------------------------------------------------");
@@ -312,7 +315,7 @@ pub async fn plan(
     Ok(())
 }
 
-pub async fn preflight(model_query: &str, offline: bool, rpc_port: u16) -> Result<()> {
+pub async fn preflight(model_query: &str, offline: bool, port: u16) -> Result<()> {
     println!("PocketBridge Real Hardware Preflight Safety Gate");
     println!("==========================================================================");
 
@@ -386,142 +389,80 @@ pub async fn preflight(model_query: &str, offline: bool, rpc_port: u16) -> Resul
         println!("      Standalone host execution will trigger kernel OOM killer. Co-processing offload is required.");
     }
 
-    // 3. Native Binaries & Toolchain Check
-    println!("\n[3/4] Checking Native Inference Binaries & Android Cross-Compilation...");
-    let find_binary = |rel_path: &str| -> Option<std::path::PathBuf> {
-        let candidates = [
-            std::path::PathBuf::from(rel_path),
-            std::path::PathBuf::from("../").join(rel_path),
-            std::path::PathBuf::from("../../").join(rel_path),
-        ];
-        candidates.into_iter().find(|p| p.exists())
-    };
-
-    let host_cli = find_binary("third_party/llama.cpp/build-host/bin/llama-cli");
-    let android_rpc = find_binary("third_party/llama.cpp/build-android/bin/ggml-rpc-server");
-    let android_omp = find_binary("third_party/llama.cpp/build-android/bin/libomp.so");
-    let android_cpu = find_binary("third_party/llama.cpp/build-android/bin/libggml-cpu.so");
-
-    let host_cli_ok = host_cli.is_some();
-    let android_rpc_ok = android_rpc.is_some();
-    let android_omp_ok = android_omp.is_some();
-    let android_cpu_ok = android_cpu.is_some();
+    // 3. Provisioned Native Binaries Check via RuntimeProvisioner
+    println!("\n[3/4] Checking Provisioned Native Inference Binaries...");
+    let provisioner = RuntimeProvisioner::new();
+    let host_cli = provisioner.resolve_llama_cli();
+    let host_rpc = provisioner.resolve_ggml_rpc_server();
+    let ffmpeg_bin = provisioner.resolve_ffmpeg();
 
     println!(
-        "  • Host llama-cli:         {}",
-        if host_cli_ok {
-            "Ready (x86_64 ELF) ✅"
-        } else {
-            "MISSING ❌"
-        }
+        "  • Host llama-cli:        {}",
+        host_cli
+            .as_ref()
+            .map(|p| format!("Ready ({}) ✅", p.display()))
+            .unwrap_or_else(|| "MISSING ❌ (run `pocketbridge setup`)".into())
     );
     println!(
-        "  • Android ggml-rpc-server: {}",
-        if android_rpc_ok {
-            "Ready (ARM64 ELF) ✅"
-        } else {
-            "MISSING ❌"
-        }
+        "  • Host ggml-rpc-server:  {}",
+        host_rpc
+            .as_ref()
+            .map(|p| format!("Ready ({}) ✅", p.display()))
+            .unwrap_or_else(|| "Optional (worker bundles libggml_rpc_server.so) ⚠️".into())
     );
     println!(
-        "  • Android libomp.so:      {}",
-        if android_omp_ok {
-            "Ready (OpenMP runtime) ✅"
-        } else {
-            "MISSING ❌"
-        }
-    );
-    println!(
-        "  • Android libggml-cpu.so: {}",
-        if android_cpu_ok {
-            "Ready (ARM64 CPU backend) ✅"
-        } else {
-            "MISSING ❌"
-        }
+        "  • Host ffmpeg:           {}",
+        ffmpeg_bin
+            .as_ref()
+            .map(|p| format!("Ready ({}) ✅", p.display()))
+            .unwrap_or_else(|| "MISSING ⚠️ (run `pocketbridge setup`)".into())
     );
 
-    // 4. Physical Android Phone Telemetry Gate (NO SIMULATION)
+    // 4. Physical Android Phone Telemetry Gate over Authenticated UnifiedTransport
     println!("\n[4/4] Evaluating Physical Device Connectivity & Real-Time Telemetry Gate...");
     if offline {
         println!("  STATUS: ⏸️  HOST-ONLY AUDIT (Offline mode active; phone query skipped)");
         println!("  ----------------------------------------------------------------------");
-        println!("  SAFETY GATE ENFORCED:");
-        println!("  • Physical Android worker device is treated as physically unavailable.");
-        println!("  • Phone-side execution and distributed inference are strictly NOT claimed.");
-        println!("  • Zero mock telemetry or fake outputs substituted.");
-        println!(
-            "  • Real physical measurements will occur once device is connected and authorized."
-        );
-        println!("  ----------------------------------------------------------------------");
         println!("  PREREQUISITES FOR WHEN PHONE IS AVAILABLE:");
-        println!("  1. Connect an Android phone to laptop via USB-C cable.");
-        println!("  2. Enable Developer Options -> USB Debugging on the phone.");
-        println!(
-            "  3. Accept the 'Allow USB debugging?' authorization prompt on the phone screen."
-        );
-        println!("  4. Run preflight: 'cargo run -p pocketbridge-host -- model preflight'");
-        println!("  5. Deploy and execute: './scripts/deploy_and_run.sh --run 8'");
+        println!("  1. Install and open the PocketBridge Worker app on Android.");
+        println!("  2. Connect via USB-C (AOA 2.0) or enable Local Network mode on phone.");
+        println!("  3. Pair host and phone: `pocketbridge connect --pair-code <6-digit>`");
+        println!("  4. Run inference:       `pocketbridge model run <model>`");
         println!("==========================================================================");
         return Ok(());
     }
 
-    let adb_base = pocketbridge_core::AdbTransport::new(rpc_port);
-    let attached = adb_base.list_devices().await.unwrap_or_default();
+    let probe_port = if port == 50052 { DEFAULT_PORT } else { port };
+    match crate::cli::connect::probe_worker_session(probe_port).await {
+        Ok((_, auth_info, kind, worker, rtt_ms)) => {
+            let total_bytes = worker.ram_total_bytes;
+            let avail_bytes = worker.ram_available_bytes.unwrap_or(total_bytes);
+            let avail_mb = avail_bytes / (1024 * 1024);
+            let total_mb = total_bytes / (1024 * 1024);
 
-    if attached.is_empty() {
-        println!("  STATUS: ⏸️  AWAITING PHYSICAL DEVICE (Phone currently disconnected)");
-        println!("  ----------------------------------------------------------------------");
-        println!("  SAFETY GATE ENFORCED:");
-        println!("  • PocketBridge strictly refuses to substitute simulated or guessed");
-        println!("    telemetry for actual device measurements.");
-        println!("  • Physical Android worker device is currently NOT physically connected.");
-        println!("  • All phone-side telemetry checks remain DEFERRED until device connection.");
-        println!("  ----------------------------------------------------------------------");
-        println!("  PREREQUISITES FOR WHEN PHONE IS AVAILABLE:");
-        println!("  1. Connect an Android phone to laptop via USB-C cable.");
-        println!("  2. Enable Developer Options -> USB Debugging on the phone.");
-        println!(
-            "  3. Accept the 'Allow USB debugging?' authorization prompt on the phone screen."
-        );
-        println!("  4. Re-run preflight: 'cargo run -p pocketbridge-host -- model preflight'");
-        println!("  5. Deploy and execute: './scripts/deploy_and_run.sh --run 8'");
-        println!("==========================================================================");
-        return Ok(());
-    }
-
-    let target_device = match adb_base.resolve_target_device().await {
-        Ok(s) => s,
-        Err(e) => {
-            println!("  ❌ Target Device Error: {e}");
-            println!("  If multiple devices are attached, specify target via ANDROID_SERIAL=<serial>");
-            println!("==========================================================================");
-            return Ok(());
-        }
-    };
-    let adb = pocketbridge_core::AdbTransport::with_device(rpc_port, &target_device);
-
-    // If attached, measure real telemetry
-    println!("  Device Attached: {}", target_device);
-    match adb.query_meminfo().await {
-        Ok(mem) => {
-            let avail_mb = mem.available_bytes / (1024 * 1024);
-            let total_mb = mem.total_bytes / (1024 * 1024);
+            println!(
+                "  Authenticated Worker: {} via {} (RTT: {:.2} ms)",
+                auth_info.worker_id, kind, rtt_ms
+            );
             println!(
                 "  • Real Phone Total RAM:     {} MB ({:.2} GB)",
                 total_mb,
-                mem.total_bytes as f64 / 1e9
+                total_bytes as f64 / 1e9
             );
             println!(
                 "  • Real Phone Available RAM: {} MB ({:.2} GB)",
                 avail_mb,
-                mem.available_bytes as f64 / 1e9
+                avail_bytes as f64 / 1e9
             );
 
-            let safe_headroom_mb = avail_mb.saturating_sub(1200); // 1.2 GB OS safety buffer
+            let safe_headroom_mb = avail_mb.saturating_sub(1200);
             let avg_layer_mb = if model.block_count > 0 {
                 ((total_weights_gb * 1000.0) / model.block_count as f64).round() as u64
             } else {
-                anyhow::bail!("GGUF model '{}' has zero transformer blocks", model.model_name);
+                anyhow::bail!(
+                    "GGUF model '{}' has zero transformer blocks",
+                    model.model_name
+                );
             };
             let max_safe_layers = safe_headroom_mb
                 .checked_div(avg_layer_mb)
@@ -536,16 +477,13 @@ pub async fn preflight(model_query: &str, offline: bool, rpc_port: u16) -> Resul
                 max_safe_layers
             );
 
-            if let Ok((batt, temp, charging)) = adb.query_battery().await {
+            if let Some(batt) = worker.battery_percent {
                 println!(
-                    "  • Real Battery Telemetry:   {}% ({:.1}°C, charging: {})",
-                    batt, temp, charging
+                    "  • Real Battery Telemetry:   {}% (charging: {:?}, thermal: {:?})",
+                    batt, worker.battery_charging, worker.thermal_status
                 );
-                if batt < 20 && !charging {
+                if batt < 20 && worker.battery_charging != Some(true) {
                     println!("  ⚠️  SAFETY WARNING: Battery below 20% and not charging. Plug in charger.");
-                }
-                if temp > 42.0 {
-                    println!("  ⚠️  THERMAL WARNING: Battery temperature is high ({:.1}°C). Let device cool down.", temp);
                 }
             }
 
@@ -555,23 +493,25 @@ pub async fn preflight(model_query: &str, offline: bool, rpc_port: u16) -> Resul
 
             if host_needed_mb > host_avail_mb {
                 println!("\n  ❌ PREFLIGHT GATE FAILED: Combined safe memory is insufficient for this model.");
-                println!(
-                    "     • Host available: {} MB | Host required for remaining {} layers: {} MB",
-                    host_avail_mb, host_layers, host_needed_mb
-                );
-                println!("     • Phone available: {} MB (safe: {} MB) | Can host: {} layers (~{} MB/layer)", avail_mb, safe_headroom_mb, max_safe_layers, avg_layer_mb);
-                println!("     • Recommendation: Reduce model to a smaller architecture (e.g. Llama-3.2-1B) to fit both devices.");
             } else {
                 println!(
-                    "\n  PREFLIGHT GATE PASSED: Physical device verified and ready for deployment."
+                    "\n  PREFLIGHT GATE PASSED: Physical device verified and ready for distributed inference."
                 );
-                println!("  Recommended command:");
-                let run_layers = max_safe_layers.min(model.block_count as u64).max(1);
-                println!("    ./scripts/deploy_and_run.sh --run {}", run_layers);
+                println!(
+                    "  Recommended command: pocketbridge model run {} --layers {}",
+                    model_query,
+                    max_safe_layers.min(model.block_count as u64).max(1)
+                );
             }
         }
         Err(e) => {
-            println!("  ⚠️  Failed to query device memory over ADB: {e}");
+            println!("  STATUS: ⏸️  AWAITING AUTHENTICATED WORKER ({e})");
+            println!("  ----------------------------------------------------------------------");
+            println!("  PREREQUISITES FOR WHEN PHONE IS AVAILABLE:");
+            println!("  1. Install and open the PocketBridge Worker app on Android.");
+            println!("  2. Connect via USB-C (AOA 2.0) or enable Local Network mode on phone.");
+            println!("  3. Pair host and phone: `pocketbridge connect --pair-code <6-digit>`");
+            println!("  4. Re-run preflight:    `pocketbridge model preflight {model_query}`");
         }
     }
 
@@ -601,7 +541,7 @@ pub async fn run_inference(
         if use_fallback {
             "Fallback Shell Script (scripts/deploy_and_run.sh)"
         } else {
-            "Native Rust Supervisor (pocketbridge-core)"
+            "Native Rust Supervisor (pocketbridge-core zero-ADB)"
         }
     );
     println!("Prompt:           \"{}\"", prompt);
@@ -639,7 +579,6 @@ pub async fn run_inference(
         }
     });
 
-    // Asynchronously consume streaming tokens and logs
     let mut generated_text = String::new();
     while let Some(msg) = rx.recv().await {
         match msg {
@@ -678,7 +617,10 @@ pub async fn run_inference(
                         result.gen_eval_ms, result.gen_tokens, result.gen_speed_tok_s
                     );
                     println!("Total Latency:        {:.2} ms", result.total_latency_ms);
-                    println!("Partition:            {} layers Host / {} layers Phone (Offload: {} GPU layers)", result.host_layers, result.worker_layers, result.recommended_gpu_layers);
+                    println!(
+                        "Partition:            {} layers Host / {} layers Phone (Offload: {} GPU layers)",
+                        result.host_layers, result.worker_layers, result.recommended_gpu_layers
+                    );
                     if let Some(ram) = result.phone_ram_mib {
                         println!("Phone Process Memory: {} MiB", ram);
                     }

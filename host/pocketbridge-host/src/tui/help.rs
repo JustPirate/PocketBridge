@@ -548,6 +548,104 @@ pub fn render_action_palette(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block), popup_area);
 }
 
+pub fn render_pair_worker_modal(f: &mut Frame, app: &App, area: Rect) {
+    let popup_area = if area.width < 90 {
+        centered_rect(94, 52, area)
+    } else {
+        centered_rect(64, 42, area)
+    };
+    f.render_widget(Clear, popup_area);
+
+    if let super::app::ActiveModal::PairWorker {
+        pairing_code,
+        lan_endpoint,
+        focused_field,
+        error,
+    } = &app.modal
+    {
+        let code_style = if *focused_field == 0 {
+            Style::default()
+                .fg(color_accent())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            style_value()
+        };
+        let lan_style = if *focused_field == 1 {
+            Style::default()
+                .fg(color_accent())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            style_value()
+        };
+
+        let code_cursor = if *focused_field == 0 { "█" } else { "" };
+        let lan_cursor = if *focused_field == 1 { "█" } else { "" };
+        let lan_display = if lan_endpoint.is_empty() && *focused_field != 1 {
+            "<auto (AOA USB / mDNS)>".to_string()
+        } else {
+            format!("{}{}", lan_endpoint, lan_cursor)
+        };
+
+        let mut lines = vec![
+            Line::from(Span::styled(
+                "PAIR ANDROID WORKER (ZERO-ADB AUTHENTICATION)",
+                Style::default()
+                    .fg(color_success())
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "Enter the 6-digit pairing code displayed in the PocketBridge Android app.",
+                style_value(),
+            )),
+            Line::from(Span::raw("")),
+            Line::from(vec![
+                Span::styled(
+                    if *focused_field == 0 { "▶ " } else { "  " },
+                    Style::default().fg(color_accent()),
+                ),
+                Span::styled("6-Digit Pairing Code: ", style_label()),
+                Span::styled(format!("[ {}{} ]", pairing_code, code_cursor), code_style),
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    if *focused_field == 1 { "▶ " } else { "  " },
+                    Style::default().fg(color_accent()),
+                ),
+                Span::styled("LAN IP:Port (opt):    ", style_label()),
+                Span::styled(format!("[ {} ]", lan_display), lan_style),
+            ]),
+            Line::from(Span::raw("")),
+        ];
+
+        if let Some(err_msg) = error {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "Error: ",
+                    Style::default()
+                        .fg(color_error())
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(err_msg, Style::default().fg(color_error())),
+            ]));
+            lines.push(Line::from(Span::raw("")));
+        }
+
+        lines.push(Line::from(Span::styled(
+            "[Tab/↑/↓] Switch Field   [Enter] Pair & Connect   [Esc] Cancel",
+            Style::default().fg(color_muted()),
+        )));
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(active_border_type())
+            .border_style(style_border_focused())
+            .style(Style::default().bg(color_bg()))
+            .title(" WORKER PAIRING & AUTHENTICATION ");
+
+        f.render_widget(Paragraph::new(lines).block(block), popup_area);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

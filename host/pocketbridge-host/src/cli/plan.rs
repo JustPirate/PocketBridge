@@ -1,8 +1,5 @@
 use anyhow::Result;
-use pocketbridge_core::{
-    profiler::build_worker_profile_from_props, read_envelope, write_envelope, AdbTransport,
-    AgentRole, CostModel, DeviceProfile, Envelope, MessageKind, Scheduler, SchedulerConfig,
-};
+use pocketbridge_core::{CostModel, DeviceProfile, Scheduler, SchedulerConfig};
 
 pub async fn run(records: u32, rounds: u32, host_load: f64, margin: f64, port: u16) -> Result<()> {
     println!("PocketBridge Explainable Scheduler — Task Planning & Decision Analysis");
@@ -25,83 +22,17 @@ pub async fn run(records: u32, rounds: u32, host_load: f64, margin: f64, port: u
     };
     let scheduler = Scheduler::new(config, CostModel::default());
 
-    // Check if phone worker is accessible over ADB to query live battery & thermal status
-    let transport = AdbTransport::new(port);
+    // Query live worker profile & RTT over authenticated zero-ADB UnifiedTransport
     let mut worker_profile: Option<DeviceProfile> = None;
     let mut rtt_ms: Option<f64> = None;
 
-    if transport.check_device().await.is_ok() {
-        if let Ok(mut props) = transport.query_getprop().await {
-            if let Some(mem) = transport.query_mem_total_bytes().await {
-                props.insert("PB_MEM_TOTAL_BYTES".to_string(), mem.to_string());
-            }
-            if let Some(storage) = transport.query_storage_available_bytes().await {
-                props.insert("PB_STORAGE_AVAIL_BYTES".to_string(), storage.to_string());
-            }
-            let mut profile = build_worker_profile_from_props(&props);
-            if transport.setup_forwarding().await.is_ok() {
-                if let Ok(mut stream) = transport.connect_tcp().await {
-                    let hello = Envelope::hello("pocketbridge-plan", "0.1.0", AgentRole::Host);
-                    let _ = write_envelope(&mut stream, &hello).await;
-                    if let Ok(reply) = read_envelope(&mut stream).await {
-                        if reply.kind == MessageKind::Hello {
-                            // Ping for live RTT
-                            let t_ping = std::time::Instant::now();
-                            let ping_env = Envelope::benchmark_echo(
-                                1,
-                                0,
-                                pocketbridge_core::protocol::current_unix_ms(),
-                            );
-                            let _ = write_envelope(&mut stream, &ping_env).await;
-                            if let Ok(ping_reply) = read_envelope(&mut stream).await {
-                                if ping_reply.kind == MessageKind::BenchmarkEchoReply {
-                                    rtt_ms = Some(t_ping.elapsed().as_secs_f64() * 1000.0);
-                                }
-                            }
-
-                            // Query live heartbeat telemetry (battery, charging, thermal, RAM)
-                            let hb = Envelope::heartbeat(pocketbridge_core::HeartbeatPayload {
-                                uptime_ms: 0,
-                                cpu_usage_percent: None,
-                                memory_used_bytes: None,
-                                memory_total_bytes: None,
-                                temperature_celsius: None,
-                                battery_percent: None,
-                                battery_charging: None,
-                                thermal_status: None,
-                            });
-                            let _ = write_envelope(&mut stream, &hb).await;
-                            if let Ok(hb_reply) = read_envelope(&mut stream).await {
-                                if hb_reply.kind == MessageKind::Heartbeat {
-                                    if let Ok(worker_hb) = serde_json::from_value::<
-                                        pocketbridge_core::HeartbeatPayload,
-                                    >(
-                                        hb_reply.payload
-                                    ) {
-                                        profile.battery_percent = worker_hb.battery_percent;
-                                        profile.battery_charging = worker_hb.battery_charging;
-                                        profile.thermal_status = worker_hb.thermal_status;
-                                        if let (Some(used), Some(total)) = (
-                                            worker_hb.memory_used_bytes,
-                                            worker_hb.memory_total_bytes,
-                                        ) {
-                                            profile.ram_total_bytes = total;
-                                            profile.ram_available_bytes =
-                                                Some(total.saturating_sub(used));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            worker_profile = Some(profile);
-        }
+    if let Ok((_, _, _, profile, rtt)) = crate::cli::connect::probe_worker_session(port).await {
+        worker_profile = Some(profile);
+        rtt_ms = Some(rtt);
     }
 
     if worker_profile.is_none() {
-        println!("Note: No physical phone detected over ADB. Evaluating analytical cost model using default hardware baseline estimates.\n");
+        println!("Note: No authenticated worker detected via AOA USB or LAN. Evaluating analytical cost model using default hardware baseline estimates.\n");
     }
 
     let input_bytes = (records as usize) * 8;

@@ -1,14 +1,11 @@
+mod common;
 use pocketbridge_host::gateway::{
     execute_model_inference, extract_generation_from_stdout, tokenize_for_streaming,
+    InferenceParams,
 };
 use std::path::Path;
-use std::sync::Mutex;
 
-static FS_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-const REAL_MODEL_PATH: &str = "/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf";
-
-
+static FS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// RAII Guard to ensure a file is renamed back to original name even on panic
 struct FileRenameGuard {
@@ -47,7 +44,7 @@ impl Drop for FileRenameGuard {
 
 #[tokio::test]
 async fn test_empirical_execute_model_inference_with_build_host_binary() {
-    let _lock = FS_TEST_LOCK.lock().unwrap();
+    let _lock = FS_TEST_LOCK.lock().await;
     let project_root = pocketbridge_core::resolve_project_root();
     let build_host_cli = project_root.join("third_party/llama.cpp/build-host/bin/llama-cli");
     assert!(
@@ -56,12 +53,11 @@ async fn test_empirical_execute_model_inference_with_build_host_binary() {
         build_host_cli.display()
     );
 
-    let model_path = Path::new(REAL_MODEL_PATH);
-    assert!(
-        model_path.exists(),
-        "Model file must exist at {}",
-        REAL_MODEL_PATH
-    );
+    let Some(model_path_buf) = common::find_test_model_path() else {
+        eprintln!("Skipping test_empirical_execute_model_inference_with_build_host_binary: no local GGUF model found");
+        return;
+    };
+    let model_path = model_path_buf.as_path();
 
     // 1. Verify build-host binary execution directly without LD_LIBRARY_PATH reproduces exit 127
     let unconfigured_output = tokio::process::Command::new(&build_host_cli)
@@ -87,18 +83,18 @@ async fn test_empirical_execute_model_inference_with_build_host_binary() {
 
     // 2. Verify that execute_model_inference succeeds without exit 127
     let prompt = "Reply with one word: Pong";
-    let result = execute_model_inference(
-        model_path,
-        "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
-        prompt,
-        16, // all host layers
-        0,  // 0 worker layers (local fallback mode)
-        0,  // rpc_port = 0
-        512,
-        8,  // num_predict
-        4,  // num_threads
-        false,
-    )
+    let result = execute_model_inference(&InferenceParams {
+        model_path: model_path.to_path_buf(),
+        model_name: "Llama-3.2-1B-Instruct-Q4_K_M.gguf".to_string(),
+        prompt: prompt.to_string(),
+        host_layers: 16,  // all host layers
+        worker_layers: 0, // 0 worker layers (local fallback mode)
+        rpc_port: 0,      // rpc_port = 0
+        ctx_size: 512,
+        num_predict: 8,
+        num_threads: 4,
+        is_chat: false,
+    })
     .await;
 
     assert!(
@@ -110,14 +106,11 @@ async fn test_empirical_execute_model_inference_with_build_host_binary() {
     let output = result.unwrap();
     println!("Inference output from build-host binary: {:?}", output);
     assert!(
-        output.starts_with("PocketBridge: "),
-        "Output must be prefixed with 'PocketBridge: '"
+        !output.starts_with("PocketBridge: "),
+        "Must NOT prepend synthetic 'PocketBridge: ' prefix"
     );
-    let tokens = output.strip_prefix("PocketBridge: ").unwrap().trim();
-    assert!(
-        !tokens.is_empty(),
-        "Generated tokens must not be empty"
-    );
+    let tokens = output.trim();
+    assert!(!tokens.is_empty(), "Generated tokens must not be empty");
     assert!(
         !tokens.contains("symbol lookup error"),
         "No linker errors should leak into output"
@@ -130,44 +123,54 @@ async fn test_empirical_execute_model_inference_with_build_host_binary() {
 
 #[tokio::test]
 async fn test_empirical_execute_model_inference_fallback_to_usr_bin() {
-    let _lock = FS_TEST_LOCK.lock().unwrap();
+    let _lock = FS_TEST_LOCK.lock().await;
+    let Some(model_path_buf) = common::find_test_model_path() else {
+        eprintln!("Skipping test_empirical_execute_model_inference_fallback_to_usr_bin: no local GGUF model found");
+        return;
+    };
     let project_root = pocketbridge_core::resolve_project_root();
     let build_host_cli = project_root.join("third_party/llama.cpp/build-host/bin/llama-cli");
-    let temp_rename_cli = project_root.join("third_party/llama.cpp/build-host/bin/llama-cli.challenger_tmp");
+    let temp_rename_cli =
+        project_root.join("third_party/llama.cpp/build-host/bin/llama-cli.challenger_tmp");
     let system_cli = std::path::PathBuf::from("/usr/bin/llama-cli");
 
-    assert!(
-        system_cli.exists(),
-        "System fallback binary /usr/bin/llama-cli must exist"
-    );
+    if !system_cli.exists() {
+        eprintln!("Skipping test_empirical_execute_model_inference_fallback_to_usr_bin: /usr/bin/llama-cli not installed");
+        return;
+    }
 
     // Temporarily rename build-host binary so execute_model_inference must use /usr/bin/llama-cli
     let mut guard = FileRenameGuard::new(&build_host_cli, &temp_rename_cli)
         .expect("Temporary rename of build-host binary failed");
 
-    assert!(!build_host_cli.exists(), "build-host binary should now be hidden");
+    assert!(
+        !build_host_cli.exists(),
+        "build-host binary should now be hidden"
+    );
     assert!(temp_rename_cli.exists(), "temp binary must exist");
 
-    let model_path = Path::new(REAL_MODEL_PATH);
     let prompt = "Say the word Success";
 
-    let result = execute_model_inference(
-        model_path,
-        "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
-        prompt,
-        16,
-        0,
-        0,
-        512,
-        6,
-        4,
-        false,
-    )
+    let result = execute_model_inference(&InferenceParams {
+        model_path: model_path_buf,
+        model_name: "Llama-3.2-1B-Instruct-Q4_K_M.gguf".to_string(),
+        prompt: prompt.to_string(),
+        host_layers: 16,
+        worker_layers: 0,
+        rpc_port: 0,
+        ctx_size: 512,
+        num_predict: 6,
+        num_threads: 4,
+        is_chat: false,
+    })
     .await;
 
     // Restore binary immediately
     guard.restore();
-    assert!(build_host_cli.exists(), "build-host binary must be restored");
+    assert!(
+        build_host_cli.exists(),
+        "build-host binary must be restored"
+    );
 
     assert!(
         result.is_ok(),
@@ -176,12 +179,15 @@ async fn test_empirical_execute_model_inference_fallback_to_usr_bin() {
     );
 
     let output = result.unwrap();
-    println!("Inference output from /usr/bin/llama-cli fallback: {:?}", output);
-    assert!(
-        output.starts_with("PocketBridge: "),
-        "Fallback output must have 'PocketBridge: ' prefix"
+    println!(
+        "Inference output from /usr/bin/llama-cli fallback: {:?}",
+        output
     );
-    let content = output.strip_prefix("PocketBridge: ").unwrap().trim();
+    assert!(
+        !output.starts_with("PocketBridge: "),
+        "Fallback output must NOT prepend synthetic 'PocketBridge: ' prefix"
+    );
+    let content = output.trim();
     assert!(
         !content.is_empty(),
         "Fallback generation must produce non-empty tokens"
@@ -199,7 +205,7 @@ fn test_empirical_extract_generation_metadata_and_fatal_errors_return_empty() {
     // Subcase 3.1: Pure llama.cpp metadata banners without prompt marker
     let metadata_cases = [
         // Standard banner output
-        "build: b11429-d812350493\nmodel: /media/pirate/Shared/models/Llama-3.2-1B.gguf\nftype: Q4_K - Medium\nmodalities: text\n",
+        "build: b11429-d812350493\nmodel: /models/Llama-3.2-1B.gguf\nftype: Q4_K - Medium\nmodalities: text\n",
         // System info banner
         "system_info: n_threads = 8 / 16 | AVX = 1 | AVX2 = 1 | FMA = 1 | NEON = 0 | ARM_FMA = 0\n",
         // Available commands
@@ -302,13 +308,34 @@ pub fn process_tensor(input: &[f32]) -> Vec<f32> {
     );
 
     // Verify critical formatting elements are preserved
-    assert!(extracted.contains("```rust\npub fn process_tensor"), "Code fence preserved");
-    assert!(extracted.contains("        .map(|&x| {"), "Deep 8-space indentation preserved");
-    assert!(extracted.contains("| Layer Index | Partition Target | Memory (MB) |"), "Table header preserved");
-    assert!(extracted.contains("|---|---|---|"), "Table separator preserved");
-    assert!(extracted.contains("  - Step A: Verify GGUF header"), "Nested list indentation preserved");
-    assert!(!extracted.contains("[ Prompt:"), "Timing banner was stripped");
-    assert!(!extracted.contains("Exiting..."), "Exit banner was stripped");
+    assert!(
+        extracted.contains("```rust\npub fn process_tensor"),
+        "Code fence preserved"
+    );
+    assert!(
+        extracted.contains("        .map(|&x| {"),
+        "Deep 8-space indentation preserved"
+    );
+    assert!(
+        extracted.contains("| Layer Index | Partition Target | Memory (MB) |"),
+        "Table header preserved"
+    );
+    assert!(
+        extracted.contains("|---|---|---|"),
+        "Table separator preserved"
+    );
+    assert!(
+        extracted.contains("  - Step A: Verify GGUF header"),
+        "Nested list indentation preserved"
+    );
+    assert!(
+        !extracted.contains("[ Prompt:"),
+        "Timing banner was stripped"
+    );
+    assert!(
+        !extracted.contains("Exiting..."),
+        "Exit banner was stripped"
+    );
 }
 
 // ==============================================================================
@@ -358,10 +385,7 @@ fn test_empirical_streaming_token_bit_identity_property() {
                 );
             }
         } else {
-            assert!(
-                tokens.is_empty(),
-                "Empty input must yield empty token list"
-            );
+            assert!(tokens.is_empty(), "Empty input must yield empty token list");
         }
     }
 }
@@ -375,7 +399,10 @@ fn test_empirical_generation_containing_error_words_with_prompt_echo() {
     let prompt = "How do I handle errors in Rust?";
     let answer = "In Rust, errors are handled using the `Result<T, E>` enum. For example, `std::io::Error` represents I/O errors.";
 
-    let stdout = format!("> {}\n{}\n\n[ Prompt: 100.0 t/s | Generation: 40.0 t/s ]\nExiting...", prompt, answer);
+    let stdout = format!(
+        "> {}\n{}\n\n[ Prompt: 100.0 t/s | Generation: 40.0 t/s ]\nExiting...",
+        prompt, answer
+    );
     let extracted = extract_generation_from_stdout(&stdout, prompt);
 
     assert_eq!(
@@ -395,9 +422,8 @@ fn test_empirical_large_fuzz_streaming_token_identity() {
     use std::hash::{Hash, Hasher};
 
     let sample_chars = [
-        'a', 'b', 'c', '1', '2', ' ', ' ', '\t', '\n', '\r',
-        '🦀', '🔥', '⚙', '“', '”', '—', '\'', '"', '\\', '/',
-        '<', '>', '|', '-', '_', '*', '#', '`', '\0',
+        'a', 'b', 'c', '1', '2', ' ', ' ', '\t', '\n', '\r', '🦀', '🔥', '⚙', '“', '”', '—', '\'',
+        '"', '\\', '/', '<', '>', '|', '-', '_', '*', '#', '`', '\0',
     ];
 
     for seed in 0..100u64 {
@@ -415,10 +441,13 @@ fn test_empirical_large_fuzz_streaming_token_identity() {
         let tokens = tokenize_for_streaming(&s);
         let reconstructed = tokens.concat();
         assert_eq!(
-            reconstructed, s,
+            reconstructed,
+            s,
             "Fuzz property test failed on seed {}: length {}\nOriginal: {:?}\nReconstructed: {:?}",
-            seed, s.len(), s, reconstructed
+            seed,
+            s.len(),
+            s,
+            reconstructed
         );
     }
 }
-

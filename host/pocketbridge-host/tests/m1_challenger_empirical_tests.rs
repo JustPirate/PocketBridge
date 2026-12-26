@@ -1,11 +1,10 @@
-use std::path::Path;
-use std::time::Duration;
+mod common;
 use pocketbridge_core::{GgmlType, GgufModel};
 use pocketbridge_host::gateway::{GatewayConfig, GatewayEvent, GatewayServer};
 use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::time::Duration;
 use tokio::sync::oneshot;
-
-const REAL_MODEL_PATH: &str = "/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf";
 
 async fn get_free_port() -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -17,14 +16,14 @@ async fn get_free_port() -> u16 {
 /// 1. Challenge GGUF header inspection against real Llama-3.2-1B-Instruct-Q4_K_M.gguf
 #[test]
 fn test_empirical_real_gguf_model_header_inspection() {
-    let path = Path::new(REAL_MODEL_PATH);
-    if !path.exists() {
-        eprintln!("Skipping test_empirical_real_gguf_model_header_inspection: model file not present at {REAL_MODEL_PATH}");
+    let Some(path) = common::find_test_model_path() else {
+        eprintln!(
+            "Skipping test_empirical_real_gguf_model_header_inspection: no local GGUF model found"
+        );
         return;
-    }
+    };
 
-    let model = GgufModel::open(path)
-        .expect("GgufModel::open must succeed on real Llama-3.2 GGUF");
+    let model = GgufModel::open(&path).expect("GgufModel::open must succeed on real GGUF model");
 
     // Authentic architecture
     assert_eq!(
@@ -106,8 +105,8 @@ fn test_empirical_real_gguf_model_header_inspection() {
 /// 2. Challenge GGUF parser adversarial resilience against malformed inputs
 #[test]
 fn test_empirical_gguf_adversarial_malformed_inputs() {
-    use tempfile::NamedTempFile;
     use std::io::Write;
+    use tempfile::NamedTempFile;
 
     // Empty file
     let empty_file = NamedTempFile::new().unwrap();
@@ -212,22 +211,23 @@ async fn test_empirical_api_tags_and_show_truthfulness_and_mock_purge() {
         .as_array()
         .expect("models must be array");
 
-    // Find the real Llama model in tags if model file is present
-    if !Path::new(REAL_MODEL_PATH).exists() {
-        eprintln!("Skipping model discovery assertions in /api/tags: model file not present at {REAL_MODEL_PATH}");
+    // Find the discovered real GGUF model in tags if available on disk
+    let Some(real_path) = common::find_test_model_path() else {
+        eprintln!("Skipping model discovery assertions in /api/tags: no local GGUF model found");
         let _ = stop_tx.send(());
         return;
-    }
+    };
+    let expected_stem = real_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
 
     let real_model = models.iter().find(|m| {
         m["name"]
             .as_str()
-            .map(|n| n.contains("Llama-3.2-1B"))
+            .map(|n| !expected_stem.is_empty() && n.contains(expected_stem))
             .unwrap_or(false)
     });
     assert!(
         real_model.is_some(),
-        "Real Llama-3.2 model must be discovered in /api/tags"
+        "Real GGUF model '{expected_stem}' must be discovered in /api/tags"
     );
     let real_m = real_model.unwrap();
 
@@ -255,7 +255,7 @@ async fn test_empirical_api_tags_and_show_truthfulness_and_mock_purge() {
     );
 
     // Compute independent SHA-256 over first 64KB of real model file to verify digest authenticity
-    let mut file = std::fs::File::open(REAL_MODEL_PATH).unwrap();
+    let mut file = std::fs::File::open(&real_path).unwrap();
     let mut buf = vec![0u8; 64 * 1024];
     use std::io::Read;
     let n = file.read(&mut buf).unwrap();
@@ -265,22 +265,22 @@ async fn test_empirical_api_tags_and_show_truthfulness_and_mock_purge() {
         "Digest in /api/tags must match genuine SHA-256 of model header"
     );
 
+    let parsed_gguf = GgufModel::open(&real_path).expect("Open discovered GGUF");
+
     // Verify model details
     let details = &real_m["details"];
-    assert_eq!(details["family"], "llama");
+    assert_eq!(details["family"], parsed_gguf.architecture);
     assert_eq!(details["format"], "gguf");
-    assert_eq!(details["parameter_size"], "1.2B");
     let quant_lvl = details["quantization_level"].as_str().unwrap();
     assert!(
         !quant_lvl.is_empty() && quant_lvl != "unknown",
         "Quantization level must be authentic and non-empty, got '{}'",
         quant_lvl
     );
-    assert_eq!(quant_lvl, "Q6_K");
 
     // Verify /api/show for real model
     let show_req = serde_json::json!({
-        "model": REAL_MODEL_PATH
+        "model": real_path.to_string_lossy()
     });
     let resp = client
         .post(format!("http://127.0.0.1:{gateway_port}/api/show"))
@@ -291,19 +291,17 @@ async fn test_empirical_api_tags_and_show_truthfulness_and_mock_purge() {
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let show_json: serde_json::Value = resp.json().await.unwrap();
 
-    assert_eq!(show_json["details"]["family"], "llama");
-    assert_eq!(show_json["details"]["parameter_size"], "1.2B");
-    assert_eq!(show_json["details"]["quantization_level"], "Q6_K");
+    assert_eq!(show_json["details"]["family"], parsed_gguf.architecture);
+    assert_eq!(show_json["details"]["quantization_level"], quant_lvl);
 
     let params = show_json["parameters"].as_str().unwrap();
-    assert!(params.contains("context_length\t131072"));
-    assert!(params.contains("block_count\t16"));
+    assert!(params.contains(&format!("context_length\t{}", parsed_gguf.context_length)));
+    assert!(params.contains(&format!("block_count\t{}", parsed_gguf.block_count)));
 
     let modelfile = show_json["modelfile"].as_str().unwrap();
-    assert!(modelfile.contains("Architecture: llama"));
-    assert!(modelfile.contains("Parameters: 1.2B"));
-    assert!(modelfile.contains("Quantization: Q6_K"));
-    assert!(modelfile.contains("Context Length: 131072"));
+    assert!(modelfile.contains(&format!("Architecture: {}", parsed_gguf.architecture)));
+    assert!(modelfile.contains(&format!("Quantization: {quant_lvl}")));
+    assert!(modelfile.contains(&format!("Context Length: {}", parsed_gguf.context_length)));
 
     // Verify /api/show rejection of non-existent model
     let not_found_req = serde_json::json!({ "model": "non_existent_ghost_model" });
@@ -362,7 +360,10 @@ async fn test_empirical_upstream_forwarding_online() {
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let val: serde_json::Value = resp.json().await.unwrap();
     let version_str = val["version"].as_str().expect("version must be string");
-    assert!(!version_str.is_empty() && !version_str.contains("mock"), "Must be real upstream version");
+    assert!(
+        !version_str.is_empty() && !version_str.contains("mock"),
+        "Must be real upstream version"
+    );
 
     // 2. Verify POST endpoint proxied with method, headers, and body to live Ollama
     let resp = client
@@ -384,11 +385,15 @@ async fn test_empirical_upstream_forwarding_online() {
         }
     }
     assert!(
-        proxied_events.iter().any(|(ep, status)| ep == "/api/version" && *status == 200),
+        proxied_events
+            .iter()
+            .any(|(ep, status)| ep == "/api/version" && *status == 200),
         "UpstreamProxied event must be recorded for /api/version"
     );
     assert!(
-        proxied_events.iter().any(|(ep, status)| ep == "/api/show" && *status == 404),
+        proxied_events
+            .iter()
+            .any(|(ep, status)| ep == "/api/show" && *status == 404),
         "UpstreamProxied event must be recorded for /api/show"
     );
 
@@ -399,7 +404,10 @@ async fn test_empirical_upstream_forwarding_online() {
 #[tokio::test]
 async fn test_empirical_real_system_ollama_proxy_if_online() {
     let client = reqwest::Client::new();
-    let upstream_check = client.get("http://127.0.0.1:11434/api/version").send().await;
+    let upstream_check = client
+        .get("http://127.0.0.1:11434/api/version")
+        .send()
+        .await;
     if upstream_check.is_err() {
         println!("Real system Ollama on 11434 is not running, skipping live test");
         return;
@@ -650,4 +658,3 @@ async fn test_empirical_adversarial_root_head_and_security_inputs() {
 
     let _ = stop_tx.send(());
 }
-

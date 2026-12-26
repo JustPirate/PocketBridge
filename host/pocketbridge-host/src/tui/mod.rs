@@ -6,6 +6,7 @@ pub mod doctor;
 pub mod help;
 pub mod logs;
 pub mod plugins;
+pub mod rendering;
 pub mod scheduler;
 pub mod settings;
 pub mod tasks;
@@ -35,13 +36,13 @@ use app::{
     WorkloadRunnerMessage, WorkloadRunnerState,
 };
 use pocketbridge_core::{
-    collect_host_profile, profiler::build_worker_profile_from_props, read_envelope,
-    run_benchmark_suite, save_benchmark_report, write_envelope, AdapterRegistry, AdbTransport,
-    AgentRole, BenchmarkConfig, BenchmarkStats, ChunkTransformParams, CoProcessor, CostModel,
-    DataAnalyticsParams, Envelope, HelloPayload, ImageBatchParams, InferenceMessage,
-    InferenceOptions, InferenceSupervisor, JobState, LocalExecutor, MessageKind,
-    PartitionConfig, PayloadSizeResult, PluginManager, RemoteJobClient, SampleResult, Scheduler,
-    SchedulerConfig, TestType, ADAPTER_ID,
+    collect_host_profile, discover_models, run_benchmark_suite, save_benchmark_report,
+    AdapterRegistry, AgentRole, AuthenticatedSessionInfo, BenchmarkConfig, BenchmarkStats,
+    ChunkTransformParams, CostModel, DataAnalyticsParams, DeviceProfile, ImageBatchParams,
+    InferenceMessage, InferenceOptions, InferenceSupervisor, JobState, LocalExecutor,
+    PartitionConfig, PayloadSizeResult, PluginManager, PocketBridgeError, RemoteJobClient,
+    SampleResult, Scheduler, SchedulerConfig, TestType, TransportKind, TransportPreference,
+    TransportStream, UnifiedTransport, ADAPTER_ID,
 };
 use telemetry::CpuSample;
 use theme::*;
@@ -56,27 +57,67 @@ impl Drop for TerminalRestorer {
     }
 }
 
-async fn query_full_worker_profile(
-    transport: &AdbTransport,
-) -> Option<pocketbridge_core::DeviceProfile> {
-    if let Ok(mut props) = transport.query_getprop().await {
-        if let Ok(meminfo) = transport.query_meminfo().await {
-            props.insert("PB_MEM_TOTAL_BYTES".to_string(), meminfo.total_bytes.to_string());
-            props.insert("PB_MEM_AVAIL_BYTES".to_string(), meminfo.available_bytes.to_string());
-        } else if let Some(mem) = transport.query_mem_total_bytes().await {
-            props.insert("PB_MEM_TOTAL_BYTES".to_string(), mem.to_string());
+fn build_profile_from_auth(
+    auth_info: &AuthenticatedSessionInfo,
+    hb: Option<&pocketbridge_core::HeartbeatPayload>,
+) -> DeviceProfile {
+    let mut profile = DeviceProfile {
+        role: "worker".into(),
+        hostname: Some(auth_info.worker_id.clone()),
+        os: "Android".into(),
+        os_version: auth_info.worker_hello.agent_version.clone(),
+        architecture: "aarch64".into(),
+        cpu_model: auth_info.worker_hello.agent_name.clone(),
+        cpu_cores: 8,
+        ram_total_bytes: 0,
+        ram_available_bytes: None,
+        gpu: None,
+        storage_total_bytes: None,
+        storage_available_bytes: None,
+        android_api_level: None,
+        device_model: Some(auth_info.worker_hello.agent_name.clone()),
+        soc: None,
+        battery_percent: None,
+        battery_charging: None,
+        thermal_status: None,
+    };
+    if let Some(worker_hb) = hb {
+        profile.battery_percent = worker_hb.battery_percent;
+        profile.battery_charging = worker_hb.battery_charging;
+        profile.thermal_status = worker_hb.thermal_status.clone();
+        if let Some(total) = worker_hb.memory_total_bytes {
+            profile.ram_total_bytes = total;
+            if let Some(used) = worker_hb.memory_used_bytes {
+                profile.ram_available_bytes = Some(total.saturating_sub(used));
+            }
         }
-        if let Some(storage) = transport.query_storage_available_bytes().await {
-            props.insert("PB_STORAGE_AVAIL_BYTES".to_string(), storage.to_string());
-        }
-        Some(build_worker_profile_from_props(&props))
-    } else {
-        None
+    }
+    profile
+}
+
+async fn release_idle_aoa_mux(app: &mut App) {
+    if app.transport.transport_kind == Some(TransportKind::Aoa) {
+        app.transport.mux = None;
+        app.session_broker.clear().await;
     }
 }
 
+async fn connect_authenticated_stream(
+    port: u16,
+    agent_name: &str,
+) -> Result<(TransportStream, AuthenticatedSessionInfo, TransportKind), PocketBridgeError> {
+    let mut transport = UnifiedTransport::new(port).with_preference(TransportPreference::AoaOrLan);
+    if let Ok(code) = std::env::var("POCKETBRIDGE_PAIR_CODE") {
+        if !code.trim().is_empty() {
+            transport = transport.with_pairing_code(code);
+        }
+    }
+    transport
+        .connect_and_authenticate(agent_name, env!("CARGO_PKG_VERSION"), AgentRole::Host)
+        .await
+}
+
 pub async fn run() -> Result<()> {
-    pocketbridge_core::ensure_adb_on_path();
     // Install panic hook to always restore terminal on panic
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -95,6 +136,7 @@ pub async fn run() -> Result<()> {
 
     let mut app = App::new();
     app.init_gateway();
+    app.init_render_dispatcher();
 
     // Initial Host Profile
     if let Ok(host) = collect_host_profile().await {
@@ -106,23 +148,63 @@ pub async fn run() -> Result<()> {
         );
     }
 
-    // Initial ADB Device Check
-    let transport = AdbTransport::new(app.port);
-    if let Ok(dev) = transport.check_device().await {
-        app.transport.adb_device = Some(dev.clone());
+    // Initial zero-ADB Worker probe (AOA USB / LAN)
+    if let Ok(hb) = app.transport.query_heartbeat().await {
+        if let Some(ref wid) = app.transport.worker_id {
+            if let Some(ref mux) = app.transport.mux {
+                app.session_broker
+                    .insert(wid, std::sync::Arc::clone(mux))
+                    .await;
+            }
+        }
+        let worker_name = app
+            .transport
+            .hello
+            .as_ref()
+            .map(|h| h.agent_name.clone())
+            .unwrap_or_else(|| "Android Worker".into());
+        let worker_ver = app
+            .transport
+            .hello
+            .as_ref()
+            .map(|h| h.agent_version.clone())
+            .unwrap_or_else(|| "1.0.0".into());
+        let wid = app
+            .transport
+            .worker_id
+            .clone()
+            .unwrap_or_else(|| "worker".into());
+        let mut prof = DeviceProfile {
+            role: "worker".into(),
+            hostname: Some(wid.clone()),
+            os: "Android".into(),
+            os_version: worker_ver,
+            architecture: "aarch64".into(),
+            cpu_model: worker_name.clone(),
+            cpu_cores: 8,
+            ram_total_bytes: hb.memory_total_bytes.unwrap_or(0),
+            ram_available_bytes: hb
+                .memory_total_bytes
+                .and_then(|t| hb.memory_used_bytes.map(|u| t.saturating_sub(u))),
+            gpu: None,
+            storage_total_bytes: None,
+            storage_available_bytes: None,
+            android_api_level: None,
+            device_model: Some(worker_name),
+            soc: None,
+            battery_percent: hb.battery_percent,
+            battery_charging: hb.battery_charging,
+            thermal_status: hb.thermal_status.clone(),
+        };
+        if prof.ram_available_bytes.is_none() && prof.ram_total_bytes > 0 {
+            prof.ram_available_bytes = Some(prof.ram_total_bytes);
+        }
+        app.worker_profile = Some(prof);
         app.log(
             LogSeverity::Info,
             "transport",
-            format!("Detected ADB device: {}", dev),
+            format!("Authenticated worker '{}' via zero-ADB transport.", wid),
         );
-        if let Some(profile) = query_full_worker_profile(&transport).await {
-            app.worker_profile = Some(profile);
-            app.log(
-                LogSeverity::Info,
-                "worker",
-                "Cached worker properties via ADB getprop and hardware query.",
-            );
-        }
     }
 
     update_scheduler_evaluation(&mut app);
@@ -177,6 +259,8 @@ async fn run_loop<B: ratatui::backend::Backend>(
         app.poll_doctor_events();
         // Poll background gateway events
         app.poll_gateway_events();
+        // Poll background rendering dispatcher events
+        app.poll_render_events();
 
         // Auto-trigger Doctor diagnostics on first visit to Doctor screen
         if app.screen == ActiveScreen::Doctor && app.doctor_report.is_none() && !app.doctor_running
@@ -192,49 +276,86 @@ async fn run_loop<B: ratatui::backend::Backend>(
             // Host /proc metrics
             app.host = telemetry::HostMetrics::poll(&mut cpu_sample).await;
 
-            // Worker Heartbeat & RTT query if connected
+            // Worker Heartbeat & RTT query if connected (reuses single multiplexed StreamMux)
             if app.transport.is_connected {
-                let mut transport_clone = app.transport.clone();
                 let hb_res = tokio::time::timeout(
-                    Duration::from_millis(600),
-                    transport_clone.query_heartbeat(),
+                    Duration::from_millis(800),
+                    app.transport.query_heartbeat(),
                 )
                 .await;
 
-                match hb_res {
-                    Ok(Ok(worker_hb)) => {
-                        app.transport.rtt_ms = transport_clone.rtt_ms;
-                        app.transport.last_heartbeat = Some(worker_hb.clone());
-                        app.transport.last_heartbeat_time = Some(Instant::now());
-                        app.transport.is_connected = true;
-
-                        if let Some(prof) = app.worker_profile.as_mut() {
-                            prof.battery_percent = worker_hb.battery_percent;
-                            prof.battery_charging = worker_hb.battery_charging;
-                            prof.thermal_status = worker_hb.thermal_status.clone();
-                            if let (Some(used), Some(total)) =
-                                (worker_hb.memory_used_bytes, worker_hb.memory_total_bytes)
-                            {
-                                prof.ram_total_bytes = total;
-                                prof.ram_available_bytes = Some(total.saturating_sub(used));
-                            }
+                if let Ok(Ok(worker_hb)) = hb_res {
+                    if let Some(prof) = app.worker_profile.as_mut() {
+                        prof.battery_percent = worker_hb.battery_percent;
+                        prof.battery_charging = worker_hb.battery_charging;
+                        prof.thermal_status = worker_hb.thermal_status.clone();
+                        if let (Some(used), Some(total)) =
+                            (worker_hb.memory_used_bytes, worker_hb.memory_total_bytes)
+                        {
+                            prof.ram_total_bytes = total;
+                            prof.ram_available_bytes = Some(total.saturating_sub(used));
                         }
-                        update_scheduler_evaluation(app);
                     }
-                    Ok(Err(e)) => {
-                        app.transport.last_error = Some(e);
-                    }
-                    Err(_) => {
-                        // Timeout
+                    update_scheduler_evaluation(app);
+                }
+            } else if !app.transport.is_connecting
+                && app.config.connectivity.auto_reconnect
+                && !app.transport.auth_required
+                && app.transport.query_heartbeat().await.is_ok()
+            {
+                if let Some(ref wid) = app.transport.worker_id {
+                    if let Some(ref mux) = app.transport.mux {
+                        app.session_broker
+                            .insert(wid, std::sync::Arc::clone(mux))
+                            .await;
                     }
                 }
-            } else if !app.transport.is_connecting && app.config.connectivity.auto_reconnect {
-                // Auto-reconnect worker if disconnected and option is enabled
-                let transport = AdbTransport::new(app.port);
-                if let Ok(dev) = transport.check_device().await {
-                    app.transport.adb_device = Some(dev);
-                    handle_connect_action(app).await;
+                if let Some(hb) = app.transport.last_heartbeat.clone() {
+                    let wid = app
+                        .transport
+                        .worker_id
+                        .clone()
+                        .unwrap_or_else(|| "worker".into());
+                    let name = app
+                        .transport
+                        .hello
+                        .as_ref()
+                        .map(|h| h.agent_name.clone())
+                        .unwrap_or_else(|| "Android Worker".into());
+                    let ver = app
+                        .transport
+                        .hello
+                        .as_ref()
+                        .map(|h| h.agent_version.clone())
+                        .unwrap_or_else(|| "1.0.0".into());
+                    let mut prof = DeviceProfile {
+                        role: "worker".into(),
+                        hostname: Some(wid),
+                        os: "Android".into(),
+                        os_version: ver,
+                        architecture: "aarch64".into(),
+                        cpu_model: name.clone(),
+                        cpu_cores: 8,
+                        ram_total_bytes: hb.memory_total_bytes.unwrap_or(0),
+                        ram_available_bytes: hb
+                            .memory_total_bytes
+                            .and_then(|t| hb.memory_used_bytes.map(|u| t.saturating_sub(u))),
+                        gpu: None,
+                        storage_total_bytes: None,
+                        storage_available_bytes: None,
+                        android_api_level: None,
+                        device_model: Some(name),
+                        soc: None,
+                        battery_percent: hb.battery_percent,
+                        battery_charging: hb.battery_charging,
+                        thermal_status: hb.thermal_status,
+                    };
+                    if prof.ram_available_bytes.is_none() && prof.ram_total_bytes > 0 {
+                        prof.ram_available_bytes = Some(prof.ram_total_bytes);
+                    }
+                    app.worker_profile = Some(prof);
                 }
+                update_scheduler_evaluation(app);
             }
         }
 
@@ -298,6 +419,7 @@ async fn run_loop<B: ratatui::backend::Backend>(
                 ActiveModal::None => {}
                 ActiveModal::Help => help::render_help_modal(f, app, size),
                 ActiveModal::ActionPalette => help::render_action_palette(f, app, size),
+                ActiveModal::PairWorker { .. } => help::render_pair_worker_modal(f, app, size),
                 ActiveModal::TaskDetail(_) => {}
                 ActiveModal::ConfirmAction { .. } => {}
             }
@@ -413,9 +535,61 @@ async fn run_loop<B: ratatui::backend::Backend>(
                         }
                         continue;
                     }
+                    ActiveModal::PairWorker { .. } => {
+                        let mut submit_creds: Option<(String, String)> = None;
+                        if let ActiveModal::PairWorker {
+                            ref mut pairing_code,
+                            ref mut lan_endpoint,
+                            ref mut focused_field,
+                            ref mut error,
+                        } = app.modal
+                        {
+                            match key.code {
+                                KeyCode::Esc => {
+                                    app.modal = ActiveModal::None;
+                                }
+                                KeyCode::Tab | KeyCode::Up | KeyCode::Down => {
+                                    *focused_field = if *focused_field == 0 { 1 } else { 0 };
+                                }
+                                KeyCode::Backspace => {
+                                    *error = None;
+                                    if *focused_field == 0 {
+                                        pairing_code.pop();
+                                    } else {
+                                        lan_endpoint.pop();
+                                    }
+                                }
+                                KeyCode::Char(c) => {
+                                    *error = None;
+                                    if *focused_field == 0 {
+                                        if c.is_ascii_digit() && pairing_code.len() < 6 {
+                                            pairing_code.push(c);
+                                        }
+                                    } else if !c.is_control() && lan_endpoint.len() < 64 {
+                                        lan_endpoint.push(c);
+                                    }
+                                }
+                                KeyCode::Enter => {
+                                    if pairing_code.trim().len() == 6 {
+                                        submit_creds =
+                                            Some((pairing_code.clone(), lan_endpoint.clone()));
+                                    } else {
+                                        *error = Some(
+                                            "Enter the 6-digit pairing code shown on Android."
+                                                .to_string(),
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some((code, lan)) = submit_creds {
+                            handle_pair_submit(app, &code, &lan).await;
+                        }
+                        continue;
+                    }
                     _ => {}
                 }
-
 
                 // Search Filter Mode in Logs Screen
                 if app.is_searching_logs {
@@ -653,6 +827,16 @@ async fn run_loop<B: ratatui::backend::Backend>(
                         handle_connect_action(app).await;
                     }
 
+                    // 'p' -> Open Pairing Modal (except on Scheduler where 'p' re-evaluates)
+                    KeyCode::Char('p') if app.screen != ActiveScreen::Scheduler => {
+                        app.modal = ActiveModal::PairWorker {
+                            pairing_code: String::new(),
+                            lan_endpoint: String::new(),
+                            focused_field: 0,
+                            error: None,
+                        };
+                    }
+
                     // 'd' -> Disconnect Worker or Restore Defaults in Settings
                     KeyCode::Char('d') | KeyCode::Char('D')
                         if app.screen == ActiveScreen::Settings =>
@@ -660,6 +844,8 @@ async fn run_loop<B: ratatui::backend::Backend>(
                         app.restore_defaults();
                     }
                     KeyCode::Char('d') if app.screen != ActiveScreen::Settings => {
+                        app.session_broker.clear().await;
+                        app.transport.mux = None;
                         app.transport.is_connected = false;
                         app.transport.is_connecting = false;
                         app.transport.hello = None;
@@ -685,17 +871,26 @@ async fn run_loop<B: ratatui::backend::Backend>(
                         app.log(
                             LogSeverity::Info,
                             "system",
-                            "Refreshing system profiles and ADB status...",
+                            "Refreshing system profiles and worker telemetry...",
                         );
                         if let Ok(host) = collect_host_profile().await {
                             app.host_profile = Some(host);
                         }
-                        let transport = AdbTransport::new(app.port);
-                        if let Some(profile) = query_full_worker_profile(&transport).await {
-                            app.worker_profile = Some(profile);
-                        }
                         if app.transport.is_connected {
-                            let _ = app.transport.query_heartbeat().await;
+                            if let Ok(worker_hb) = app.transport.query_heartbeat().await {
+                                if let Some(prof) = app.worker_profile.as_mut() {
+                                    prof.battery_percent = worker_hb.battery_percent;
+                                    prof.battery_charging = worker_hb.battery_charging;
+                                    prof.thermal_status = worker_hb.thermal_status;
+                                    if let Some(total) = worker_hb.memory_total_bytes {
+                                        prof.ram_total_bytes = total;
+                                        if let Some(used) = worker_hb.memory_used_bytes {
+                                            prof.ram_available_bytes =
+                                                Some(total.saturating_sub(used));
+                                        }
+                                    }
+                                }
+                            }
                         }
                         app.refresh_plugins();
                         update_scheduler_evaluation(app);
@@ -1115,7 +1310,8 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
     let base_shortcuts = match app.screen {
         ActiveScreen::Dashboard => {
             if is_compact {
-                "[1-7] Tabs  [↑/↓] Select  [Space] Toggle  [Ctrl+P] Menu  [?] Help  [q] Quit".to_string()
+                "[1-7] Tabs  [↑/↓] Select  [Space] Toggle  [Ctrl+P] Menu  [?] Help  [q] Quit"
+                    .to_string()
             } else {
                 "[1-7/8/9/0] Tabs  [c] Connect  [↑/↓] Select  [Space] Toggle  [Ctrl+P] Actions  [?] Help  [q] Quit".to_string()
             }
@@ -1278,14 +1474,30 @@ async fn execute_action_by_id(app: &mut App, command_id: &str) {
             let _ = app.save_config();
         }
         "action_connect" => handle_connect_action(app).await,
+        "action_pair_worker" => {
+            app.modal = ActiveModal::PairWorker {
+                pairing_code: String::new(),
+                lan_endpoint: String::new(),
+                focused_field: 0,
+                error: None,
+            };
+        }
         "action_refresh" => {
             app.set_status("Refreshing telemetry...");
-            let transport = AdbTransport::new(app.port);
-            if let Some(profile) = query_full_worker_profile(&transport).await {
-                app.worker_profile = Some(profile);
-            }
             if app.transport.is_connected {
-                let _ = app.transport.query_heartbeat().await;
+                if let Ok(worker_hb) = app.transport.query_heartbeat().await {
+                    if let Some(prof) = app.worker_profile.as_mut() {
+                        prof.battery_percent = worker_hb.battery_percent;
+                        prof.battery_charging = worker_hb.battery_charging;
+                        prof.thermal_status = worker_hb.thermal_status;
+                        if let Some(total) = worker_hb.memory_total_bytes {
+                            prof.ram_total_bytes = total;
+                            if let Some(used) = worker_hb.memory_used_bytes {
+                                prof.ram_available_bytes = Some(total.saturating_sub(used));
+                            }
+                        }
+                    }
+                }
             }
             update_scheduler_evaluation(app);
         }
@@ -1326,6 +1538,8 @@ async fn execute_action_by_id(app: &mut App, command_id: &str) {
             }
         }
         "action_disconnect" => {
+            app.session_broker.clear().await;
+            app.transport.mux = None;
             app.transport.is_connected = false;
             app.transport.last_heartbeat = None;
             app.set_status("Worker disconnected.");
@@ -1334,60 +1548,153 @@ async fn execute_action_by_id(app: &mut App, command_id: &str) {
     }
 }
 
+async fn handle_pair_submit(app: &mut App, pairing_code: &str, lan_endpoint: &str) {
+    app.transport.is_connecting = true;
+    app.set_status("Pairing with Android worker...");
+
+    let mut transport = UnifiedTransport::new(app.port).with_pairing_code(pairing_code.trim());
+    let trimmed_lan = lan_endpoint.trim();
+    if !trimmed_lan.is_empty() {
+        let (host, port) = if let Some((h, p)) = trimmed_lan.rsplit_once(':') {
+            let parsed_port = p.parse::<u16>().unwrap_or(app.port);
+            (
+                h.trim_matches(|c| c == '[' || c == ']').to_string(),
+                parsed_port,
+            )
+        } else {
+            (trimmed_lan.to_string(), app.port)
+        };
+        transport = transport
+            .with_lan_host(host, port)
+            .with_preference(TransportPreference::LanOnly);
+    } else {
+        transport = transport.with_preference(TransportPreference::AoaOrLan);
+    }
+
+    match transport
+        .connect_multiplexed(
+            "pocketbridge-tui",
+            env!("CARGO_PKG_VERSION"),
+            AgentRole::Host,
+        )
+        .await
+    {
+        Ok((mux, auth_info, kind)) => {
+            let wid = auth_info.worker_id.clone();
+            app.session_broker
+                .insert(&wid, std::sync::Arc::clone(&mux))
+                .await;
+            app.transport.mux = Some(mux);
+            app.transport.transport_kind = Some(kind);
+            app.transport.worker_id = Some(wid.clone());
+            app.transport.adb_device = Some(wid.clone());
+            app.transport.auth_mode = auth_info.auth_mode_used.clone();
+            app.transport.hello = Some(auth_info.worker_hello.clone());
+            app.transport.is_connected = true;
+            app.transport.is_connecting = false;
+            app.transport.auth_required = false;
+            app.modal = ActiveModal::None;
+
+            let hb = app.transport.query_heartbeat().await.ok();
+            app.worker_profile = Some(build_profile_from_auth(&auth_info, hb.as_ref()));
+            app.log(
+                LogSeverity::Info,
+                "worker",
+                format!(
+                    "Paired & authenticated '{}' via {} ({})",
+                    wid,
+                    kind,
+                    auth_info.auth_mode_used.as_deref().unwrap_or("none")
+                ),
+            );
+            app.set_status(format!("Paired with {} via {}!", wid, kind));
+            update_scheduler_evaluation(app);
+        }
+        Err(e) => {
+            app.transport.is_connecting = false;
+            app.transport.is_connected = false;
+            let err_str = e.to_string();
+            app.log(
+                LogSeverity::Error,
+                "transport",
+                format!("Pairing failed: {err_str}"),
+            );
+            if let ActiveModal::PairWorker { ref mut error, .. } = app.modal {
+                *error = Some(err_str);
+            }
+        }
+    }
+}
+
 async fn handle_connect_action(app: &mut App) {
     app.transport.is_connecting = true;
     app.log(
         LogSeverity::Info,
         "transport",
-        format!(
-            "Configuring ADB forward tcp:{} -> tcp:{}...",
-            app.port, app.port
-        ),
+        "Connecting to PocketBridge worker via zero-ADB UnifiedTransport (AOA USB / LAN)...",
     );
-    app.set_status("Connecting to worker over USB/ADB...");
+    app.set_status("Connecting via AOA USB / LAN...");
 
-    let transport = AdbTransport::new(app.port);
-    if let Err(e) = transport.setup_forwarding().await {
-        app.transport.is_connecting = false;
-        app.transport.is_connected = false;
-        app.log(
-            LogSeverity::Error,
-            "transport",
-            format!("ADB forward error: {e}"),
-        );
-        app.set_status(format!("Connection failed: {e}"));
-        return;
+    let mut transport =
+        UnifiedTransport::new(app.port).with_preference(TransportPreference::AoaOrLan);
+    if let Ok(code) = std::env::var("POCKETBRIDGE_PAIR_CODE") {
+        if !code.trim().is_empty() {
+            transport = transport.with_pairing_code(code);
+        }
     }
 
-    match transport.connect_tcp().await {
-        Ok(mut stream) => {
-            let hello = Envelope::hello("pocketbridge-tui", "1.0.0", AgentRole::Host);
-            if write_envelope(&mut stream, &hello).await.is_ok() {
-                if let Ok(reply) = read_envelope(&mut stream).await {
-                    if reply.kind == MessageKind::Hello {
-                        if let Ok(worker_hello) =
-                            serde_json::from_value::<HelloPayload>(reply.payload)
-                        {
-                            app.transport.hello = Some(worker_hello.clone());
-                            app.transport.is_connected = true;
-                            app.transport.is_connecting = false;
-                            app.log(
-                                LogSeverity::Info,
-                                "worker",
-                                format!(
-                                    "Handshake confirmed with {} (v{})",
-                                    worker_hello.agent_name, worker_hello.agent_version
-                                ),
-                            );
-                            app.set_status("Connected and handshook successfully!");
+    match transport
+        .connect_multiplexed(
+            "pocketbridge-tui",
+            env!("CARGO_PKG_VERSION"),
+            AgentRole::Host,
+        )
+        .await
+    {
+        Ok((mux, auth_info, kind)) => {
+            let wid = auth_info.worker_id.clone();
+            app.session_broker
+                .insert(&wid, std::sync::Arc::clone(&mux))
+                .await;
+            app.transport.mux = Some(mux);
+            app.transport.transport_kind = Some(kind);
+            app.transport.worker_id = Some(wid.clone());
+            app.transport.adb_device = Some(wid.clone());
+            app.transport.auth_mode = auth_info.auth_mode_used.clone();
+            app.transport.hello = Some(auth_info.worker_hello.clone());
+            app.transport.is_connected = true;
+            app.transport.is_connecting = false;
+            app.transport.auth_required = false;
 
-                            // Immediate heartbeat query
-                            let _ = app.transport.query_heartbeat().await;
-                            update_scheduler_evaluation(app);
-                        }
-                    }
-                }
-            }
+            let hb = app.transport.query_heartbeat().await.ok();
+            app.worker_profile = Some(build_profile_from_auth(&auth_info, hb.as_ref()));
+            app.log(
+                LogSeverity::Info,
+                "worker",
+                format!(
+                    "Authenticated handshake confirmed with {} (v{}) via {}",
+                    auth_info.worker_hello.agent_name, auth_info.worker_hello.agent_version, kind
+                ),
+            );
+            app.set_status(format!("Connected & authenticated via {}!", kind));
+            update_scheduler_evaluation(app);
+        }
+        Err(PocketBridgeError::AuthRequired(reason)) => {
+            app.transport.is_connecting = false;
+            app.transport.is_connected = false;
+            app.transport.auth_required = true;
+            app.log(
+                LogSeverity::Warn,
+                "transport",
+                format!("Worker requires pairing authentication: {reason}"),
+            );
+            app.set_status("Pairing code required — enter 6-digit code");
+            app.modal = ActiveModal::PairWorker {
+                pairing_code: String::new(),
+                lan_endpoint: String::new(),
+                focused_field: 0,
+                error: Some(reason),
+            };
         }
         Err(e) => {
             app.transport.is_connecting = false;
@@ -1395,9 +1702,9 @@ async fn handle_connect_action(app: &mut App) {
             app.log(
                 LogSeverity::Error,
                 "transport",
-                format!("TCP connect failed on port {}: {e}", app.port),
+                format!("Zero-ADB connect failed: {e}"),
             );
-            app.set_status(format!("TCP connect failed: {e}"));
+            app.set_status(format!("Connection failed: {e}"));
         }
     }
 }
@@ -1424,20 +1731,20 @@ async fn handle_run_calibration_job(app: &mut App) {
 
     let t_start = Instant::now();
 
-    // 1. Local reference computation
     app.active_task_status_msg = "Computing host baseline...".to_string();
     let local_out = LocalExecutor::run_transform(&params);
 
-    // 2. Remote execution
-    let transport = AdbTransport::new(app.port);
-    let _ = transport.setup_forwarding().await;
-
-    match transport.connect_tcp().await {
-        Ok(mut stream) => {
-            let hello = Envelope::hello("pocketbridge-job", "1.0.0", AgentRole::Host);
-            let _ = write_envelope(&mut stream, &hello).await;
-            let _ = read_envelope(&mut stream).await;
-
+    release_idle_aoa_mux(app).await;
+    match connect_authenticated_stream(app.port, "pocketbridge-job").await {
+        Ok((mut stream, auth_info, kind)) => {
+            app.log(
+                LogSeverity::Info,
+                "task",
+                format!(
+                    "Dispatching calibration via {kind} to {}",
+                    auth_info.worker_id
+                ),
+            );
             match RemoteJobClient::execute_remote_job(
                 &mut stream,
                 &params,
@@ -1468,11 +1775,7 @@ async fn handle_run_calibration_job(app: &mut App) {
                         name: "SIMD Core Transform".to_string(),
                         classification: WorkloadClassification::Synthetic,
                         mode: ExecutionMode::Remote,
-                        target_device: app
-                            .transport
-                            .adb_device
-                            .clone()
-                            .unwrap_or_else(|| "Phone Worker".into()),
+                        target_device: auth_info.worker_id,
                         status: TaskStatus::Succeeded,
                         duration_ms: Some(total_ms),
                         records: res.records_processed,
@@ -1506,7 +1809,7 @@ async fn handle_run_calibration_job(app: &mut App) {
             app.log(
                 LogSeverity::Error,
                 "task",
-                format!("Could not connect to worker: {e}"),
+                format!("Could not connect to authenticated worker: {e}"),
             );
             app.set_status(format!("Connection error: {e}"));
         }
@@ -1529,7 +1832,6 @@ async fn handle_dispatch_scheduled_task(app: &mut App) {
         return;
     }
 
-    // Invalidate approval immediately (one-shot approval consumption)
     app.invalidate_scheduler_approval();
 
     let offload = app
@@ -1563,20 +1865,12 @@ async fn handle_dispatch_scheduled_task(app: &mut App) {
         );
         let t_start = Instant::now();
 
-        // 1. Host baseline computation for parity & speedup comparison
         app.active_task_status_msg = "Computing host baseline...".to_string();
         let local_out = LocalExecutor::run_transform(&params);
 
-        // 2. Remote execution
-        let transport = AdbTransport::new(app.port);
-        let _ = transport.setup_forwarding().await;
-
-        match transport.connect_tcp().await {
-            Ok(mut stream) => {
-                let hello = Envelope::hello("pocketbridge-scheduler", "1.0.0", AgentRole::Host);
-                let _ = write_envelope(&mut stream, &hello).await;
-                let _ = read_envelope(&mut stream).await;
-
+        release_idle_aoa_mux(app).await;
+        match connect_authenticated_stream(app.port, "pocketbridge-scheduler").await {
+            Ok((mut stream, auth_info, _kind)) => {
                 match RemoteJobClient::execute_remote_job(
                     &mut stream,
                     &params,
@@ -1611,11 +1905,7 @@ async fn handle_dispatch_scheduled_task(app: &mut App) {
                             name: "SIMD Core Transform".to_string(),
                             classification: WorkloadClassification::Synthetic,
                             mode: ExecutionMode::Remote,
-                            target_device: app
-                                .transport
-                                .adb_device
-                                .clone()
-                                .unwrap_or_else(|| "Phone Worker".into()),
+                            target_device: auth_info.worker_id,
                             status: TaskStatus::Succeeded,
                             duration_ms: Some(total_ms),
                             records: res.records_processed,
@@ -1649,11 +1939,7 @@ async fn handle_dispatch_scheduled_task(app: &mut App) {
                             name: "SIMD Core Transform".to_string(),
                             classification: WorkloadClassification::Synthetic,
                             mode: ExecutionMode::Remote,
-                            target_device: app
-                                .transport
-                                .adb_device
-                                .clone()
-                                .unwrap_or_else(|| "Phone Worker".into()),
+                            target_device: auth_info.worker_id,
                             status: TaskStatus::Failed,
                             duration_ms: Some(t_start.elapsed().as_secs_f64() * 1000.0),
                             records: 0,
@@ -1675,7 +1961,7 @@ async fn handle_dispatch_scheduled_task(app: &mut App) {
                 app.log(
                     LogSeverity::Error,
                     "scheduler",
-                    format!("Could not connect to worker for scheduled offload: {e}"),
+                    format!("Could not connect to authenticated worker for scheduled offload: {e}"),
                 );
                 app.set_status(format!("Connection error: {e}"));
             }
@@ -1767,15 +2053,9 @@ async fn handle_run_benchmark(app: &mut App) {
     );
     app.set_status(format!("Running {}...", selected.name));
 
-    let transport = AdbTransport::new(app.port);
-    let _ = transport.setup_forwarding().await;
-
-    match transport.connect_tcp().await {
-        Ok(mut stream) => {
-            let hello = Envelope::hello("pocketbridge-bench", "1.0.0", AgentRole::Host);
-            let _ = write_envelope(&mut stream, &hello).await;
-            let _ = read_envelope(&mut stream).await;
-
+    release_idle_aoa_mux(app).await;
+    match connect_authenticated_stream(app.port, "pocketbridge-bench").await {
+        Ok((mut stream, _auth_info, _kind)) => {
             let config = BenchmarkConfig {
                 payload_sizes: vec![1_000_000, 10_000_000, 100_000_000],
                 runs_per_size: app.benchmark_runs,
@@ -1874,18 +2154,25 @@ async fn handle_plugin_install_action(app: &mut App) {
         app.set_status(format!("Installing {}...", manifest.id));
 
         let manager = PluginManager::default_manager();
-        match manager.install_manifest(&manifest, None) {
-            Ok(dir) => {
+        let host_ram_mb = app.host.ram_total_bytes / (1024 * 1024);
+        match manager.install_from_catalog(&manifest.id, host_ram_mb, app.worker_profile.as_ref()) {
+            Ok(installed_manifest) => {
+                let install_dir = manager
+                    .plugin_dir_for(&installed_manifest.id)
+                    .unwrap_or_else(|_| manager.plugins_dir().to_path_buf());
                 app.log(
                     LogSeverity::Info,
                     "plugin",
-                    format!("Installed to {}", dir.display()),
+                    format!("Installed to {}", install_dir.display()),
                 );
-                let _ = manager.sync_to_worker(&manifest, None).await;
+                release_idle_aoa_mux(app).await;
+                if let Ok(sync_note) = manager.sync_to_worker(&installed_manifest, None).await {
+                    app.log(LogSeverity::Info, "plugin", sync_note);
+                }
                 app.refresh_plugins();
                 app.set_status(format!(
                     "Plugin '{}' installed successfully!",
-                    manifest.name
+                    installed_manifest.name
                 ));
             }
             Err(e) => {
@@ -1962,37 +2249,7 @@ async fn handle_run_workload_runner(app: &mut App) {
         return;
     }
 
-    let (adapter_id, name, capability_status, _) = app.current_selected_plugin_info();
-
-    // Truthful check: reject roadmap plugins before launching
-    if capability_status == pocketbridge_core::CapabilityStatus::Planned {
-        let err_msg = format!("Workload '{}' is an unbacked planned roadmap item and does not have an operational worker backend yet.", adapter_id);
-        app.plugin_runner_state = WorkloadRunnerState::Failed {
-            error: err_msg.clone(),
-        };
-        app.set_status(format!("Cannot run roadmap item: {}", adapter_id));
-        app.log(LogSeverity::Error, "workload", &err_msg);
-
-        let task_id = format!("task-{:x}", chrono::Local::now().timestamp_millis());
-        app.tasks.push(TaskRecord {
-            id: task_id,
-            adapter_id: adapter_id.clone(),
-            name: name.clone(),
-            classification: WorkloadClassification::Unsupported,
-            mode: app.plugin_runner_mode,
-            target_device: "None".into(),
-            status: TaskStatus::Failed,
-            duration_ms: None,
-            records: 0,
-            speedup: None,
-            sha256: None,
-            error: Some(err_msg),
-            started_at: chrono::Local::now(),
-            timings: None,
-            parameters_summary: "Planned roadmap item (unbacked)".into(),
-        });
-        return;
-    }
+    let (adapter_id, name, _capability_status, _) = app.current_selected_plugin_info();
 
     let records = app.selected_runner_record_count();
     let op_str = app.selected_runner_operation().to_string();
@@ -2001,7 +2258,12 @@ async fn handle_run_workload_runner(app: &mut App) {
     let host_load = app.scheduler_host_load;
     let host_profile = app.host_profile.clone();
     let worker_profile = app.worker_profile.clone();
+    let default_models_dir = app.config.inference.default_models_dir.clone();
     let task_id = format!("task-{:x}", chrono::Local::now().timestamp_millis());
+
+    if matches!(mode, ExecutionMode::Remote | ExecutionMode::Hybrid) {
+        release_idle_aoa_mux(app).await;
+    }
 
     app.plugin_runner_state = WorkloadRunnerState::Running {
         started_at: Instant::now(),
@@ -2028,7 +2290,7 @@ async fn handle_run_workload_runner(app: &mut App) {
     let t_launch = Instant::now();
 
     tokio::spawn(async move {
-        // Construct params JSON and classification
+        // Construct params JSON and classification for all 7 plugins + core engine
         let (params_val, summary_desc, classification) = match adapter_id_clone.as_str() {
             "chunk_transform.v1" => {
                 let rounds: u32 = if op_str.contains("10") {
@@ -2097,6 +2359,102 @@ async fn handle_run_workload_runner(app: &mut App) {
                         "{} records, filter: [{}, {}], seed: 0xDEADBEEF",
                         records, f_min, f_max
                     ),
+                    WorkloadClassification::RealComputation,
+                )
+            }
+            "llm_pipeline.v1" => {
+                let model_path = std::env::var("POCKETBRIDGE_TEST_MODEL")
+                    .ok()
+                    .filter(|p| std::path::Path::new(p).is_file())
+                    .or_else(|| {
+                        discover_models(&[std::path::PathBuf::from(&default_models_dir)])
+                            .into_iter()
+                            .next()
+                            .map(|m| m.path.display().to_string())
+                    })
+                    .unwrap_or_else(|| "Llama-3.2-1B-Instruct-Q4_K_M.gguf".to_string());
+                (
+                    serde_json::json!({
+                        "model": model_path,
+                        "prompt": "Summarize distributed mobile edge compute in one concise sentence.",
+                        "ctx_size": 2048,
+                        "layers": 8,
+                        "tokens": records.clamp(1, 4096),
+                        "rpc_port": 50052
+                    }),
+                    format!("{} tokens, mode: {}", records, op_str),
+                    WorkloadClassification::RealInference,
+                )
+            }
+            "ai_whisper.v1" => {
+                let lang = if op_str.contains("auto") {
+                    "auto"
+                } else {
+                    "en"
+                };
+                (
+                    serde_json::json!({
+                        "sample_rate": 16_000,
+                        "samples_count": records.clamp(256, 16_000 * 60),
+                        "language": lang
+                    }),
+                    format!("{} samples (16kHz), lang={}", records, lang),
+                    WorkloadClassification::RealComputation,
+                )
+            }
+            "browser_cdp.v1" => {
+                let (w, h) = if op_str.contains("800x600") {
+                    (800, 600)
+                } else {
+                    (1280, 720)
+                };
+                (
+                    serde_json::json!({
+                        "html": "<html><head><title>PocketBridge</title></head><body><h1>Distributed Render</h1></body></html>",
+                        "width": w,
+                        "height": h,
+                        "total_tabs": records.clamp(1, 64),
+                        "active_tabs": 1
+                    }),
+                    format!("{} tabs, viewport={}x{}", records, w, h),
+                    WorkloadClassification::RealComputation,
+                )
+            }
+            "media_ffmpeg.v1" => {
+                let codec = if op_str.contains("hevc") {
+                    "hevc"
+                } else {
+                    "h264"
+                };
+                (
+                    serde_json::json!({
+                        "width": 320,
+                        "height": 240,
+                        "frame_count": records.clamp(1, 600),
+                        "codec": codec,
+                        "start_frame": 0
+                    }),
+                    format!("{} frames (320x240, {})", records, codec),
+                    WorkloadClassification::RealComputation,
+                )
+            }
+            "phone_cluster.v1" => {
+                let sub = if op_str.contains("image") {
+                    "image_batch.v1"
+                } else if op_str.contains("analytics") {
+                    "data_analytics.v1"
+                } else {
+                    "chunk_transform.v1"
+                };
+                (
+                    serde_json::json!({
+                        "sub_adapter": sub,
+                        "records": records,
+                        "chunks_count": 8,
+                        "seed": 0x123456789ABCDEF0u64,
+                        "include_host": true
+                    }),
+                    format!("{} records across cluster ({})", records, sub),
                     WorkloadClassification::RealComputation,
                 )
             }
@@ -2231,123 +2589,57 @@ async fn handle_run_workload_runner(app: &mut App) {
                     }
             ExecutionMode::Remote => {
                 let _ = tx.send(WorkloadRunnerMessage::Stage {
-                    name: "Probing ADB device and verifying transport...".into(),
+                    name: "Connecting via zero-ADB UnifiedTransport (AOA USB / LAN)...".into(),
                     progress: 0.10,
                 });
 
-                let transport = AdbTransport::new(port);
-                let dev = match transport.check_device().await {
-                    Ok(d) => d,
-                    Err(e) => {
-                        let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                            id: task_id,
-                            adapter_id: adapter_id_clone,
-                            name: name_clone,
-                            mode,
-                            target_device: "Disconnected".into(),
-                            error: format!("Worker disconnected: ADB device check failed ({e}). Check USB connection."),
-                            parameters_summary: summary_desc,
-                            classification,
-                        })));
-                        return;
-                    }
-                };
-
-                if let Err(e) = transport.setup_forwarding().await {
-                    let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                        id: task_id,
-                        adapter_id: adapter_id_clone,
-                        name: name_clone,
-                        mode,
-                        target_device: dev.clone(),
-                        error: format!("Failed setting up ADB port forwarding: {e}"),
-                        parameters_summary: summary_desc,
-                        classification,
-                    })));
-                    return;
-                }
+                let (mut stream, auth_info, kind) =
+                    match connect_authenticated_stream(port, "pocketbridge-runner").await {
+                        Ok(res) => res,
+                        Err(e) => {
+                            let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
+                                id: task_id,
+                                adapter_id: adapter_id_clone,
+                                name: name_clone,
+                                mode,
+                                target_device: "Disconnected".into(),
+                                error: format!("Worker authentication/connection failed: {e}"),
+                                parameters_summary: summary_desc,
+                                classification,
+                            })));
+                            return;
+                        }
+                    };
+                let dev = auth_info.worker_id.clone();
 
                 let _ = tx.send(WorkloadRunnerMessage::Stage {
-                    name: format!("Connected to ADB device {dev}. Establishing TCP handshake..."),
-                    progress: 0.20,
+                    name: format!("Authenticated with {dev} via {kind}. Dispatching job..."),
+                    progress: 0.25,
                 });
 
-                let mut stream = match transport.connect_tcp().await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                            id: task_id,
-                            adapter_id: adapter_id_clone,
-                            name: name_clone,
-                            mode,
-                            target_device: dev.clone(),
-                            error: format!("Cannot connect to worker TCP service on 127.0.0.1:{port}: {e}. Ensure Worker Service is running on phone."),
-                            parameters_summary: summary_desc,
-                            classification,
-                        })));
-                        return;
-                    }
-                };
-
-                let hello = Envelope::hello("pocketbridge-runner", "1.0.0", AgentRole::Host);
-                if let Err(e) = write_envelope(&mut stream, &hello).await {
-                    let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                        id: task_id,
-                        adapter_id: adapter_id_clone,
-                        name: name_clone,
-                        mode,
-                        target_device: dev.clone(),
-                        error: format!("Handshake failed writing HELLO: {e}"),
-                        parameters_summary: summary_desc,
-                        classification,
-                    })));
-                    return;
-                }
-
-                let reply = match read_envelope(&mut stream).await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                            id: task_id,
-                            adapter_id: adapter_id_clone,
-                            name: name_clone,
-                            mode,
-                            target_device: dev.clone(),
-                            error: format!("Handshake failed reading response: {e}"),
-                            parameters_summary: summary_desc,
-                            classification,
-                        })));
-                        return;
-                    }
-                };
-
-                if reply.kind != MessageKind::Hello {
-                    let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                        id: task_id,
-                        adapter_id: adapter_id_clone,
-                        name: name_clone,
-                        mode,
-                        target_device: dev.clone(),
-                        error: format!("Worker rejected handshake: expected Hello, got {:?}", reply.kind),
-                        parameters_summary: summary_desc,
-                        classification,
-                    })));
-                    return;
-                }
-
-                // Compute local reference for SHA256 verification and speedup
-                let local_out = {
+                let (verification_mode, local_out) = {
                     let reg = AdapterRegistry::with_all_standard();
-                    reg.get(&adapter_id_clone).and_then(|a| a.execute_local(&params_val).ok())
+                    let adapter_opt = reg.get(&adapter_id_clone);
+                    let v_mode = adapter_opt
+                        .as_ref()
+                        .map(|a| a.verification_mode())
+                        .unwrap_or(pocketbridge_core::VerificationMode::BitExact);
+                    let local = if v_mode == pocketbridge_core::VerificationMode::BitExact {
+                        adapter_opt.and_then(|a| a.execute_local(&params_val).ok())
+                    } else {
+                        None
+                    };
+                    (v_mode, local)
                 };
 
                 let tx_clone = tx.clone();
-                let job_res = match RemoteJobClient::execute_generic_adapter_job(
+                let job_res = match RemoteJobClient::execute_generic_adapter_job_with_mode(
                     &mut stream,
                     &adapter_id_clone,
                     &params_val,
                     local_out.as_ref().map(|l| l.output_sha256.as_str()),
                     local_out.as_ref().map(|l| l.duration_ms),
+                    verification_mode,
                     move |fraction, msg| {
                         let p = 0.30 + fraction * 0.60;
                         let _ = tx_clone.send(WorkloadRunnerMessage::Stage {
@@ -2355,7 +2647,9 @@ async fn handle_run_workload_runner(app: &mut App) {
                             progress: p,
                         });
                     },
-                ).await {
+                )
+                .await
+                {
                     Ok(r) => r,
                     Err(e) => {
                         let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
@@ -2410,109 +2704,33 @@ async fn handle_run_workload_runner(app: &mut App) {
             }
             ExecutionMode::Hybrid => {
                 let _ = tx.send(WorkloadRunnerMessage::Stage {
-                    name: "Probing ADB device for Hybrid Co-Processing...".into(),
+                    name: "Connecting via zero-ADB UnifiedTransport for Hybrid Co-Processing...".into(),
                     progress: 0.10,
                 });
 
-                let transport = AdbTransport::new(port);
-                let dev = match transport.check_device().await {
-                    Ok(d) => d,
-                    Err(e) => {
-                        let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                            id: task_id,
-                            adapter_id: adapter_id_clone,
-                            name: name_clone,
-                            mode,
-                            target_device: "Disconnected".into(),
-                            error: format!("Worker disconnected: ADB device check failed ({e}). Phone is required for Hybrid Co-Processing."),
-                            parameters_summary: summary_desc,
-                            classification,
-                        })));
-                        return;
-                    }
-                };
-
-                if let Err(e) = transport.setup_forwarding().await {
-                    let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                        id: task_id,
-                        adapter_id: adapter_id_clone,
-                        name: name_clone,
-                        mode,
-                        target_device: dev.clone(),
-                        error: format!("Failed setting up ADB port forwarding: {e}"),
-                        parameters_summary: summary_desc,
-                        classification,
-                    })));
-                    return;
-                }
+                let (mut stream, auth_info, kind) =
+                    match connect_authenticated_stream(port, "pocketbridge-hybrid").await {
+                        Ok(res) => res,
+                        Err(e) => {
+                            let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
+                                id: task_id,
+                                adapter_id: adapter_id_clone,
+                                name: name_clone,
+                                mode,
+                                target_device: "Disconnected".into(),
+                                error: format!("Worker authentication/connection failed: {e}"),
+                                parameters_summary: summary_desc,
+                                classification,
+                            })));
+                            return;
+                        }
+                    };
+                let dev = auth_info.worker_id.clone();
 
                 let _ = tx.send(WorkloadRunnerMessage::Stage {
-                    name: format!("Connected to ADB device {dev}. Establishing TCP handshake..."),
+                    name: format!("Authenticated with {dev} via {kind}. Calibrating partition..."),
                     progress: 0.20,
                 });
-
-                let mut stream = match transport.connect_tcp().await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                            id: task_id,
-                            adapter_id: adapter_id_clone,
-                            name: name_clone,
-                            mode,
-                            target_device: dev.clone(),
-                            error: format!("Cannot connect to worker TCP service on 127.0.0.1:{port}: {e}. Ensure Worker Service is running on phone."),
-                            parameters_summary: summary_desc,
-                            classification,
-                        })));
-                        return;
-                    }
-                };
-
-                let hello = Envelope::hello("pocketbridge-hybrid", "1.0.0", AgentRole::Host);
-                if let Err(e) = write_envelope(&mut stream, &hello).await {
-                    let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                        id: task_id,
-                        adapter_id: adapter_id_clone,
-                        name: name_clone,
-                        mode,
-                        target_device: dev.clone(),
-                        error: format!("Handshake failed writing HELLO: {e}"),
-                        parameters_summary: summary_desc,
-                        classification,
-                    })));
-                    return;
-                }
-
-                let reply = match read_envelope(&mut stream).await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                            id: task_id,
-                            adapter_id: adapter_id_clone,
-                            name: name_clone,
-                            mode,
-                            target_device: dev.clone(),
-                            error: format!("Handshake failed reading response: {e}"),
-                            parameters_summary: summary_desc,
-                            classification,
-                        })));
-                        return;
-                    }
-                };
-
-                if reply.kind != MessageKind::Hello {
-                    let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
-                        id: task_id,
-                        adapter_id: adapter_id_clone,
-                        name: name_clone,
-                        mode,
-                        target_device: dev.clone(),
-                        error: format!("Worker rejected handshake: expected Hello, got {:?}", reply.kind),
-                        parameters_summary: summary_desc,
-                        classification,
-                    })));
-                    return;
-                }
 
                 // Calibrate partition ratio
                 let host_prof = match host_profile {
@@ -2549,7 +2767,7 @@ async fn handle_run_workload_runner(app: &mut App) {
                 });
 
                 let tx_clone = tx.clone();
-                let co_res = match CoProcessor::execute_hybrid(
+                let co_res = match crate::cli::run::execute_hybrid_over_transport(
                     &mut stream,
                     &adapter_id_clone,
                     &params_val,
@@ -2561,7 +2779,10 @@ async fn handle_run_workload_runner(app: &mut App) {
                             progress: p,
                         });
                     },
-                ).await {
+                    None,
+                )
+                .await
+                {
                     Ok(c) => c,
                     Err(e) => {
                         let _ = tx.send(WorkloadRunnerMessage::Completed(Err(WorkloadFailureInfo {
@@ -2618,17 +2839,19 @@ pub async fn handle_run_model_plan_benchmark(app: &mut App) {
     app.benchmark_stage = "Inspecting GGUF model and dual-device memory...".to_string();
 
     let start_time = Instant::now();
-    let primary_model = std::path::PathBuf::from("/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf");
-    let model_path = if primary_model.is_file() {
-        primary_model
-    } else {
-        pocketbridge_core::discover_models(&[std::path::PathBuf::from(
-            &app.config.inference.default_models_dir,
-        )])
-        .first()
-        .map(|m| m.path.clone())
-        .unwrap_or(primary_model)
-    };
+    let model_path = std::env::var("POCKETBRIDGE_TEST_MODEL")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            pocketbridge_core::discover_models(&[std::path::PathBuf::from(
+                &app.config.inference.default_models_dir,
+            )])
+            .into_iter()
+            .next()
+            .map(|m| m.path)
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("Llama-3.2-1B-Instruct-Q4_K_M.gguf"));
     let target_device = app
         .worker_profile
         .as_ref()
@@ -2646,11 +2869,12 @@ pub async fn handle_run_model_plan_benchmark(app: &mut App) {
                 .unwrap_or(0);
 
             if worker_avail == 0 {
-                let transport = AdbTransport::new(app.port);
-                if let Ok(meminfo) = transport.query_meminfo().await {
-                    worker_avail = meminfo.available_bytes;
-                    if let Some(pf) = app.worker_profile.as_mut() {
-                        pf.ram_available_bytes = Some(meminfo.available_bytes);
+                if let Ok(hb) = app.transport.query_heartbeat().await {
+                    if let Some(total) = hb.memory_total_bytes {
+                        worker_avail = hb
+                            .memory_used_bytes
+                            .map(|u| total.saturating_sub(u))
+                            .unwrap_or(total);
                     }
                 } else if let Some(pf) = &app.worker_profile {
                     if pf.ram_total_bytes > 0 {
@@ -2794,24 +3018,29 @@ pub async fn handle_run_llm_benchmark(app: &mut App) {
     );
     app.set_status("Running distributed LLM benchmark...");
 
-    let primary_model = std::path::PathBuf::from("/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf");
-    let model_path = if primary_model.is_file() {
-        primary_model
-    } else {
-        pocketbridge_core::discover_models(&[std::path::PathBuf::from(
-            &app.config.inference.default_models_dir,
-        )])
-        .first()
-        .map(|m| m.path.clone())
-        .unwrap_or(primary_model)
-    };
+    let model_path = std::env::var("POCKETBRIDGE_TEST_MODEL")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            pocketbridge_core::discover_models(&[std::path::PathBuf::from(
+                &app.config.inference.default_models_dir,
+            )])
+            .into_iter()
+            .next()
+            .map(|m| m.path)
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("Llama-3.2-1B-Instruct-Q4_K_M.gguf"));
 
     let target_device = app
         .worker_profile
         .as_ref()
         .and_then(|pf| pf.device_model.clone())
+        .or_else(|| app.transport.worker_id.clone())
         .or_else(|| app.transport.adb_device.clone())
-        .unwrap_or_else(|| "RZCY10KPY2L".into());
+        .unwrap_or_else(|| "Phone Worker".into());
+
+    release_idle_aoa_mux(app).await;
 
     app.benchmark_running = true;
     app.benchmark_parity_verified = false;
@@ -2841,9 +3070,10 @@ pub async fn handle_run_llm_benchmark(app: &mut App) {
         timeout_secs: Some(300),
     };
 
-    let runner_handle = tokio::spawn(async move {
-        InferenceSupervisor::run_supervised(options, tx, cancel_rx).await
-    });
+    let runner_handle =
+        tokio::spawn(
+            async move { InferenceSupervisor::run_supervised(options, tx, cancel_rx).await },
+        );
 
     let mut final_result = None;
     while let Some(msg) = rx.recv().await {
@@ -2859,7 +3089,8 @@ pub async fn handle_run_llm_benchmark(app: &mut App) {
                 app.log(LogSeverity::Info, "llm_runner", line);
             }
             InferenceMessage::TokenStream(_tok) => {
-                app.benchmark_progress.0 = (app.benchmark_progress.0 + 1).min(app.benchmark_progress.1);
+                app.benchmark_progress.0 =
+                    (app.benchmark_progress.0 + 1).min(app.benchmark_progress.1);
             }
             InferenceMessage::Completed(res) => {
                 final_result = Some(res);
@@ -2874,9 +3105,7 @@ pub async fn handle_run_llm_benchmark(app: &mut App) {
 
     let run_outcome = match runner_handle.await {
         Ok(res) => res,
-        Err(e) => {
-            Err((format!("Supervisor task panic: {e}"), vec![]))
-        }
+        Err(e) => Err((format!("Supervisor task panic: {e}"), vec![])),
     };
 
     let inference_res = match final_result {
@@ -2947,12 +3176,18 @@ pub async fn handle_run_llm_benchmark(app: &mut App) {
             app.record_activity(
                 "OFFLOAD",
                 "INFERENCE_DONE",
-                format!("Generated {} tokens ({:.1} tok/s) on {}", gen_tokens, tok_s, target_device),
+                format!(
+                    "Generated {} tokens ({:.1} tok/s) on {}",
+                    gen_tokens, tok_s, target_device
+                ),
             );
             app.record_activity(
                 "OFFLOAD",
                 "LAYER_SPLIT",
-                format!("Split: {} Host / {} Phone layers (gpu: {})", res.host_layers, res.worker_layers, res.recommended_gpu_layers),
+                format!(
+                    "Split: {} Host / {} Phone layers (gpu: {})",
+                    res.host_layers, res.worker_layers, res.recommended_gpu_layers
+                ),
             );
 
             app.log(
@@ -2998,7 +3233,10 @@ pub async fn handle_run_llm_benchmark(app: &mut App) {
             app.log(
                 LogSeverity::Error,
                 "llm_pipeline",
-                format!("Distributed inference error: {} (Blockers: {:?})", err_msg, blockers),
+                format!(
+                    "Distributed inference error: {} (Blockers: {:?})",
+                    err_msg, blockers
+                ),
             );
             app.set_status(format!("Inference failed: {}", err_msg));
         }

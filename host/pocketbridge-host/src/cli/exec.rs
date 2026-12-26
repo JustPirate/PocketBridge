@@ -24,12 +24,20 @@ pub fn validate_exec_target(
     let norm = program.to_lowercase();
     let registry = AdapterRegistry::with_all_standard();
 
-    // Check if the command matches a known registered adapter
     let matched_adapter = match norm.as_str() {
         "chunk_transform" | "chunk" | "chunk_transform.v1" => Some("chunk_transform.v1"),
         "image_batch" | "image" | "image-batch" | "image_batch.v1" => Some("image_batch.v1"),
         "data_analytics" | "analytics" | "data-analytics" | "data_analytics.v1" => {
             Some("data_analytics.v1")
+        }
+        "llm_pipeline" | "llm" | "llama" | "llm-llama" | "llm_pipeline.v1" => {
+            Some("llm_pipeline.v1")
+        }
+        "ai_whisper" | "whisper" | "ai-whisper" | "ai_whisper.v1" => Some("ai_whisper.v1"),
+        "browser_cdp" | "browser" | "browser-cdp" | "browser_cdp.v1" => Some("browser_cdp.v1"),
+        "media_ffmpeg" | "ffmpeg" | "media-ffmpeg" | "media_ffmpeg.v1" => Some("media_ffmpeg.v1"),
+        "phone_cluster" | "cluster" | "phone-cluster" | "phone_cluster.v1" => {
+            Some("phone_cluster.v1")
         }
         other => {
             if registry.get(other).is_some() {
@@ -46,14 +54,13 @@ pub fn validate_exec_target(
         });
     }
 
-    // Check if user requested remote execution for an arbitrary binary
     if let Some(ratio) = manual_ratio {
         if ratio < 0.99 {
             anyhow::bail!(
                 "Remote execution of arbitrary binary '{}' is not supported.\n\
                  Android worker devices cannot execute host Linux ELF binaries.\n\
                  Distributed execution is only supported for registered workload adapters \
-                 (e.g., chunk_transform, image_batch, data_analytics) or pre-installed compute plugins.\n\
+                 (e.g., chunk_transform, image_batch, data_analytics, llm_pipeline, ai_whisper, browser_cdp, media_ffmpeg, phone_cluster) or pre-installed compute plugins.\n\
                  Use 'pocketbridge run -a <adapter>' for distributed execution, or run locally without offload.",
                 program
             );
@@ -120,7 +127,10 @@ pub async fn run(
                 _ => PartitionStrategy::LineRecord,
             };
 
-            println!("PocketBridge Process Execution Proxy (v1.1.0)");
+            println!(
+                "PocketBridge Process Execution Proxy (v{})",
+                env!("CARGO_PKG_VERSION")
+            );
             println!("==========================================================================");
             println!("Target Command:       {} {}", program, args.join(" "));
             println!("Stream Strategy:      {:?}", strategy);
@@ -229,6 +239,14 @@ mod tests {
         match res_img {
             ExecTarget::RegisteredAdapter { adapter_id } => {
                 assert_eq!(adapter_id, "image_batch.v1");
+            }
+            _ => panic!("Expected RegisteredAdapter"),
+        }
+
+        let res_whisper = validate_exec_target("ai_whisper", &[], Some(0.5)).unwrap();
+        match res_whisper {
+            ExecTarget::RegisteredAdapter { adapter_id } => {
+                assert_eq!(adapter_id, "ai_whisper.v1");
             }
             _ => panic!("Expected RegisteredAdapter"),
         }

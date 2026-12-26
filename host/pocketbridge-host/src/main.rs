@@ -1,13 +1,12 @@
-use clap::Parser;
 use anyhow::Result;
+use clap::Parser;
 
 use pocketbridge_host::{cli, tui};
-
 
 #[derive(Parser, Debug)]
 #[command(
     name = "pocketbridge",
-    version = "0.1.0",
+    version = env!("CARGO_PKG_VERSION"),
     about = "PocketBridge — Android compute offloader & link feasibility toolkit"
 )]
 struct Args {
@@ -17,7 +16,6 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    pocketbridge_core::ensure_adb_on_path();
     let args = Args::parse();
 
     match args.command {

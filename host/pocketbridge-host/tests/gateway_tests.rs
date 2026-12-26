@@ -1,5 +1,7 @@
 mod common;
-use common::{get_free_port, RealRpcServerProcess};
+use common::{
+    create_synthetic_gguf_file, find_test_model_path, get_free_port, RealRpcServerProcess,
+};
 
 use std::time::Duration;
 
@@ -7,7 +9,6 @@ use pocketbridge_host::gateway::{
     spawn_gateway_manager, GatewayCommand, GatewayConfig, GatewayEvent, GatewayServer,
 };
 use pocketbridge_host::tui::app::App;
-
 
 #[tokio::test]
 async fn test_gateway_start_stop_binds_and_releases_port() {
@@ -377,10 +378,8 @@ async fn test_gateway_model_not_found_without_and_with_upstream() {
 
 #[tokio::test]
 async fn test_gateway_rpc_reachability_check() {
-    let model_file = "/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf";
-    if !std::path::Path::new(model_file).exists() {
-        return;
-    }
+    let tmp_gguf = create_synthetic_gguf_file();
+    let model_file = tmp_gguf.path().to_string_lossy().to_string();
 
     let gateway_port = get_free_port().await;
     let unbound_rpc_port = get_free_port().await;
@@ -423,10 +422,10 @@ async fn test_gateway_rpc_reachability_check() {
 
 #[tokio::test]
 async fn test_gateway_generate_stream_ndjson_and_events() {
-    let model_file = "/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf";
-    if !std::path::Path::new(model_file).exists() {
+    let Some(model_pb) = find_test_model_path() else {
         return;
-    }
+    };
+    let model_file = model_pb.to_string_lossy().to_string();
 
     let rpc = RealRpcServerProcess::spawn().await.unwrap();
     let rpc_port = rpc.port;
@@ -508,9 +507,7 @@ async fn test_gateway_generate_stream_ndjson_and_events() {
                 tokens_emitted += tokens;
             }
             GatewayEvent::RequestCompleted {
-                model,
-                eval_count,
-                ..
+                model, eval_count, ..
             } => {
                 assert_eq!(model, model_file);
                 assert!(eval_count > 0);
@@ -529,10 +526,10 @@ async fn test_gateway_generate_stream_ndjson_and_events() {
 
 #[tokio::test]
 async fn test_gateway_chat_stream_ndjson() {
-    let model_file = "/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf";
-    if !std::path::Path::new(model_file).exists() {
+    let Some(model_pb) = find_test_model_path() else {
         return;
-    }
+    };
+    let model_file = model_pb.to_string_lossy().to_string();
 
     let rpc = RealRpcServerProcess::spawn().await.unwrap();
     let rpc_port = rpc.port;
@@ -594,10 +591,10 @@ async fn test_gateway_chat_stream_ndjson() {
 
 #[tokio::test]
 async fn test_gateway_non_streaming_responses() {
-    let model_file = "/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf";
-    if !std::path::Path::new(model_file).exists() {
+    let Some(model_pb) = find_test_model_path() else {
         return;
-    }
+    };
+    let model_file = model_pb.to_string_lossy().to_string();
 
     let rpc = RealRpcServerProcess::spawn().await.unwrap();
     let rpc_port = rpc.port;
@@ -633,10 +630,24 @@ async fn test_gateway_non_streaming_responses() {
         .unwrap();
 
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    assert!(resp.headers().get("content-type").unwrap().to_str().unwrap().contains("application/json"));
+    assert!(resp
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("application/json"));
     let json: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(json["done"], true);
-    assert!(json["response"].as_str().unwrap().contains("PocketBridge"));
+    let resp_text = json["response"].as_str().unwrap();
+    assert!(
+        !resp_text.trim().is_empty(),
+        "Expected non-empty verbatim completion"
+    );
+    assert!(
+        !resp_text.starts_with("PocketBridge: "),
+        "Must not prepend synthetic PocketBridge prefix"
+    );
 
     // 2. /api/chat with stream: false
     let resp = client
@@ -656,7 +667,15 @@ async fn test_gateway_non_streaming_responses() {
     let json: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(json["done"], true);
     assert_eq!(json["message"]["role"], "assistant");
-    assert!(json["message"]["content"].as_str().unwrap().contains("PocketBridge"));
+    let chat_text = json["message"]["content"].as_str().unwrap();
+    assert!(
+        !chat_text.trim().is_empty(),
+        "Expected non-empty verbatim chat completion"
+    );
+    assert!(
+        !chat_text.starts_with("PocketBridge: "),
+        "Must not prepend synthetic PocketBridge prefix"
+    );
 
     let _ = stop_tx.send(());
 }
@@ -678,7 +697,10 @@ fn test_tui_cockpit_gateway_wiring() {
     // Verify GatewayCommand::Start was dispatched
     let cmd = cmd_rx.try_recv().expect("Expected GatewayCommand::Start");
     match cmd {
-        GatewayCommand::Start { port, upstream_port } => {
+        GatewayCommand::Start {
+            port,
+            upstream_port,
+        } => {
             assert_eq!(port, app.llm_gateway_port);
             assert_eq!(upstream_port, app.llm_upstream_port);
         }

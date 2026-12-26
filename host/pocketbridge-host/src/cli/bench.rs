@@ -46,17 +46,18 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
     println!("--------------------------------");
     println!("Transport target: {transport}");
     println!("Runs per payload size: {runs}");
-    println!("Port (for ADB): {port}\n");
+    println!("Port: {port}\n");
 
     let results_dir = "benchmarks/results";
     let mode = transport.trim().to_lowercase();
+    let version = env!("CARGO_PKG_VERSION");
 
     match mode.as_str() {
         "aoa" => {
             let unified = UnifiedTransport::new(port).with_preference(TransportPreference::AoaOnly);
             println!("Connecting via direct AOA 2.0 USB...");
             let (mut stream, hello, kind) = unified
-                .connect_and_handshake("pocketbridge-bench", "0.1.0", AgentRole::Host)
+                .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
                 .await
                 .context("Failed to connect via direct AOA USB")?;
             println!(
@@ -72,11 +73,31 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
                 Err(e) => eprintln!("Warning: Failed to save JSON report: {e}"),
             }
         }
+        "lan" => {
+            let unified = UnifiedTransport::new(port).with_preference(TransportPreference::LanOnly);
+            println!("Connecting via guided LAN TCP...");
+            let (mut stream, hello, kind) = unified
+                .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
+                .await
+                .context("Failed to connect via LAN TCP")?;
+            println!(
+                "Connected to worker: {} (v{}) via {}",
+                hello.agent_name, hello.agent_version, kind
+            );
+
+            let report = run_bench_session(&mut stream, "LAN Direct TCP", runs).await?;
+            println!("\n{}", format_summary_table(&report.results));
+
+            match save_benchmark_report(&report, results_dir).await {
+                Ok(path) => println!("LAN benchmark report saved to: {}", path.display()),
+                Err(e) => eprintln!("Warning: Failed to save JSON report: {e}"),
+            }
+        }
         "adb" => {
             let unified = UnifiedTransport::new(port).with_preference(TransportPreference::AdbOnly);
-            println!("Connecting via ADB socket tunnel...");
+            println!("Connecting via legacy ADB socket tunnel...");
             let (mut stream, hello, kind) = unified
-                .connect_and_handshake("pocketbridge-bench", "0.1.0", AgentRole::Host)
+                .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
                 .await
                 .context("Failed to connect via ADB tunnel")?;
             println!(
@@ -93,10 +114,11 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
             }
         }
         "auto" => {
-            let unified = UnifiedTransport::new(port).with_preference(TransportPreference::Auto);
-            println!("Connecting via Unified dual-transport (auto fallback)...");
+            let unified =
+                UnifiedTransport::new(port).with_preference(TransportPreference::AoaOrLan);
+            println!("Connecting via Unified zero-ADB transport (AOA USB / LAN)...");
             let (mut stream, hello, kind) = unified
-                .connect_and_handshake("pocketbridge-bench", "0.1.0", AgentRole::Host)
+                .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
                 .await
                 .context("Failed to connect via Unified transport")?;
             println!(
@@ -113,7 +135,7 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
             }
         }
         "compare" => {
-            println!("Executing comparative benchmark: Direct AOA USB vs ADB Socket Tunnel");
+            println!("Executing comparative benchmark: Direct AOA USB vs LAN Direct TCP");
 
             // 1. Try AOA
             let unified_aoa =
@@ -122,7 +144,7 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
 
             println!("\n[1/2] Attempting direct AOA USB benchmark...");
             match unified_aoa
-                .connect_and_handshake("pocketbridge-bench", "0.1.0", AgentRole::Host)
+                .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
                 .await
             {
                 Ok((mut stream, hello, _)) => {
@@ -142,39 +164,77 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
                 }
                 Err(e) => {
                     eprintln!("Could not establish direct AOA USB link: {e}");
-                    println!("Note: If device is not in accessory mode, ensure worker app is open and permissions granted.");
+                    println!("Note: Ensure worker app is open and paired.");
                 }
             }
 
-            // 2. Run ADB
-            println!("\n[2/2] Attempting ADB Socket Tunnel benchmark...");
-            let unified_adb =
-                UnifiedTransport::new(port).with_preference(TransportPreference::AdbOnly);
-            let (mut adb_stream, hello_adb, _) = unified_adb
-                .connect_and_handshake("pocketbridge-bench", "0.1.0", AgentRole::Host)
+            // 2. Run LAN (or explicit ADB fallback if LAN unavailable and ADB configured)
+            println!("\n[2/2] Attempting LAN Direct TCP benchmark...");
+            let unified_lan =
+                UnifiedTransport::new(port).with_preference(TransportPreference::LanOnly);
+            let secondary_report = match unified_lan
+                .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
                 .await
-                .context("Failed to connect via ADB tunnel")?;
-            println!(
-                "ADB connected to worker: {} (v{})",
-                hello_adb.agent_name, hello_adb.agent_version
-            );
-
-            let adb_report = run_bench_session(&mut adb_stream, "ADB Socket Tunnel", runs).await?;
-            let _ = save_benchmark_report(&adb_report, results_dir).await;
+            {
+                Ok((mut lan_stream, hello_lan, _)) => {
+                    println!(
+                        "LAN connected to worker: {} (v{})",
+                        hello_lan.agent_name, hello_lan.agent_version
+                    );
+                    let rep = run_bench_session(&mut lan_stream, "LAN Direct TCP", runs).await?;
+                    let _ = save_benchmark_report(&rep, results_dir).await;
+                    Some(rep)
+                }
+                Err(lan_err) => {
+                    eprintln!(
+                        "LAN unavailable ({lan_err}); trying legacy ADB tunnel if attached..."
+                    );
+                    let unified_adb =
+                        UnifiedTransport::new(port).with_preference(TransportPreference::AdbOnly);
+                    match unified_adb
+                        .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
+                        .await
+                    {
+                        Ok((mut adb_stream, hello_adb, _)) => {
+                            println!(
+                                "ADB connected to worker: {} (v{})",
+                                hello_adb.agent_name, hello_adb.agent_version
+                            );
+                            let rep = run_bench_session(&mut adb_stream, "ADB Socket Tunnel", runs)
+                                .await?;
+                            let _ = save_benchmark_report(&rep, results_dir).await;
+                            Some(rep)
+                        }
+                        Err(_) => None,
+                    }
+                }
+            };
 
             // 3. Print Results
             println!("\n===================================================================================================");
-            if let Some(aoa_rep) = aoa_report {
-                let comparison = format_comparison_table(&aoa_rep.results, &adb_report.results);
-                println!("{comparison}");
-            } else {
-                println!("AOA was unavailable; displaying ADB benchmark results only:");
-                println!("{}", format_summary_table(&adb_report.results));
+            match (aoa_report, secondary_report) {
+                (Some(aoa_rep), Some(sec_rep)) => {
+                    let comparison = format_comparison_table(&aoa_rep.results, &sec_rep.results);
+                    println!("{comparison}");
+                }
+                (Some(aoa_rep), None) => {
+                    println!("Secondary transport unavailable; displaying AOA benchmark results:");
+                    println!("{}", format_summary_table(&aoa_rep.results));
+                }
+                (None, Some(sec_rep)) => {
+                    println!("AOA unavailable; displaying secondary transport benchmark results:");
+                    println!("{}", format_summary_table(&sec_rep.results));
+                }
+                (None, None) => {
+                    anyhow::bail!(
+                        "No transport (AOA USB, LAN TCP, or ADB) reachable for benchmark"
+                    );
+                }
             }
         }
         other => {
             anyhow::bail!(
-                "Unknown transport mode '{}'. Valid options: compare, aoa, adb, auto",
+                "Unknown transport mode '{}'. Valid options: compare, aoa, lan, adb, auto",
                 other
             );
         }

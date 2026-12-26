@@ -1,7 +1,22 @@
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 fn default_true() -> bool {
     true
+}
+
+#[derive(Debug, Clone)]
+pub struct InferenceParams {
+    pub model_path: PathBuf,
+    pub model_name: String,
+    pub prompt: String,
+    pub host_layers: usize,
+    pub worker_layers: usize,
+    pub rpc_port: u16,
+    pub ctx_size: u64,
+    pub num_predict: usize,
+    pub num_threads: usize,
+    pub is_chat: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +32,11 @@ pub enum GatewayCommand {
 pub enum GatewayEvent {
     Started {
         port: u16,
+    },
+    PortConflictResolved {
+        requested_port: u16,
+        active_port: u16,
+        upstream_port: Option<u16>,
     },
     Stopped,
     RequestIntercepted {

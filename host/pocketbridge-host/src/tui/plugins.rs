@@ -330,6 +330,12 @@ fn render_plugin_details(f: &mut Frame, app: &App, area: Rect) {
                 }
                 "model_plan.v1" => "GGUF Model Weights — Dynamic tensor layer memory partition",
                 "llm_pipeline.v1" => "Prompt & KV Cache Stream — Distributed GGML RPC inference",
+                "ai_whisper.v1" => "16kHz PCM Audio Stream — Hann-windowed log-mel & Whisper ASR",
+                "browser_cdp.v1" => {
+                    "HTML / URL / CDP WebSocket — Distributed headless DOM rendering"
+                }
+                "media_ffmpeg.v1" => "Raw Y4M / Video Stream — H.264 / HEVC hardware transcoding",
+                "phone_cluster.v1" => "Multi-Worker Fleet — Work-stealing cluster coordinator",
                 _ => "Custom Staged Workload Data Stream",
             };
 
@@ -452,10 +458,7 @@ fn render_workload_runner_drawer(f: &mut Frame, app: &App, area: Rect) {
                 .fg(color_muted())
                 .add_modifier(Modifier::BOLD),
         ),
-        _ => (
-            "[SCAFFOLDED]",
-            Style::default().fg(color_muted()),
-        ),
+        _ => ("[SCAFFOLDED]", Style::default().fg(color_muted())),
     };
 
     let mut lines = Vec::new();
@@ -516,13 +519,13 @@ fn render_workload_runner_drawer(f: &mut Frame, app: &App, area: Rect) {
     };
     let m_remote = if app.plugin_runner_mode == ExecutionMode::Remote {
         Span::styled(
-            "[Phone (ADB)]",
+            "[Phone Worker]",
             Style::default()
                 .fg(color_accent())
                 .add_modifier(Modifier::BOLD),
         )
     } else {
-        Span::styled(" Phone (ADB) ", style_value())
+        Span::styled(" Phone Worker ", style_value())
     };
     let m_hybrid = if app.plugin_runner_mode == ExecutionMode::Hybrid {
         Span::styled(
@@ -557,10 +560,13 @@ fn render_workload_runner_drawer(f: &mut Frame, app: &App, area: Rect) {
         style_label()
     };
     let rec_count = app.selected_runner_record_count();
-    let rec_unit = if adapter_id == "image_batch.v1" {
-        "images (256x256)"
-    } else {
-        "records"
+    let rec_unit = match adapter_id.as_str() {
+        "image_batch.v1" => "images (256x256)",
+        "llm_pipeline.v1" => "tokens",
+        "ai_whisper.v1" => "samples (16kHz)",
+        "browser_cdp.v1" => "tabs",
+        "media_ffmpeg.v1" => "frames",
+        _ => "records",
     };
     lines.push(Line::from(vec![
         Span::styled(rec_bullet, Style::default().fg(color_accent())),

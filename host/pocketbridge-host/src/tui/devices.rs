@@ -532,10 +532,7 @@ fn render_device_details(f: &mut Frame, app: &App, area: Rect) {
             lines.push(Line::from(vec![
                 Span::styled("Transport Link:    ", style_label()),
                 Span::styled(
-                    format!(
-                        "USB via ADB port forward (127.0.0.1:{})",
-                        t.port
-                    ),
+                    format!("USB via ADB port forward (127.0.0.1:{})", t.port),
                     style_value(),
                 ),
                 Span::styled("   Measured RTT: ", style_label()),
