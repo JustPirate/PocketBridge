@@ -1,12 +1,12 @@
 mod common;
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 use pocketbridge_core::{
-    ChunkResult, ChunkState, ChunkTransformParams, CommitError, FleetCoordinator,
-    FleetManager, FleetWorkQueue, QueueConfig, StaleLeaseEvent, WorkChunk, ADAPTER_ID,
+    ChunkResult, ChunkState, ChunkTransformParams, CommitError, FleetCoordinator, FleetManager,
+    FleetWorkQueue, QueueConfig, StaleLeaseEvent, WorkChunk, ADAPTER_ID,
 };
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 #[test]
@@ -80,7 +80,9 @@ fn test_monotonic_attempt_generations_and_lease_timeout_expiration() {
     let (chunk, att1) = queue.steal_next("worker_a").expect("steal att 1");
     assert_eq!(chunk.chunk_id, 0);
     assert_eq!(att1, 1);
-    assert!(matches!(queue.get_state(0), Some(ChunkState::InFlight(lease)) if lease.attempt_id == 1));
+    assert!(
+        matches!(queue.get_state(0), Some(ChunkState::InFlight(lease)) if lease.attempt_id == 1)
+    );
 
     // Expire Attempt 1
     let now = Instant::now() + Duration::from_millis(100);
@@ -151,7 +153,9 @@ fn test_reassignment_of_timed_out_chunks_within_deadline() {
 
     // Measure reassignment time to healthy worker
     let t_start = Instant::now();
-    let events = queue.expire_stale_leases(future_time).expect("expiration ok");
+    let events = queue
+        .expire_stale_leases(future_time)
+        .expect("expiration ok");
     assert_eq!(events.len(), 1);
 
     let stolen = queue.steal_next("worker_fast");
@@ -259,8 +263,15 @@ fn test_idempotent_rejection_of_late_superseded_and_expired_attempts() {
         ..Default::default()
     };
     let res_dup = queue.commit_chunk(0, 2, duplicate_b);
-    assert!(res_dup.is_ok(), "Duplicate commit of same attempt is idempotent Ok");
-    assert_eq!(queue.completed_count(), 1, "Duplicate commit does not increment count");
+    assert!(
+        res_dup.is_ok(),
+        "Duplicate commit of same attempt is idempotent Ok"
+    );
+    assert_eq!(
+        queue.completed_count(),
+        1,
+        "Duplicate commit does not increment count"
+    );
 }
 
 #[test]
@@ -335,7 +346,9 @@ fn test_completed_chunks_remain_permanent_after_worker_disconnect() {
     assert_eq!(queue.completed_count(), 1);
 
     // Worker B steals Chunk 1 and completes it
-    let (c1_b, att1_b) = queue.steal_next("worker_b").expect("worker B steals chunk 1");
+    let (c1_b, att1_b) = queue
+        .steal_next("worker_b")
+        .expect("worker B steals chunk 1");
     assert_eq!(c1_b.chunk_id, 1);
     queue
         .commit_chunk(
@@ -427,8 +440,15 @@ fn test_job_cancellation_within_deadline_frees_all_leases() {
     );
 
     assert!(queue.is_cancelled());
-    assert_eq!(queue.cancel_reason(), Some("Operator requested immediate stop"));
-    assert_eq!(queue.in_flight_count(), 0, "All worker leases must be freed");
+    assert_eq!(
+        queue.cancel_reason(),
+        Some("Operator requested immediate stop")
+    );
+    assert_eq!(
+        queue.in_flight_count(),
+        0,
+        "All worker leases must be freed"
+    );
     assert_eq!(queue.pending_count(), 0, "Pending queue must be cleared");
 
     // All chunk states must be Cancelled
@@ -475,13 +495,17 @@ fn test_health_fencing_prevents_unhealthy_workers() {
     assert!(queue.steal_next("unhealthy_phone").is_none());
 
     // Healthy worker CAN steal reclaimed chunk 0
-    let (c, _att) = queue.steal_next("healthy_phone").expect("healthy worker steals");
+    let (c, _att) = queue
+        .steal_next("healthy_phone")
+        .expect("healthy worker steals");
     assert_eq!(c.chunk_id, 0);
 
     // Unfencing restores stealing capability
     queue.unfence_worker("unhealthy_phone");
     assert!(!queue.is_worker_fenced("unhealthy_phone"));
-    let (c1, _att) = queue.steal_next("unhealthy_phone").expect("unfenced worker steals");
+    let (c1, _att) = queue
+        .steal_next("unhealthy_phone")
+        .expect("unfenced worker steals");
     assert_eq!(c1.chunk_id, 1);
 }
 
@@ -507,17 +531,26 @@ fn test_lease_renewal_via_heartbeat() {
     // At t = 110ms (past original 100ms expiration, but within renewed lease):
     let t_check = Instant::now() + Duration::from_millis(110);
     let events = queue.expire_stale_leases(t_check).unwrap();
-    assert!(events.is_empty(), "Chunk must not expire while lease is renewed");
+    assert!(
+        events.is_empty(),
+        "Chunk must not expire while lease is renewed"
+    );
 
     // At t = 180ms (past renewed expiration of 160ms):
     let t_expired = Instant::now() + Duration::from_millis(180);
     let events_expired = queue.expire_stale_leases(t_expired).unwrap();
-    assert_eq!(events_expired.len(), 1, "Chunk must expire after renewed deadline passes");
+    assert_eq!(
+        events_expired.len(),
+        1,
+        "Chunk must expire after renewed deadline passes"
+    );
 }
 
 #[tokio::test]
 async fn test_coordinator_all_workers_disconnected_fails_explicitly() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g1, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -542,7 +575,10 @@ async fn test_coordinator_all_workers_disconnected_fails_explicitly() {
     // Must fail explicitly without hanging
     let result = FleetCoordinator::execute_distributed(&mut fleet, queue, |_d, _t, _m| {}).await;
 
-    assert!(result.is_err(), "Coordinator must fail when all workers disconnect");
+    assert!(
+        result.is_err(),
+        "Coordinator must fail when all workers disconnect"
+    );
     let err_msg = result.unwrap_err().to_string();
     assert!(
         err_msg.contains("JobFailed") || err_msg.contains("all active workers failed"),
@@ -553,7 +589,9 @@ async fn test_coordinator_all_workers_disconnected_fails_explicitly() {
 
 #[tokio::test]
 async fn test_coordinator_mid_job_disconnect_surviving_worker_finishes() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g1, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -587,13 +625,10 @@ async fn test_coordinator_mid_job_disconnect_surviving_worker_finishes() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed(
-        &mut fleet,
-        queue,
-        |_done, _total, _msg| {},
-    )
-    .await
-    .expect("distributed execution must succeed despite flaky worker unplug");
+    let summary =
+        FleetCoordinator::execute_distributed(&mut fleet, queue, |_done, _total, _msg| {})
+            .await
+            .expect("distributed execution must succeed despite flaky worker unplug");
 
     assert_eq!(summary.total_chunks, 4);
     assert_eq!(summary.total_records, 2000);

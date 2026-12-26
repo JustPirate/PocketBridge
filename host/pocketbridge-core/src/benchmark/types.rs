@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
 use crate::profiler::DeviceProfile;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchmarkConfig {
@@ -14,9 +14,9 @@ impl Default for BenchmarkConfig {
     fn default() -> Self {
         Self {
             payload_sizes: vec![
-                1_000_000,    // 1 MB
-                10_000_000,   // 10 MB
-                100_000_000,  // 100 MB
+                1_000_000,   // 1 MB
+                10_000_000,  // 10 MB
+                100_000_000, // 100 MB
             ],
             runs_per_size: 20,
             include_latency_pings: true,
@@ -89,7 +89,11 @@ pub struct SampleResult {
     pub sha256_digest: Option<String>,
 }
 
-pub fn calculate_stats(samples: &[SampleResult], payload_size: usize, is_throughput: bool) -> BenchmarkStats {
+pub fn calculate_stats(
+    samples: &[SampleResult],
+    payload_size: usize,
+    is_throughput: bool,
+) -> BenchmarkStats {
     if samples.is_empty() {
         return BenchmarkStats {
             median_ms: 0.0,
@@ -116,8 +120,12 @@ pub fn calculate_stats(samples: &[SampleResult], payload_size: usize, is_through
         (times[count / 2 - 1] + times[count / 2]) / 2.0
     };
 
-    let p95_idx = ((count as f64 * 0.95).ceil() as usize).saturating_sub(1).min(count - 1);
-    let p99_idx = ((count as f64 * 0.99).ceil() as usize).saturating_sub(1).min(count - 1);
+    let p95_idx = ((count as f64 * 0.95).ceil() as usize)
+        .saturating_sub(1)
+        .min(count - 1);
+    let p99_idx = ((count as f64 * 0.99).ceil() as usize)
+        .saturating_sub(1)
+        .min(count - 1);
     let p95_ms = times[p95_idx];
     let p99_ms = times[p99_idx];
 

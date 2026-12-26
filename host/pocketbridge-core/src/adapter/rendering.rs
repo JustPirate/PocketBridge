@@ -3,9 +3,9 @@
 //! Provides spatial tile slicing, temporal frame partitioning, external CLI command
 //! generation (Blender CLI, FFmpeg, Custom), and raw pixel buffer stitching.
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::str::FromStr;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 use super::traits::{AdapterExecutionResult, WorkloadAdapter};
@@ -149,14 +149,7 @@ pub struct TileCoordinates {
 }
 
 impl TileCoordinates {
-    pub fn new(
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
-        tile_index: u32,
-        total_tiles: u32,
-    ) -> Self {
+    pub fn new(x: u32, y: u32, width: u32, height: u32, tile_index: u32, total_tiles: u32) -> Self {
         Self {
             x,
             y,
@@ -728,7 +721,10 @@ pub fn generate_renderer_command(
             cmd.push(job.output_path.clone());
 
             if let Some(tc) = coords {
-                cmd.push(format!("--tile={},{},{},{}", tc.x, tc.y, tc.width, tc.height));
+                cmd.push(format!(
+                    "--tile={},{},{},{}",
+                    tc.x, tc.y, tc.width, tc.height
+                ));
             }
 
             if let Some((sf, ef)) = frame_range {
@@ -762,9 +758,9 @@ pub fn stitch_tile_packets(
 
     let bpp = format.bytes_per_pixel();
     let total_pixels_u64 = (full_width as u64) * (full_height as u64);
-    let total_bytes_u64 = total_pixels_u64
-        .checked_mul(bpp as u64)
-        .ok_or_else(|| RenderingError::CalculationOverflow("Canvas byte size overflowed u64".into()))?;
+    let total_bytes_u64 = total_pixels_u64.checked_mul(bpp as u64).ok_or_else(|| {
+        RenderingError::CalculationOverflow("Canvas byte size overflowed u64".into())
+    })?;
 
     if total_bytes_u64 > usize::MAX as u64 {
         return Err(RenderingError::CalculationOverflow(
@@ -1472,22 +1468,10 @@ mod tests {
     fn test_stitch_tiles_uneven_tile_stitching() {
         let adapter = RenderingAdapterImpl::new(RendererBackend::Blender);
         // Canvas: 5x5, tiles nominal 3x3 => 4 tiles: (3x3, 2x3, 3x2, 2x2)
-        let t0 = TilePacket::new(
-            TileCoordinates::new(0, 0, 3, 3, 0, 4),
-            vec![1u8; 3 * 3 * 3],
-        );
-        let t1 = TilePacket::new(
-            TileCoordinates::new(3, 0, 2, 3, 1, 4),
-            vec![2u8; 2 * 3 * 3],
-        );
-        let t2 = TilePacket::new(
-            TileCoordinates::new(0, 3, 3, 2, 2, 4),
-            vec![3u8; 3 * 2 * 3],
-        );
-        let t3 = TilePacket::new(
-            TileCoordinates::new(3, 3, 2, 2, 3, 4),
-            vec![4u8; 2 * 2 * 3],
-        );
+        let t0 = TilePacket::new(TileCoordinates::new(0, 0, 3, 3, 0, 4), vec![1u8; 3 * 3 * 3]);
+        let t1 = TilePacket::new(TileCoordinates::new(3, 0, 2, 3, 1, 4), vec![2u8; 2 * 3 * 3]);
+        let t2 = TilePacket::new(TileCoordinates::new(0, 3, 3, 2, 2, 4), vec![3u8; 3 * 2 * 3]);
+        let t3 = TilePacket::new(TileCoordinates::new(3, 3, 2, 2, 3, 4), vec![4u8; 2 * 2 * 3]);
 
         let canvas = adapter
             .stitch_tiles(&[t0, t1, t2, t3], 5, 5, PixelFormat::Rgb8)
@@ -1608,14 +1592,8 @@ mod tests {
     #[test]
     fn test_stitch_tiles_overlapping_tiles_error() {
         let adapter = RenderingAdapterImpl::new(RendererBackend::Blender);
-        let tile_a = TilePacket::new(
-            TileCoordinates::new(0, 0, 2, 2, 0, 2),
-            vec![1u8; 2 * 2 * 3],
-        );
-        let tile_b = TilePacket::new(
-            TileCoordinates::new(1, 0, 2, 2, 1, 2),
-            vec![2u8; 2 * 2 * 3],
-        );
+        let tile_a = TilePacket::new(TileCoordinates::new(0, 0, 2, 2, 0, 2), vec![1u8; 2 * 2 * 3]);
+        let tile_b = TilePacket::new(TileCoordinates::new(1, 0, 2, 2, 1, 2), vec![2u8; 2 * 2 * 3]);
         let res = adapter.stitch_tiles(&[tile_a, tile_b], 3, 2, PixelFormat::Rgb8);
         assert!(matches!(
             res,
@@ -1629,10 +1607,7 @@ mod tests {
     #[test]
     fn test_stitch_tiles_zero_canvas_dimensions_error() {
         let adapter = RenderingAdapterImpl::new(RendererBackend::Blender);
-        let tile = TilePacket::new(
-            TileCoordinates::new(0, 0, 1, 1, 0, 1),
-            vec![1, 2, 3],
-        );
+        let tile = TilePacket::new(TileCoordinates::new(0, 0, 1, 1, 0, 1), vec![1, 2, 3]);
         assert!(matches!(
             adapter.stitch_tiles(std::slice::from_ref(&tile), 0, 10, PixelFormat::Rgb8),
             Err(RenderingError::InvalidCanvasDimensions {

@@ -563,12 +563,8 @@ impl RemoteJobClient {
             .collect();
 
         let remote_total_ms = t_total_start.elapsed().as_secs_f64() * 1000.0;
-        let verify_res = Self::verify_manifest(
-            verification_mode,
-            local_sha256,
-            &manifest,
-            &assembled_bytes,
-        );
+        let verify_res =
+            Self::verify_manifest(verification_mode, local_sha256, &manifest, &assembled_bytes);
         let outputs_match = verify_res.is_ok();
         let error_message = verify_res.err();
 

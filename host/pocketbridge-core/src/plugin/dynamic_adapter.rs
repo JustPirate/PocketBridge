@@ -1,5 +1,4 @@
-use std::sync::Arc;
-use serde_json::Value;
+use super::manifest::PluginManifest;
 use crate::adapter::ai_whisper::AiWhisperAdapter;
 use crate::adapter::browser_cdp::BrowserCdpAdapter;
 use crate::adapter::data_analytics::DataAnalyticsAdapter;
@@ -9,7 +8,8 @@ use crate::adapter::media_ffmpeg::MediaFfmpegAdapter;
 use crate::adapter::phone_cluster::PhoneClusterAdapter;
 use crate::adapter::traits::{AdapterExecutionResult, VerificationMode, WorkloadAdapter};
 use crate::error::PocketBridgeError;
-use super::manifest::PluginManifest;
+use serde_json::Value;
+use std::sync::Arc;
 
 /// Dynamic adapter wrapper that bridges an installed plugin package into the WorkloadAdapter trait.
 /// All 7 catalog plugins are backed by genuine native execution pipelines.

@@ -1,10 +1,10 @@
-use std::collections::HashSet;
-use std::net::TcpListener;
 use pocketbridge_core::error::PocketBridgeError;
 use pocketbridge_core::fleet::manager::{
     FleetManager, NodeIdentity, NodeStatus, WorkerKind, WorkerNode, WorkerNodeState, WorkerSession,
 };
 use pocketbridge_core::AdbTransport;
+use std::collections::HashSet;
+use std::net::TcpListener;
 
 // 1. Rapid Reconnect Churn: Single Serial Multi-Cycle Stress Test.
 // Simulates 100 rapid reconnect cycles for an identical serial.
@@ -29,12 +29,21 @@ fn test_stress_rapid_reconnect_churn_single_node() {
 
         // First iteration has no old session; subsequent iterations must return the previous session
         if i == 0 {
-            assert!(old_session.is_none(), "Iteration 0 should have no prior session");
+            assert!(
+                old_session.is_none(),
+                "Iteration 0 should have no prior session"
+            );
         } else {
             let stale = old_session.expect("Subsequent reconnects must return the old session");
             let prev = last_session.as_ref().unwrap();
-            assert_eq!(stale.session_id, prev.session_id, "Old session ID must match previously active session");
-            assert_eq!(stale.forwarded_port, prev.forwarded_port, "Old session port must match prior port");
+            assert_eq!(
+                stale.session_id, prev.session_id,
+                "Old session ID must match previously active session"
+            );
+            assert_eq!(
+                stale.forwarded_port, prev.forwarded_port,
+                "Old session port must match prior port"
+            );
         }
 
         // Fresh session validations
@@ -54,8 +63,14 @@ fn test_stress_rapid_reconnect_churn_single_node() {
         );
 
         // Fleet state integrity
-        assert_eq!(fleet.nodes.len(), 1, "Fleet must not duplicate entries across reconnects");
-        let node = fleet.get_node(serial).expect("Node must be present in fleet");
+        assert_eq!(
+            fleet.nodes.len(),
+            1,
+            "Fleet must not duplicate entries across reconnects"
+        );
+        let node = fleet
+            .get_node(serial)
+            .expect("Node must be present in fleet");
         assert_eq!(node.port, port, "Node port must match fresh session port");
         assert_eq!(node.state, WorkerNodeState::Connected);
         assert_eq!(node.identity.status, NodeStatus::Online);
@@ -73,7 +88,11 @@ fn test_stress_rapid_reconnect_churn_single_node() {
         last_session = Some(fresh_session);
     }
 
-    assert_eq!(observed_session_ids.len(), iterations, "All session UUIDs must be distinct");
+    assert_eq!(
+        observed_session_ids.len(),
+        iterations,
+        "All session UUIDs must be distinct"
+    );
 }
 
 // 1. Rapid Reconnect Churn: Multi-Serial Interleaved Churn Stress Test.
@@ -107,7 +126,8 @@ fn test_stress_rapid_reconnect_churn_multiple_nodes() {
             if (cycle + idx) % 2 == 0 {
                 let invalidated = fleet.invalidate_session(serial);
                 assert!(
-                    invalidated.is_some() || fleet.get_node(serial).unwrap().state == WorkerNodeState::Disconnected
+                    invalidated.is_some()
+                        || fleet.get_node(serial).unwrap().state == WorkerNodeState::Disconnected
                 );
             }
         }
@@ -135,7 +155,11 @@ fn test_stress_rapid_reconnect_churn_multiple_nodes() {
 
         // All nodes should now be active again
         assert_eq!(fleet.active_nodes().len(), num_workers);
-        assert_eq!(fleet.nodes.len(), num_workers, "Total fleet size must stay constant");
+        assert_eq!(
+            fleet.nodes.len(),
+            num_workers,
+            "Total fleet size must stay constant"
+        );
     }
 
     assert!(all_session_ids.len() >= num_workers * (cycles / 2));
@@ -193,7 +217,10 @@ fn test_stress_port_collision_massive_block() {
     let reclaimed = fleet
         .allocate_free_port(base_port)
         .expect("Should reclaim newly freed lower port");
-    assert_eq!(reclaimed, base_port, "Must reclaim port from freed OS socket");
+    assert_eq!(
+        reclaimed, base_port,
+        "Must reclaim port from freed OS socket"
+    );
 
     // Clean up remaining listeners
     drop(bound_listeners);
@@ -341,7 +368,9 @@ fn test_exhaustive_node_state_machine_and_quarantine_fencing() {
                         forwarded_port: 19000,
                     },
                     state,
-                    session: if state == WorkerNodeState::Connected || state == WorkerNodeState::Busy {
+                    session: if state == WorkerNodeState::Connected
+                        || state == WorkerNodeState::Busy
+                    {
                         Some(WorkerSession::new(19000))
                     } else {
                         None
@@ -435,7 +464,11 @@ fn test_lifecycle_quarantine_and_failure_state_transitions() {
     assert_eq!(node.state, WorkerNodeState::Disconnected);
     assert_eq!(node.identity.status, NodeStatus::Offline);
     assert!(node.session.is_none());
-    assert_eq!(fleet.active_nodes().len(), 0, "Disconnected node must be fenced from active_nodes");
+    assert_eq!(
+        fleet.active_nodes().len(),
+        0,
+        "Disconnected node must be fenced from active_nodes"
+    );
 
     // 5. Reconnect: recovers to Connected
     let (old_s, new_s) = fleet.apply_reconnect_session(serial, 9878);
@@ -449,7 +482,11 @@ fn test_lifecycle_quarantine_and_failure_state_transitions() {
     assert_eq!(node.failed_chunks, 1);
     assert_eq!(node.state, WorkerNodeState::Failed);
     assert_eq!(node.identity.status, NodeStatus::Unhealthy);
-    assert_eq!(fleet.active_nodes().len(), 0, "Failed node must be fenced from active_nodes");
+    assert_eq!(
+        fleet.active_nodes().len(),
+        0,
+        "Failed node must be fenced from active_nodes"
+    );
 
     // 7. Explicit quarantine: session dropped, state Quarantined, reason stored
     fleet.quarantine_node(serial, "Repeated crash anomalies detected");
@@ -458,15 +495,27 @@ fn test_lifecycle_quarantine_and_failure_state_transitions() {
     assert_eq!(node.identity.status, NodeStatus::Quarantined);
     assert_eq!(node.state, WorkerNodeState::Quarantined);
     assert!(node.session.is_none());
-    assert!(node.identity.quarantine_reason.as_ref().unwrap().contains("Repeated crash"));
-    assert_eq!(fleet.active_nodes().len(), 0, "Quarantined node must be fenced from active_nodes");
+    assert!(node
+        .identity
+        .quarantine_reason
+        .as_ref()
+        .unwrap()
+        .contains("Repeated crash"));
+    assert_eq!(
+        fleet.active_nodes().len(),
+        0,
+        "Quarantined node must be fenced from active_nodes"
+    );
     assert_eq!(fleet.quarantined_nodes().len(), 1);
 
     // 8. Adversarial attempt to mark_state Connected on a quarantined node
     // Because identity.is_quarantined remains true, it MUST NOT appear in active_nodes!
     fleet.mark_state(serial, WorkerNodeState::Connected);
     let node = fleet.get_node(serial).unwrap();
-    assert!(node.identity.is_quarantined, "Quarantine flag must not be wiped by mark_state");
+    assert!(
+        node.identity.is_quarantined,
+        "Quarantine flag must not be wiped by mark_state"
+    );
     assert_eq!(
         fleet.active_nodes().len(),
         0,
@@ -516,7 +565,9 @@ async fn test_empirical_live_adb_hardware_reconnect_lifecycle() {
         .await
         .expect("Query live forwards");
     assert!(
-        forwards.iter().any(|(d, l, _)| d == adb_id && *l == initial_port),
+        forwards
+            .iter()
+            .any(|(d, l, _)| d == adb_id && *l == initial_port),
         "Initial live forward on port {initial_port} must be active"
     );
 
@@ -532,11 +583,15 @@ async fn test_empirical_live_adb_hardware_reconnect_lifecycle() {
         .await
         .expect("Query live forwards after reconnect");
     assert!(
-        !forwards_after.iter().any(|(d, l, _)| d == adb_id && *l == initial_port),
+        !forwards_after
+            .iter()
+            .any(|(d, l, _)| d == adb_id && *l == initial_port),
         "Old port forward {initial_port} must be removed from ADB"
     );
     assert!(
-        forwards_after.iter().any(|(d, l, _)| d == adb_id && *l == reconnected_port),
+        forwards_after
+            .iter()
+            .any(|(d, l, _)| d == adb_id && *l == reconnected_port),
         "New port forward {reconnected_port} must be active in ADB"
     );
 
@@ -551,7 +606,9 @@ async fn test_empirical_live_adb_hardware_reconnect_lifecycle() {
         .await
         .expect("Query live forwards after teardown");
     assert!(
-        !forwards_final.iter().any(|(d, l, _)| d == adb_id && *l == reconnected_port),
+        !forwards_final
+            .iter()
+            .any(|(d, l, _)| d == adb_id && *l == reconnected_port),
         "Torn down port forward {reconnected_port} must be removed from ADB"
     );
 

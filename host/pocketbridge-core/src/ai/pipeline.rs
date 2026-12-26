@@ -14,7 +14,12 @@ pub struct ModelPipelineConfig {
 
 impl ModelPipelineConfig {
     /// Calculate layer partition from device capability ratio.
-    pub fn new(model_name: &str, total_layers: usize, hidden_dimension: usize, host_ratio: f64) -> Self {
+    pub fn new(
+        model_name: &str,
+        total_layers: usize,
+        hidden_dimension: usize,
+        host_ratio: f64,
+    ) -> Self {
         let ratio = host_ratio.clamp(0.1, 0.9);
         let host_layers = ((total_layers as f64) * ratio).round() as usize;
         let worker_layers = total_layers.saturating_sub(host_layers);

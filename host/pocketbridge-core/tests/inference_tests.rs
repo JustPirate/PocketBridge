@@ -1,9 +1,9 @@
+use pocketbridge_core::{
+    parse_llama_output, validate_context_size, validate_layers, validate_model_path,
+    validate_prompt, DistributedLayerPlan, GgufModel,
+};
 use std::io::Write;
 use std::path::PathBuf;
-use pocketbridge_core::{
-    validate_model_path, validate_context_size, validate_prompt, validate_layers,
-    parse_llama_output, GgufModel, DistributedLayerPlan,
-};
 
 mod common;
 
@@ -18,7 +18,11 @@ fn test_model_validation_empty_and_whitespace() {
 fn test_model_validation_nonexistent() {
     let err = validate_model_path("/definitely/nonexistent/path/model.gguf").unwrap_err();
     assert_eq!(err.field, "model_path");
-    assert!(err.message.contains("Failed to resolve") || err.message.contains("not found") || err.message.contains("does not exist"));
+    assert!(
+        err.message.contains("Failed to resolve")
+            || err.message.contains("not found")
+            || err.message.contains("does not exist")
+    );
 }
 
 #[test]
@@ -105,17 +109,22 @@ fn test_planner_constraints_mistral_7b_or_llama() {
     let model = GgufModel::open(&target_path).expect("Should open model");
 
     // 1. Rejection on severe memory constraint
-    let plan_oom = DistributedLayerPlan::plan_with_context(&model, 500_000_000, 500_000_000, 2048, 350.0);
+    let plan_oom =
+        DistributedLayerPlan::plan_with_context(&model, 500_000_000, 500_000_000, 2048, 350.0);
     assert!(!plan_oom.can_execute_hybrid_distributed);
     assert!(!plan_oom.execution_blockers.is_empty());
 
     // 2. Safe partitioning with realistic hardware:
     // Host has 10.5 GB, worker phone safe headroom is 3.4 GB
-    let plan_ok = DistributedLayerPlan::plan_with_context(&model, 10_500_000_000, 3_400_000_000, 2048, 350.0);
+    let plan_ok =
+        DistributedLayerPlan::plan_with_context(&model, 10_500_000_000, 3_400_000_000, 2048, 350.0);
     assert!(plan_ok.can_execute_hybrid_distributed);
     assert!(plan_ok.worker_ram_fits);
     assert!(plan_ok.worker_total_bytes <= 3_400_000_000);
-    assert_eq!(plan_ok.host_layers_count + plan_ok.worker_layers_count, plan_ok.total_layers);
+    assert_eq!(
+        plan_ok.host_layers_count + plan_ok.worker_layers_count,
+        plan_ok.total_layers
+    );
 }
 
 #[test]
@@ -150,7 +159,8 @@ Auto-detected 16 blocks to Phone (16 layers), 16 to Host (16 layers)
         Some(29.2),
         "/tmp/host.log",
         "/tmp/device.log",
-    ).expect("Output should be parsed");
+    )
+    .expect("Output should be parsed");
 
     assert_eq!(parsed.prompt_tokens, 25);
     assert_eq!(parsed.gen_tokens, 42);
@@ -161,7 +171,9 @@ Auto-detected 16 blocks to Phone (16 layers), 16 to Host (16 layers)
     assert_eq!(parsed.host_ram_mib, Some(720));
     assert_eq!(parsed.phone_battery_pct, Some(86));
     assert_eq!(parsed.phone_temp_c, Some(29.2));
-    assert!(parsed.generated_text.contains("Distributed inference divides LLM layers"));
+    assert!(parsed
+        .generated_text
+        .contains("Distributed inference divides LLM layers"));
 }
 
 #[tokio::test]
@@ -175,7 +187,8 @@ async fn test_preflight_device_disconnected_blocks_feasibility() {
 #[test]
 fn test_runner_error_guidance_mapping() {
     // Test ADB disconnected output guidance mapping
-    let output_adb_missing = "ERROR: No authorized Android device detected via ADB.\nEnsure USB Debugging is ON";
+    let output_adb_missing =
+        "ERROR: No authorized Android device detected via ADB.\nEnsure USB Debugging is ON";
     let mut err_msg = "Unknown error".to_string();
     let mut guidance: Vec<String> = Vec::new();
     for l in output_adb_missing.lines() {
@@ -190,7 +203,8 @@ fn test_runner_error_guidance_mapping() {
     assert!(guidance[0].contains("Connect Samsung Galaxy S25 Ultra"));
 
     // Test RPC server startup bind failure guidance mapping
-    let output_rpc_bind_err = "ERROR: ggml-rpc-server failed to bind or start. Server log:\nAddress already in use";
+    let output_rpc_bind_err =
+        "ERROR: ggml-rpc-server failed to bind or start. Server log:\nAddress already in use";
     let mut rpc_err_msg = "Unknown".to_string();
     let mut rpc_guidance: Vec<String> = Vec::new();
     for l in output_rpc_bind_err.lines() {
@@ -199,7 +213,8 @@ fn test_runner_error_guidance_mapping() {
         }
     }
     if rpc_err_msg.contains("failed to bind") || rpc_err_msg.contains("Address already in use") {
-        rpc_guidance.push("Kill stale ggml-rpc-server instances on device or change RPC port.".into());
+        rpc_guidance
+            .push("Kill stale ggml-rpc-server instances on device or change RPC port.".into());
     } else {
         rpc_guidance.push("Inspect device log: rpc-server-device.log".into());
     }
@@ -216,7 +231,10 @@ fn test_runner_error_guidance_mapping() {
         }
     }
     if gate_err.contains("headroom") || gate_err.contains("Insufficient") {
-        gate_guidance.push("Close phone apps to free up at least 1.5 GB available RAM, or reduce context size.".into());
+        gate_guidance.push(
+            "Close phone apps to free up at least 1.5 GB available RAM, or reduce context size."
+                .into(),
+        );
     }
     assert_eq!(gate_guidance.len(), 1);
     assert!(gate_guidance[0].contains("Close phone apps"));
@@ -251,7 +269,8 @@ Partition assigned to phone: 12 GPU layers (11 blocks + output layer, ~1600 MB t
         Some(31.0),
         "/tmp/host.log",
         "/tmp/device.log",
-    ).expect("Should parse manual split");
+    )
+    .expect("Should parse manual split");
 
     assert_eq!(parsed.host_layers, 20);
     assert_eq!(parsed.worker_layers, 11);
@@ -262,7 +281,9 @@ Partition assigned to phone: 12 GPU layers (11 blocks + output layer, ~1600 MB t
     assert_eq!(parsed.host_ram_mib, Some(1400));
     assert_eq!(parsed.phone_battery_pct, Some(72));
     assert_eq!(parsed.phone_temp_c, Some(31.0));
-    assert!(parsed.generated_text.contains("Manual offload layer test response."));
+    assert!(parsed
+        .generated_text
+        .contains("Manual offload layer test response."));
 }
 
 #[test]
@@ -372,7 +393,11 @@ async fn test_inference_supervisor_preflight_blocks_invalid_model() {
     let res = InferenceSupervisor::run_supervised(opts, tx, cancel_rx).await;
     assert!(res.is_err());
     let (err, _) = res.unwrap_err();
-    assert!(err.contains("Failed to resolve") || err.contains("does not exist") || err.contains("not found"));
+    assert!(
+        err.contains("Failed to resolve")
+            || err.contains("does not exist")
+            || err.contains("not found")
+    );
 }
 
 #[test]
@@ -398,7 +423,8 @@ fn test_parse_llama_output_custom_rpc_port() {
         Some(32.0),
         "host.log",
         "device.log",
-    ).expect("Must parse log with custom RPC port");
+    )
+    .expect("Must parse log with custom RPC port");
 
     assert_eq!(parsed.phone_ram_mib, Some(2450));
     assert_eq!(parsed.host_ram_mib, Some(1200));
@@ -428,7 +454,8 @@ fn test_parse_llama_output_streamed_chunks_extraction() {
         None,
         "host.log",
         "device.log",
-    ).expect("Must extract text from streamed chunks when Parsed message is absent");
+    )
+    .expect("Must extract text from streamed chunks when Parsed message is absent");
 
     assert_eq!(parsed.generated_text, "Distributed computing works.");
     assert_eq!(parsed.prompt_tokens, 10);

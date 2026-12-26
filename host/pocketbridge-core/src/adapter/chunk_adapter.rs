@@ -15,21 +15,31 @@ impl WorkloadAdapter for ChunkTransformAdapter {
     }
 
     fn validate_params(&self, params: &serde_json::Value) -> Result<(), PocketBridgeError> {
-        let _parsed: ChunkTransformParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid ChunkTransformParams: {e}")))?;
+        let _parsed: ChunkTransformParams =
+            serde_json::from_value(params.clone()).map_err(|e| {
+                PocketBridgeError::AdapterError(format!("Invalid ChunkTransformParams: {e}"))
+            })?;
         Ok(())
     }
 
-    fn estimate_payload_sizes(&self, params: &serde_json::Value) -> Result<(usize, usize), PocketBridgeError> {
-        let parsed: ChunkTransformParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid ChunkTransformParams: {e}")))?;
+    fn estimate_payload_sizes(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<(usize, usize), PocketBridgeError> {
+        let parsed: ChunkTransformParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid ChunkTransformParams: {e}"))
+        })?;
         let size = (parsed.record_count as usize) * 8;
         Ok((size, size))
     }
 
-    fn execute_local(&self, params: &serde_json::Value) -> Result<AdapterExecutionResult, PocketBridgeError> {
-        let parsed: ChunkTransformParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid ChunkTransformParams: {e}")))?;
+    fn execute_local(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<AdapterExecutionResult, PocketBridgeError> {
+        let parsed: ChunkTransformParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid ChunkTransformParams: {e}"))
+        })?;
 
         let out = execute_chunk_transform(&parsed);
 

@@ -1,6 +1,4 @@
-use pocketbridge_core::{
-    ChunkTransformParams, JobState, LocalExecutor, RemoteJobClient,
-};
+use pocketbridge_core::{ChunkTransformParams, JobState, LocalExecutor, RemoteJobClient};
 
 mod common;
 
@@ -27,7 +25,9 @@ async fn test_worker_job_lifecycle() {
         return;
     };
 
-    let Some((_guard, mut client_stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some((_guard, mut client_stream)) =
+        common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 

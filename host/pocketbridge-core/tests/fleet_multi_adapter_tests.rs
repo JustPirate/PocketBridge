@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use pocketbridge_core::adapter::{
-    execute_analytics, execute_chunk_transform, execute_image_batch,
-    ChunkTransformParams, DataAnalyticsParams, ImageBatchParams,
-    ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID, IMAGE_BATCH_ADAPTER_ID,
+    execute_analytics, execute_chunk_transform, execute_image_batch, ChunkTransformParams,
+    DataAnalyticsParams, ImageBatchParams, ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID,
+    IMAGE_BATCH_ADAPTER_ID,
 };
 const PRNG_MULTIPLIER: u64 = 0x9E3779B97F4A7C15;
 use pocketbridge_core::fleet::{
@@ -16,7 +16,8 @@ use tokio::sync::Mutex;
 mod common;
 use common::AdbForwardGuard;
 
-async fn setup_two_phone_fleet_or_skip() -> Option<(FleetManager, AdbForwardGuard, AdbForwardGuard)> {
+async fn setup_two_phone_fleet_or_skip() -> Option<(FleetManager, AdbForwardGuard, AdbForwardGuard)>
+{
     let devices = common::require_device_fleet(2).await?;
     let (g1, _s1) = common::connect_phone_worker_or_skip(&devices[0], 9876).await?;
     let (g2, _s2) = common::connect_phone_worker_or_skip(&devices[1], 9876).await?;
@@ -37,10 +38,14 @@ async fn setup_two_phone_fleet_or_skip() -> Option<(FleetManager, AdbForwardGuar
 /// 3. Standalone aggregator `aggregate_chunk_transform_results` succeeds.
 #[tokio::test]
 async fn test_three_node_chunk_transform_prime_and_asymmetric() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     // K=11 chunks with asymmetric partition sizes
-    let chunk_sizes = [700u32, 1300, 500, 2100, 900, 1500, 800, 1200, 600, 1800, 1600];
+    let chunk_sizes = [
+        700u32, 1300, 500, 2100, 900, 1500, 800, 1200, 600, 1800, 1600,
+    ];
     let total_records: u32 = chunk_sizes.iter().sum();
     let seed_base: u64 = 0xABCD_EF01_2345_6789;
     let rounds = 5u32;
@@ -52,7 +57,8 @@ async fn test_three_node_chunk_transform_prime_and_asymmetric() {
     {
         let mut q = queue.lock().await;
         for (i, &size) in chunk_sizes.iter().enumerate() {
-            let chunk_seed = seed_base.wrapping_add(cumulative_offset.wrapping_mul(PRNG_MULTIPLIER));
+            let chunk_seed =
+                seed_base.wrapping_add(cumulative_offset.wrapping_mul(PRNG_MULTIPLIER));
             let p = ChunkTransformParams {
                 record_count: size,
                 rounds,
@@ -70,29 +76,40 @@ async fn test_three_node_chunk_transform_prime_and_asymmetric() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Execution must succeed");
 
     assert_eq!(summary.total_chunks, 11);
     assert_eq!(summary.total_records, total_records as u64);
 
     // 1. Verify 3-node non-zero participation
     assert!(
-        summary.worker_chunk_counts.get("HOST_LOCAL_CPU").copied().unwrap_or(0) > 0,
+        summary
+            .worker_chunk_counts
+            .get("HOST_LOCAL_CPU")
+            .copied()
+            .unwrap_or(0)
+            > 0,
         "HOST_LOCAL_CPU must participate"
     );
     assert!(
-        summary.worker_chunk_counts.get("phone_s25_ultra").copied().unwrap_or(0) > 0,
+        summary
+            .worker_chunk_counts
+            .get("phone_s25_ultra")
+            .copied()
+            .unwrap_or(0)
+            > 0,
         "phone_s25_ultra must participate"
     );
     assert!(
-        summary.worker_chunk_counts.get("phone_s20_fe").copied().unwrap_or(0) > 0,
+        summary
+            .worker_chunk_counts
+            .get("phone_s20_fe")
+            .copied()
+            .unwrap_or(0)
+            > 0,
         "phone_s20_fe must participate"
     );
 
@@ -106,8 +123,9 @@ async fn test_three_node_chunk_transform_prime_and_asymmetric() {
     assert_eq!(summary.combined_sha256, reference.output_sha256);
 
     // 3. Standalone aggregator check
-    let agg_sha = aggregate_chunk_transform_results(&summary.chunk_details, &work_chunks, &global_params)
-        .expect("Standalone chunk transform aggregation must succeed");
+    let agg_sha =
+        aggregate_chunk_transform_results(&summary.chunk_details, &work_chunks, &global_params)
+            .expect("Standalone chunk transform aggregation must succeed");
     assert_eq!(agg_sha, reference.output_sha256);
 }
 
@@ -122,7 +140,9 @@ async fn test_three_node_chunk_transform_prime_and_asymmetric() {
 /// 3. Standalone aggregator `aggregate_image_batch_results` succeeds.
 #[tokio::test]
 async fn test_three_node_image_batch_prime_and_asymmetric() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     // K=7 chunks with asymmetric image counts
     let chunk_counts = [3u32, 5, 2, 7, 1, 4, 6];
@@ -159,22 +179,39 @@ async fn test_three_node_image_batch_prime_and_asymmetric() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Execution must succeed");
 
     assert_eq!(summary.total_chunks, 7);
     assert_eq!(summary.total_records, total_images as u64);
 
     // 1. Verify 3-node non-zero participation
-    assert!(summary.worker_chunk_counts.get("HOST_LOCAL_CPU").copied().unwrap_or(0) > 0);
-    assert!(summary.worker_chunk_counts.get("phone_s25_ultra").copied().unwrap_or(0) > 0);
-    assert!(summary.worker_chunk_counts.get("phone_s20_fe").copied().unwrap_or(0) > 0);
+    assert!(
+        summary
+            .worker_chunk_counts
+            .get("HOST_LOCAL_CPU")
+            .copied()
+            .unwrap_or(0)
+            > 0
+    );
+    assert!(
+        summary
+            .worker_chunk_counts
+            .get("phone_s25_ultra")
+            .copied()
+            .unwrap_or(0)
+            > 0
+    );
+    assert!(
+        summary
+            .worker_chunk_counts
+            .get("phone_s20_fe")
+            .copied()
+            .unwrap_or(0)
+            > 0
+    );
 
     // 2. Bit-for-bit parity against single-worker reference execution
     let global_params = ImageBatchParams {
@@ -189,8 +226,9 @@ async fn test_three_node_image_batch_prime_and_asymmetric() {
     assert_eq!(summary.combined_sha256, ref_sha);
 
     // 3. Standalone aggregator check
-    let agg_sha = aggregate_image_batch_results(&summary.chunk_details, &work_chunks, &global_params)
-        .expect("Standalone image batch aggregation must succeed");
+    let agg_sha =
+        aggregate_image_batch_results(&summary.chunk_details, &work_chunks, &global_params)
+            .expect("Standalone image batch aggregation must succeed");
     assert_eq!(agg_sha, ref_sha);
 }
 
@@ -204,7 +242,10 @@ async fn test_three_node_image_batch_operations_parity() {
     let operations = ["downscale_half", "box_blur_3x3"];
 
     for op in operations {
-        let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+        let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await
+        else {
+            return;
+        };
 
         let chunk_counts = [2u32, 5, 3, 4, 1, 6];
         let total_images: u32 = chunk_counts.iter().sum();
@@ -260,11 +301,18 @@ async fn test_three_node_image_batch_operations_parity() {
             start_image_index: 0,
         };
         let (ref_sha, _) = execute_image_batch(&global_params);
-        assert_eq!(summary.combined_sha256, ref_sha, "Combined SHA must match reference for {op}");
+        assert_eq!(
+            summary.combined_sha256, ref_sha,
+            "Combined SHA must match reference for {op}"
+        );
 
-        let agg_sha = aggregate_image_batch_results(&summary.chunk_details, &work_chunks, &global_params)
-            .expect("Standalone aggregation must succeed");
-        assert_eq!(agg_sha, ref_sha, "Aggregator SHA must match reference for {op}");
+        let agg_sha =
+            aggregate_image_batch_results(&summary.chunk_details, &work_chunks, &global_params)
+                .expect("Standalone aggregation must succeed");
+        assert_eq!(
+            agg_sha, ref_sha,
+            "Aggregator SHA must match reference for {op}"
+        );
     }
 }
 
@@ -279,10 +327,14 @@ async fn test_three_node_image_batch_operations_parity() {
 /// 3. Standalone aggregator `aggregate_data_analytics_results` succeeds.
 #[tokio::test]
 async fn test_three_node_data_analytics_prime_and_asymmetric() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     // K=13 chunks with asymmetric record counts
-    let chunk_sizes = [1500u32, 3200, 1100, 2400, 800, 4000, 1900, 2800, 1300, 3500, 900, 2100, 2500];
+    let chunk_sizes = [
+        1500u32, 3200, 1100, 2400, 800, 4000, 1900, 2800, 1300, 3500, 900, 2100, 2500,
+    ];
     let total_records: u32 = chunk_sizes.iter().sum();
     let seed = 0xDEAD_BEEF_CAFE_0001;
     let filter_min = 0i64;
@@ -314,22 +366,39 @@ async fn test_three_node_data_analytics_prime_and_asymmetric() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Execution must succeed");
 
     assert_eq!(summary.total_chunks, 13);
     assert_eq!(summary.total_records, total_records as u64);
 
     // 1. Verify 3-node non-zero participation
-    assert!(summary.worker_chunk_counts.get("HOST_LOCAL_CPU").copied().unwrap_or(0) > 0);
-    assert!(summary.worker_chunk_counts.get("phone_s25_ultra").copied().unwrap_or(0) > 0);
-    assert!(summary.worker_chunk_counts.get("phone_s20_fe").copied().unwrap_or(0) > 0);
+    assert!(
+        summary
+            .worker_chunk_counts
+            .get("HOST_LOCAL_CPU")
+            .copied()
+            .unwrap_or(0)
+            > 0
+    );
+    assert!(
+        summary
+            .worker_chunk_counts
+            .get("phone_s25_ultra")
+            .copied()
+            .unwrap_or(0)
+            > 0
+    );
+    assert!(
+        summary
+            .worker_chunk_counts
+            .get("phone_s20_fe")
+            .copied()
+            .unwrap_or(0)
+            > 0
+    );
 
     // 2. Single-worker reference execution
     let global_params = DataAnalyticsParams {
@@ -344,12 +413,9 @@ async fn test_three_node_data_analytics_prime_and_asymmetric() {
     assert_eq!(summary.combined_sha256, ref_sha);
 
     // 3. Standalone aggregator check verifying triple parity (SHA-256, passed count, XOR accumulator)
-    let (agg_sha, agg_passed, agg_xor) = aggregate_data_analytics_results(
-        &summary.chunk_details,
-        &work_chunks,
-        &global_params,
-    )
-    .expect("Standalone data analytics aggregation must succeed");
+    let (agg_sha, agg_passed, agg_xor) =
+        aggregate_data_analytics_results(&summary.chunk_details, &work_chunks, &global_params)
+            .expect("Standalone data analytics aggregation must succeed");
 
     assert_eq!(agg_sha, ref_sha, "SHA-256 digest parity failed");
     assert_eq!(agg_passed, ref_passed, "Total passed records parity failed");
@@ -363,7 +429,9 @@ async fn test_three_node_data_analytics_prime_and_asymmetric() {
 /// T5.1: Boundary test with K=1 single chunk for all three adapters.
 #[tokio::test]
 async fn test_boundary_single_chunk_all_adapters() {
-    let Some((_fleet, guard_s25, guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((_fleet, guard_s25, guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
     let port_s25 = guard_s25.local_port;
     let port_s20 = guard_s20.local_port;
 
@@ -382,9 +450,14 @@ async fn test_boundary_single_chunk_all_adapters() {
         let work = WorkChunk::new(0, ADAPTER_ID, serde_json::to_value(&p).unwrap(), 1000);
         queue.lock().await.push_chunk(work.clone());
 
-        let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-            .await
-            .unwrap();
+        let summary = FleetCoordinator::execute_distributed_with_host(
+            &mut fleet,
+            queue,
+            true,
+            |_d, _t, _m| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(summary.total_chunks, 1);
         let ref_out = execute_chunk_transform(&p);
         assert_eq!(summary.combined_sha256, ref_out.output_sha256);
@@ -409,12 +482,22 @@ async fn test_boundary_single_chunk_all_adapters() {
             operation: "grayscale_invert".to_string(),
             start_image_index: 0,
         };
-        let work = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p).unwrap(), 5);
+        let work = WorkChunk::new(
+            0,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p).unwrap(),
+            5,
+        );
         queue.lock().await.push_chunk(work.clone());
 
-        let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-            .await
-            .unwrap();
+        let summary = FleetCoordinator::execute_distributed_with_host(
+            &mut fleet,
+            queue,
+            true,
+            |_d, _t, _m| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(summary.total_chunks, 1);
         let (ref_sha, _) = execute_image_batch(&p);
         assert_eq!(summary.combined_sha256, ref_sha);
@@ -438,12 +521,22 @@ async fn test_boundary_single_chunk_all_adapters() {
             filter_max: 500_000_000_000,
             start_index: 0,
         };
-        let work = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p).unwrap(), 2000);
+        let work = WorkChunk::new(
+            0,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p).unwrap(),
+            2000,
+        );
         queue.lock().await.push_chunk(work.clone());
 
-        let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-            .await
-            .unwrap();
+        let summary = FleetCoordinator::execute_distributed_with_host(
+            &mut fleet,
+            queue,
+            true,
+            |_d, _t, _m| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(summary.total_chunks, 1);
         let (ref_sha, ref_passed, ref_xor) = execute_analytics(&p);
         assert_eq!(summary.combined_sha256, ref_sha);
@@ -458,7 +551,9 @@ async fn test_boundary_single_chunk_all_adapters() {
 /// T5.2: Boundary test with K=24 micro-chunks for all three adapters.
 #[tokio::test]
 async fn test_boundary_micro_chunks_all_adapters() {
-    let Some((_fleet, guard_s25, guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((_fleet, guard_s25, guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
     let port_s25 = guard_s25.local_port;
     let port_s20 = guard_s20.local_port;
 
@@ -484,15 +579,25 @@ async fn test_boundary_micro_chunks_all_adapters() {
                     rounds,
                     seed: seed_base.wrapping_add(offset.wrapping_mul(PRNG_MULTIPLIER)),
                 };
-                let wc = WorkChunk::new(i as u32, ADAPTER_ID, serde_json::to_value(&p).unwrap(), per_chunk as u64);
+                let wc = WorkChunk::new(
+                    i as u32,
+                    ADAPTER_ID,
+                    serde_json::to_value(&p).unwrap(),
+                    per_chunk as u64,
+                );
                 work_chunks.push(wc.clone());
                 q.push_chunk(wc);
             }
         }
 
-        let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-            .await
-            .unwrap();
+        let summary = FleetCoordinator::execute_distributed_with_host(
+            &mut fleet,
+            queue,
+            true,
+            |_d, _t, _m| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(summary.total_chunks, 24);
         assert_eq!(summary.total_records, 2400);
 
@@ -504,7 +609,8 @@ async fn test_boundary_micro_chunks_all_adapters() {
         let ref_out = execute_chunk_transform(&global_p);
         assert_eq!(summary.combined_sha256, ref_out.output_sha256);
         assert_eq!(
-            aggregate_chunk_transform_results(&summary.chunk_details, &work_chunks, &global_p).unwrap(),
+            aggregate_chunk_transform_results(&summary.chunk_details, &work_chunks, &global_p)
+                .unwrap(),
             ref_out.output_sha256
         );
     }
@@ -530,15 +636,25 @@ async fn test_boundary_micro_chunks_all_adapters() {
                     operation: "box_blur_3x3".to_string(),
                     start_image_index: i as u32,
                 };
-                let wc = WorkChunk::new(i as u32, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p).unwrap(), 1);
+                let wc = WorkChunk::new(
+                    i as u32,
+                    IMAGE_BATCH_ADAPTER_ID,
+                    serde_json::to_value(&p).unwrap(),
+                    1,
+                );
                 work_chunks.push(wc.clone());
                 q.push_chunk(wc);
             }
         }
 
-        let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-            .await
-            .unwrap();
+        let summary = FleetCoordinator::execute_distributed_with_host(
+            &mut fleet,
+            queue,
+            true,
+            |_d, _t, _m| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(summary.total_chunks, 24);
 
         let global_p = ImageBatchParams {
@@ -578,15 +694,25 @@ async fn test_boundary_micro_chunks_all_adapters() {
                     filter_max: 500_000_000_000,
                     start_index: (i as u64) * (per_chunk as u64),
                 };
-                let wc = WorkChunk::new(i as u32, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p).unwrap(), per_chunk as u64);
+                let wc = WorkChunk::new(
+                    i as u32,
+                    DATA_ANALYTICS_ADAPTER_ID,
+                    serde_json::to_value(&p).unwrap(),
+                    per_chunk as u64,
+                );
                 work_chunks.push(wc.clone());
                 q.push_chunk(wc);
             }
         }
 
-        let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-            .await
-            .unwrap();
+        let summary = FleetCoordinator::execute_distributed_with_host(
+            &mut fleet,
+            queue,
+            true,
+            |_d, _t, _m| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(summary.total_chunks, 24);
 
         let global_p = DataAnalyticsParams {
@@ -599,7 +725,8 @@ async fn test_boundary_micro_chunks_all_adapters() {
         let (ref_sha, ref_passed, ref_xor) = execute_analytics(&global_p);
         assert_eq!(summary.combined_sha256, ref_sha);
         let (agg_sha, agg_passed, agg_xor) =
-            aggregate_data_analytics_results(&summary.chunk_details, &work_chunks, &global_p).unwrap();
+            aggregate_data_analytics_results(&summary.chunk_details, &work_chunks, &global_p)
+                .unwrap();
         assert_eq!(agg_sha, ref_sha);
         assert_eq!(agg_passed, ref_passed);
         assert_eq!(agg_xor, ref_xor);
@@ -624,9 +751,20 @@ fn test_adversarial_tampering_rejection_all_adapters() {
         let _ref_out = execute_chunk_transform(&p);
 
         // Bogus SHA-256
-        let bad_chunk = ChunkResult::new("j", 0, 1, "bad-worker".to_string(), "bad_sha_hash_value", 10.0, 1000);
+        let bad_chunk = ChunkResult::new(
+            "j",
+            0,
+            1,
+            "bad-worker".to_string(),
+            "bad_sha_hash_value",
+            10.0,
+            1000,
+        );
         let err = aggregate_chunk_transform_results(&[bad_chunk], &[wc], &p).unwrap_err();
-        assert!(matches!(err, AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. }));
+        assert!(matches!(
+            err,
+            AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. }
+        ));
     }
 
     // 2. Image batch tampering
@@ -639,12 +777,28 @@ fn test_adversarial_tampering_rejection_all_adapters() {
             operation: "grayscale_invert".to_string(),
             start_image_index: 0,
         };
-        let wc = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p).unwrap(), 4);
+        let wc = WorkChunk::new(
+            0,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p).unwrap(),
+            4,
+        );
 
         // Bogus SHA-256
-        let bad_chunk = ChunkResult::new("j", 0, 1, "bad-worker".to_string(), "corrupted_sha_digest", 10.0, 4);
+        let bad_chunk = ChunkResult::new(
+            "j",
+            0,
+            1,
+            "bad-worker".to_string(),
+            "corrupted_sha_digest",
+            10.0,
+            4,
+        );
         let err = aggregate_image_batch_results(&[bad_chunk], &[wc], &p).unwrap_err();
-        assert!(matches!(err, AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. }));
+        assert!(matches!(
+            err,
+            AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. }
+        ));
     }
 
     // 3. Data analytics tampering
@@ -656,12 +810,28 @@ fn test_adversarial_tampering_rejection_all_adapters() {
             filter_max: 500_000_000_000,
             start_index: 0,
         };
-        let wc = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p).unwrap(), 2000);
+        let wc = WorkChunk::new(
+            0,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p).unwrap(),
+            2000,
+        );
 
         // Bogus SHA-256
-        let bad_chunk = ChunkResult::new("j", 0, 1, "bad-worker".to_string(), "111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000", 10.0, 2000);
+        let bad_chunk = ChunkResult::new(
+            "j",
+            0,
+            1,
+            "bad-worker".to_string(),
+            "111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000",
+            10.0,
+            2000,
+        );
         let err = aggregate_data_analytics_results(&[bad_chunk], &[wc], &p).unwrap_err();
-        assert!(matches!(err, AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. }));
+        assert!(matches!(
+            err,
+            AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. }
+        ));
     }
 }
 
@@ -681,37 +851,96 @@ fn test_adversarial_reordering_and_missing_chunks() {
         start_image_index: 0,
     };
 
-    let p0 = ImageBatchParams { image_count: 2, start_image_index: 0, ..p.clone() };
-    let p1 = ImageBatchParams { image_count: 2, start_image_index: 2, ..p.clone() };
-    let p2 = ImageBatchParams { image_count: 2, start_image_index: 4, ..p.clone() };
+    let p0 = ImageBatchParams {
+        image_count: 2,
+        start_image_index: 0,
+        ..p.clone()
+    };
+    let p1 = ImageBatchParams {
+        image_count: 2,
+        start_image_index: 2,
+        ..p.clone()
+    };
+    let p2 = ImageBatchParams {
+        image_count: 2,
+        start_image_index: 4,
+        ..p.clone()
+    };
 
     let (sha0, _) = execute_image_batch(&p0);
     let (sha1, _) = execute_image_batch(&p1);
     let (sha2, _) = execute_image_batch(&p2);
 
-    let wc0 = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 2);
-    let wc1 = WorkChunk::new(1, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 2);
-    let wc2 = WorkChunk::new(2, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p2).unwrap(), 2);
+    let wc0 = WorkChunk::new(
+        0,
+        IMAGE_BATCH_ADAPTER_ID,
+        serde_json::to_value(&p0).unwrap(),
+        2,
+    );
+    let wc1 = WorkChunk::new(
+        1,
+        IMAGE_BATCH_ADAPTER_ID,
+        serde_json::to_value(&p1).unwrap(),
+        2,
+    );
+    let wc2 = WorkChunk::new(
+        2,
+        IMAGE_BATCH_ADAPTER_ID,
+        serde_json::to_value(&p2).unwrap(),
+        2,
+    );
 
     let res0 = ChunkResult::new("j", 0, 1, "w1", &sha0, 5.0, 2);
     let res1 = ChunkResult::new("j", 1, 1, "w2", &sha1, 5.0, 2);
     let res2 = ChunkResult::new("j", 2, 1, "w3", &sha2, 5.0, 2);
 
     // 1. Missing chunk 0
-    let err_missing_0 = aggregate_image_batch_results(&[res1.clone(), res2.clone()], &[wc0.clone(), wc1.clone(), wc2.clone()], &p).unwrap_err();
-    assert!(matches!(err_missing_0, AggregationError::MissingChunk { expected: 0 }));
+    let err_missing_0 = aggregate_image_batch_results(
+        &[res1.clone(), res2.clone()],
+        &[wc0.clone(), wc1.clone(), wc2.clone()],
+        &p,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err_missing_0,
+        AggregationError::MissingChunk { expected: 0 }
+    ));
 
     // 2. Missing middle chunk 1
-    let err_missing_1 = aggregate_image_batch_results(&[res0.clone(), res2.clone()], &[wc0.clone(), wc1.clone(), wc2.clone()], &p).unwrap_err();
-    assert!(matches!(err_missing_1, AggregationError::MissingChunk { expected: 1 }));
+    let err_missing_1 = aggregate_image_batch_results(
+        &[res0.clone(), res2.clone()],
+        &[wc0.clone(), wc1.clone(), wc2.clone()],
+        &p,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err_missing_1,
+        AggregationError::MissingChunk { expected: 1 }
+    ));
 
     // 3. Missing tail chunk 2
-    let err_missing_2 = aggregate_image_batch_results(&[res0.clone(), res1.clone()], &[wc0.clone(), wc1.clone(), wc2.clone()], &p).unwrap_err();
-    assert!(matches!(err_missing_2, AggregationError::MissingChunk { expected: 2 }));
+    let err_missing_2 = aggregate_image_batch_results(
+        &[res0.clone(), res1.clone()],
+        &[wc0.clone(), wc1.clone(), wc2.clone()],
+        &p,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err_missing_2,
+        AggregationError::MissingChunk { expected: 2 }
+    ));
 
     // 4. Duplicate chunk
-    let err_dup = aggregate_image_batch_results(&[res0.clone(), res1.clone(), res1.clone()], &[wc0.clone(), wc1.clone()], &p).unwrap_err();
-    assert!(matches!(err_dup, AggregationError::DuplicateChunk { chunk_id: 1 }));
+    let err_dup = aggregate_image_batch_results(
+        &[res0.clone(), res1.clone(), res1.clone()],
+        &[wc0.clone(), wc1.clone()],
+        &p,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err_dup,
+        AggregationError::DuplicateChunk { chunk_id: 1 }
+    ));
 }
 
 // ============================================================================
@@ -731,21 +960,42 @@ fn test_adversarial_parameter_discontinuity() {
             operation: "downscale_half".to_string(),
             start_image_index: 0,
         };
-        let p0 = ImageBatchParams { image_count: 3, start_image_index: 0, ..p_global.clone() };
+        let p0 = ImageBatchParams {
+            image_count: 3,
+            start_image_index: 0,
+            ..p_global.clone()
+        };
         // Gap: start_image_index should be 3, but is 4!
-        let p1_bad = ImageBatchParams { image_count: 3, start_image_index: 4, ..p_global.clone() };
+        let p1_bad = ImageBatchParams {
+            image_count: 3,
+            start_image_index: 4,
+            ..p_global.clone()
+        };
 
         let (sha0, _) = execute_image_batch(&p0);
         let (sha1, _) = execute_image_batch(&p1_bad);
 
-        let wc0 = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 3);
-        let wc1 = WorkChunk::new(1, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p1_bad).unwrap(), 3);
+        let wc0 = WorkChunk::new(
+            0,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            3,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p1_bad).unwrap(),
+            3,
+        );
 
         let res0 = ChunkResult::new("j", 0, 1, "w1", &sha0, 5.0, 3);
         let res1 = ChunkResult::new("j", 1, 1, "w2", &sha1, 5.0, 3);
 
         let err = aggregate_image_batch_results(&[res0, res1], &[wc0, wc1], &p_global).unwrap_err();
-        assert!(matches!(err, AggregationError::ParameterContinuityViolation { chunk_id: 1, .. }));
+        assert!(matches!(
+            err,
+            AggregationError::ParameterContinuityViolation { chunk_id: 1, .. }
+        ));
     }
 
     // 2. Data analytics overlap
@@ -757,21 +1007,43 @@ fn test_adversarial_parameter_discontinuity() {
             filter_max: 500_000_000_000,
             start_index: 0,
         };
-        let p0 = DataAnalyticsParams { record_count: 1000, start_index: 0, ..p_global.clone() };
+        let p0 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 0,
+            ..p_global.clone()
+        };
         // Overlap: start_index should be 1000, but is 500!
-        let p1_bad = DataAnalyticsParams { record_count: 1000, start_index: 500, ..p_global.clone() };
+        let p1_bad = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 500,
+            ..p_global.clone()
+        };
 
         let (sha0, _, _) = execute_analytics(&p0);
         let (sha1, _, _) = execute_analytics(&p1_bad);
 
-        let wc0 = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 1000);
-        let wc1 = WorkChunk::new(1, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p1_bad).unwrap(), 1000);
+        let wc0 = WorkChunk::new(
+            0,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            1000,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p1_bad).unwrap(),
+            1000,
+        );
 
         let res0 = ChunkResult::new("j", 0, 1, "w1", &sha0, 5.0, 1000);
         let res1 = ChunkResult::new("j", 1, 1, "w2", &sha1, 5.0, 1000);
 
-        let err = aggregate_data_analytics_results(&[res0, res1], &[wc0, wc1], &p_global).unwrap_err();
-        assert!(matches!(err, AggregationError::ParameterContinuityViolation { chunk_id: 1, .. }));
+        let err =
+            aggregate_data_analytics_results(&[res0, res1], &[wc0, wc1], &p_global).unwrap_err();
+        assert!(matches!(
+            err,
+            AggregationError::ParameterContinuityViolation { chunk_id: 1, .. }
+        ));
     }
 }
 
@@ -792,21 +1064,43 @@ fn test_adversarial_dimension_and_filter_mismatch() {
             operation: "box_blur_3x3".to_string(),
             start_image_index: 0,
         };
-        let p0 = ImageBatchParams { image_count: 2, start_image_index: 0, ..p_global.clone() };
+        let p0 = ImageBatchParams {
+            image_count: 2,
+            start_image_index: 0,
+            ..p_global.clone()
+        };
         // Mismatch: width is 64 instead of 32
-        let p1_bad = ImageBatchParams { image_count: 2, width: 64, start_image_index: 2, ..p_global.clone() };
+        let p1_bad = ImageBatchParams {
+            image_count: 2,
+            width: 64,
+            start_image_index: 2,
+            ..p_global.clone()
+        };
 
         let (sha0, _) = execute_image_batch(&p0);
         let (sha1, _) = execute_image_batch(&p1_bad);
 
-        let wc0 = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 2);
-        let wc1 = WorkChunk::new(1, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p1_bad).unwrap(), 2);
+        let wc0 = WorkChunk::new(
+            0,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            2,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p1_bad).unwrap(),
+            2,
+        );
 
         let res0 = ChunkResult::new("j", 0, 1, "w1", &sha0, 5.0, 2);
         let res1 = ChunkResult::new("j", 1, 1, "w2", &sha1, 5.0, 2);
 
         let err = aggregate_image_batch_results(&[res0, res1], &[wc0, wc1], &p_global).unwrap_err();
-        assert!(matches!(err, AggregationError::ParameterMismatch { chunk_id: 1, .. }));
+        assert!(matches!(
+            err,
+            AggregationError::ParameterMismatch { chunk_id: 1, .. }
+        ));
     }
 
     // 2. Data analytics filter range mismatch
@@ -818,21 +1112,44 @@ fn test_adversarial_dimension_and_filter_mismatch() {
             filter_max: 500_000_000_000,
             start_index: 0,
         };
-        let p0 = DataAnalyticsParams { record_count: 1000, start_index: 0, ..p_global.clone() };
+        let p0 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 0,
+            ..p_global.clone()
+        };
         // Mismatch: filter_max is different
-        let p1_bad = DataAnalyticsParams { record_count: 1000, filter_max: 999, start_index: 1000, ..p_global.clone() };
+        let p1_bad = DataAnalyticsParams {
+            record_count: 1000,
+            filter_max: 999,
+            start_index: 1000,
+            ..p_global.clone()
+        };
 
         let (sha0, _, _) = execute_analytics(&p0);
         let (sha1, _, _) = execute_analytics(&p1_bad);
 
-        let wc0 = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 1000);
-        let wc1 = WorkChunk::new(1, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p1_bad).unwrap(), 1000);
+        let wc0 = WorkChunk::new(
+            0,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            1000,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p1_bad).unwrap(),
+            1000,
+        );
 
         let res0 = ChunkResult::new("j", 0, 1, "w1", &sha0, 5.0, 1000);
         let res1 = ChunkResult::new("j", 1, 1, "w2", &sha1, 5.0, 1000);
 
-        let err = aggregate_data_analytics_results(&[res0, res1], &[wc0, wc1], &p_global).unwrap_err();
-        assert!(matches!(err, AggregationError::ParameterMismatch { chunk_id: 1, .. }));
+        let err =
+            aggregate_data_analytics_results(&[res0, res1], &[wc0, wc1], &p_global).unwrap_err();
+        assert!(matches!(
+            err,
+            AggregationError::ParameterMismatch { chunk_id: 1, .. }
+        ));
     }
 }
 
@@ -856,7 +1173,10 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
             start_image_index: 12_000_000,
         };
         let (sha_large, bytes_large) = execute_image_batch(&p_large);
-        assert!(!sha_large.is_empty(), "Large offset execution must produce valid SHA");
+        assert!(
+            !sha_large.is_empty(),
+            "Large offset execution must produce valid SHA"
+        );
         assert_eq!(bytes_large, 2 * 32 * 32 * 3);
     }
 
@@ -875,7 +1195,9 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
         let p1 = ChunkTransformParams {
             record_count: 1000,
             rounds: p_global.rounds,
-            seed: p_global.seed.wrapping_add(1000u64.wrapping_mul(PRNG_MULTIPLIER)),
+            seed: p_global
+                .seed
+                .wrapping_add(1000u64.wrapping_mul(PRNG_MULTIPLIER)),
         };
 
         let wc0 = WorkChunk::new(0, ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 1000);
@@ -891,13 +1213,44 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
         q_honest.push_chunk(wc1.clone());
 
         let (stolen0, att0) = q_honest.steal_next("worker1").unwrap();
-        q_honest.commit_chunk(stolen0.chunk_id, att0, ChunkResult::new("job-ct-honest", 0, att0, "worker1", &out0.output_sha256, 5.0, 1000)).unwrap();
+        q_honest
+            .commit_chunk(
+                stolen0.chunk_id,
+                att0,
+                ChunkResult::new(
+                    "job-ct-honest",
+                    0,
+                    att0,
+                    "worker1",
+                    &out0.output_sha256,
+                    5.0,
+                    1000,
+                ),
+            )
+            .unwrap();
 
         let (stolen1, att1) = q_honest.steal_next("worker2").unwrap();
-        q_honest.commit_chunk(stolen1.chunk_id, att1, ChunkResult::new("job-ct-honest", 1, att1, "worker2", &out1.output_sha256, 5.0, 1000)).unwrap();
+        q_honest
+            .commit_chunk(
+                stolen1.chunk_id,
+                att1,
+                ChunkResult::new(
+                    "job-ct-honest",
+                    1,
+                    att1,
+                    "worker2",
+                    &out1.output_sha256,
+                    5.0,
+                    1000,
+                ),
+            )
+            .unwrap();
 
         let summary_honest = q_honest.aggregate_results(10.0);
-        assert_eq!(summary_honest.combined_sha256, out_ref.output_sha256, "Honest queue must yield reference SHA");
+        assert_eq!(
+            summary_honest.combined_sha256, out_ref.output_sha256,
+            "Honest queue must yield reference SHA"
+        );
 
         // Adversarial queue with corrupted output_sha256 on chunk 1
         let mut q_bad = FleetWorkQueue::with_job_id("job-ct-bad");
@@ -905,10 +1258,38 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
         q_bad.push_chunk(wc1.clone());
 
         let (stolen0, att0) = q_bad.steal_next("worker1").unwrap();
-        q_bad.commit_chunk(stolen0.chunk_id, att0, ChunkResult::new("job-ct-bad", 0, att0, "worker1", &out0.output_sha256, 5.0, 1000)).unwrap();
+        q_bad
+            .commit_chunk(
+                stolen0.chunk_id,
+                att0,
+                ChunkResult::new(
+                    "job-ct-bad",
+                    0,
+                    att0,
+                    "worker1",
+                    &out0.output_sha256,
+                    5.0,
+                    1000,
+                ),
+            )
+            .unwrap();
 
         let (stolen1, att1) = q_bad.steal_next("attacker").unwrap();
-        q_bad.commit_chunk(stolen1.chunk_id, att1, ChunkResult::new("job-ct-bad", 1, att1, "attacker", "0000000000000000000000000000000000000000000000000000000000000000", 5.0, 1000)).unwrap();
+        q_bad
+            .commit_chunk(
+                stolen1.chunk_id,
+                att1,
+                ChunkResult::new(
+                    "job-ct-bad",
+                    1,
+                    att1,
+                    "attacker",
+                    "0000000000000000000000000000000000000000000000000000000000000000",
+                    5.0,
+                    1000,
+                ),
+            )
+            .unwrap();
 
         let summary_bad = q_bad.aggregate_results(10.0);
         assert_ne!(
@@ -927,11 +1308,29 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
             operation: "grayscale_invert".to_string(),
             start_image_index: 0,
         };
-        let p0 = ImageBatchParams { image_count: 2, start_image_index: 0, ..p_global.clone() };
-        let p1 = ImageBatchParams { image_count: 2, start_image_index: 2, ..p_global.clone() };
+        let p0 = ImageBatchParams {
+            image_count: 2,
+            start_image_index: 0,
+            ..p_global.clone()
+        };
+        let p1 = ImageBatchParams {
+            image_count: 2,
+            start_image_index: 2,
+            ..p_global.clone()
+        };
 
-        let wc0 = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 2);
-        let wc1 = WorkChunk::new(1, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 2);
+        let wc0 = WorkChunk::new(
+            0,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            2,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p1).unwrap(),
+            2,
+        );
 
         let (sha0, _) = execute_image_batch(&p0);
         let (sha1, _) = execute_image_batch(&p1);
@@ -943,13 +1342,28 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
         q_honest.push_chunk(wc1.clone());
 
         let (stolen0, att0) = q_honest.steal_next("worker1").unwrap();
-        q_honest.commit_chunk(stolen0.chunk_id, att0, ChunkResult::new("job-ib-honest", 0, att0, "worker1", &sha0, 5.0, 2)).unwrap();
+        q_honest
+            .commit_chunk(
+                stolen0.chunk_id,
+                att0,
+                ChunkResult::new("job-ib-honest", 0, att0, "worker1", &sha0, 5.0, 2),
+            )
+            .unwrap();
 
         let (stolen1, att1) = q_honest.steal_next("worker2").unwrap();
-        q_honest.commit_chunk(stolen1.chunk_id, att1, ChunkResult::new("job-ib-honest", 1, att1, "worker2", &sha1, 5.0, 2)).unwrap();
+        q_honest
+            .commit_chunk(
+                stolen1.chunk_id,
+                att1,
+                ChunkResult::new("job-ib-honest", 1, att1, "worker2", &sha1, 5.0, 2),
+            )
+            .unwrap();
 
         let summary_honest = q_honest.aggregate_results(10.0);
-        assert_eq!(summary_honest.combined_sha256, ref_sha, "Honest queue must yield reference SHA");
+        assert_eq!(
+            summary_honest.combined_sha256, ref_sha,
+            "Honest queue must yield reference SHA"
+        );
 
         // Adversarial queue with corrupted output_sha256
         let mut q_bad = FleetWorkQueue::with_job_id("job-ib-bad");
@@ -957,10 +1371,30 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
         q_bad.push_chunk(wc1.clone());
 
         let (stolen0, att0) = q_bad.steal_next("worker1").unwrap();
-        q_bad.commit_chunk(stolen0.chunk_id, att0, ChunkResult::new("job-ib-bad", 0, att0, "worker1", &sha0, 5.0, 2)).unwrap();
+        q_bad
+            .commit_chunk(
+                stolen0.chunk_id,
+                att0,
+                ChunkResult::new("job-ib-bad", 0, att0, "worker1", &sha0, 5.0, 2),
+            )
+            .unwrap();
 
         let (stolen1, att1) = q_bad.steal_next("attacker").unwrap();
-        q_bad.commit_chunk(stolen1.chunk_id, att1, ChunkResult::new("job-ib-bad", 1, att1, "attacker", "deadbeefcafebabe0000111122223333444455556666777788889999aaaabbbb", 5.0, 2)).unwrap();
+        q_bad
+            .commit_chunk(
+                stolen1.chunk_id,
+                att1,
+                ChunkResult::new(
+                    "job-ib-bad",
+                    1,
+                    att1,
+                    "attacker",
+                    "deadbeefcafebabe0000111122223333444455556666777788889999aaaabbbb",
+                    5.0,
+                    2,
+                ),
+            )
+            .unwrap();
 
         let summary_bad = q_bad.aggregate_results(10.0);
         assert_ne!(
@@ -978,11 +1412,29 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
             filter_max: 500_000_000_000,
             start_index: 0,
         };
-        let p0 = DataAnalyticsParams { record_count: 1000, start_index: 0, ..p_global.clone() };
-        let p1 = DataAnalyticsParams { record_count: 1000, start_index: 1000, ..p_global.clone() };
+        let p0 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 0,
+            ..p_global.clone()
+        };
+        let p1 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 1000,
+            ..p_global.clone()
+        };
 
-        let wc0 = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 1000);
-        let wc1 = WorkChunk::new(1, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 1000);
+        let wc0 = WorkChunk::new(
+            0,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            1000,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p1).unwrap(),
+            1000,
+        );
 
         let (sha0, _, _) = execute_analytics(&p0);
         let (sha1, _, _) = execute_analytics(&p1);
@@ -994,13 +1446,28 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
         q_honest.push_chunk(wc1.clone());
 
         let (stolen0, att0) = q_honest.steal_next("worker1").unwrap();
-        q_honest.commit_chunk(stolen0.chunk_id, att0, ChunkResult::new("job-da-honest", 0, att0, "worker1", &sha0, 5.0, 1000)).unwrap();
+        q_honest
+            .commit_chunk(
+                stolen0.chunk_id,
+                att0,
+                ChunkResult::new("job-da-honest", 0, att0, "worker1", &sha0, 5.0, 1000),
+            )
+            .unwrap();
 
         let (stolen1, att1) = q_honest.steal_next("worker2").unwrap();
-        q_honest.commit_chunk(stolen1.chunk_id, att1, ChunkResult::new("job-da-honest", 1, att1, "worker2", &sha1, 5.0, 1000)).unwrap();
+        q_honest
+            .commit_chunk(
+                stolen1.chunk_id,
+                att1,
+                ChunkResult::new("job-da-honest", 1, att1, "worker2", &sha1, 5.0, 1000),
+            )
+            .unwrap();
 
         let summary_honest = q_honest.aggregate_results(10.0);
-        assert_eq!(summary_honest.combined_sha256, ref_sha, "Honest queue must yield reference SHA");
+        assert_eq!(
+            summary_honest.combined_sha256, ref_sha,
+            "Honest queue must yield reference SHA"
+        );
 
         // Adversarial queue with corrupted output_sha256
         let mut q_bad = FleetWorkQueue::with_job_id("job-da-bad");
@@ -1008,10 +1475,30 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
         q_bad.push_chunk(wc1.clone());
 
         let (stolen0, att0) = q_bad.steal_next("worker1").unwrap();
-        q_bad.commit_chunk(stolen0.chunk_id, att0, ChunkResult::new("job-da-bad", 0, att0, "worker1", &sha0, 5.0, 1000)).unwrap();
+        q_bad
+            .commit_chunk(
+                stolen0.chunk_id,
+                att0,
+                ChunkResult::new("job-da-bad", 0, att0, "worker1", &sha0, 5.0, 1000),
+            )
+            .unwrap();
 
         let (stolen1, att1) = q_bad.steal_next("attacker").unwrap();
-        q_bad.commit_chunk(stolen1.chunk_id, att1, ChunkResult::new("job-da-bad", 1, att1, "attacker", "bad_hash_for_analytics", 5.0, 1000)).unwrap();
+        q_bad
+            .commit_chunk(
+                stolen1.chunk_id,
+                att1,
+                ChunkResult::new(
+                    "job-da-bad",
+                    1,
+                    att1,
+                    "attacker",
+                    "bad_hash_for_analytics",
+                    5.0,
+                    1000,
+                ),
+            )
+            .unwrap();
 
         let summary_bad = q_bad.aggregate_results(10.0);
         assert_ne!(
@@ -1020,4 +1507,3 @@ fn test_adversarial_queue_aggregate_chunk_integrity_and_large_offset() {
         );
     }
 }
-

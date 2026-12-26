@@ -12,7 +12,11 @@ fn test_probe_usb_devices() {
             dev.address()
         );
         if desc.vendor_id() == 0x04e8 || desc.vendor_id() == 0x18d1 {
-            println!("  Found Android candidate: {:04x}:{:04x}", desc.vendor_id(), desc.product_id());
+            println!(
+                "  Found Android candidate: {:04x}:{:04x}",
+                desc.vendor_id(),
+                desc.product_id()
+            );
             match dev.open() {
                 Ok(handle) => {
                     println!("  Successfully opened device handle!");

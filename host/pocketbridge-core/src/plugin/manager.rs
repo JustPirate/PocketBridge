@@ -222,11 +222,7 @@ impl PluginManager {
 
         let plugin_dir = self.plugin_dir_for(&manifest.id)?;
         let estimated_bytes = payload_data.map(|d| d.len() as u64).unwrap_or(4096) + 4096;
-        crate::storage::StorageGuard::validate_write_destination(
-            &plugin_dir,
-            estimated_bytes,
-            50,
-        )?;
+        crate::storage::StorageGuard::validate_write_destination(&plugin_dir, estimated_bytes, 50)?;
 
         fs::create_dir_all(&plugin_dir).map_err(|e| {
             PocketBridgeError::PluginError(format!("Failed to create plugin dir: {e}"))
@@ -446,8 +442,8 @@ impl PluginManager {
             )));
         }
 
-        let transport = UnifiedTransport::new(DEFAULT_PORT)
-            .with_preference(TransportPreference::AoaOrLan);
+        let transport =
+            UnifiedTransport::new(DEFAULT_PORT).with_preference(TransportPreference::AoaOrLan);
 
         match transport
             .connect_and_authenticate(
@@ -458,7 +454,9 @@ impl PluginManager {
             .await
         {
             Ok((mut stream, _auth, kind)) => {
-                let note = self.sync_to_worker_over_stream(manifest, &mut stream).await?;
+                let note = self
+                    .sync_to_worker_over_stream(manifest, &mut stream)
+                    .await?;
                 Ok(format!("{note} via {kind}"))
             }
             Err(e @ PocketBridgeError::AuthRequired(_))
@@ -478,10 +476,7 @@ where
     validate_sync_ack_envelope(env, plugin_id)
 }
 
-fn validate_sync_ack_envelope(
-    env: Envelope,
-    plugin_id: &str,
-) -> Result<(), PocketBridgeError> {
+fn validate_sync_ack_envelope(env: Envelope, plugin_id: &str) -> Result<(), PocketBridgeError> {
     match env.kind {
         MessageKind::PluginSyncAck => {
             let ack: PluginSyncAckPayload = serde_json::from_value(env.payload)?;
@@ -489,7 +484,8 @@ fn validate_sync_ack_envelope(
                 return Err(PocketBridgeError::PluginError(format!(
                     "Worker rejected plugin sync/remove for '{}': {}",
                     plugin_id,
-                    ack.error.unwrap_or_else(|| "unknown worker error".to_string())
+                    ack.error
+                        .unwrap_or_else(|| "unknown worker error".to_string())
                 )));
             }
             Ok(())

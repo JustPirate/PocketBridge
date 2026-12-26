@@ -86,15 +86,15 @@ mod common;
 
 #[tokio::test]
 async fn test_image_batch_remote_lifecycle() {
-    use pocketbridge_core::{
-        JobState, RemoteJobClient,
-    };
+    use pocketbridge_core::{JobState, RemoteJobClient};
 
     let Some(serial) = common::require_device().await else {
         return;
     };
 
-    let Some((_guard, mut client_stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some((_guard, mut client_stream)) =
+        common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 
@@ -134,15 +134,15 @@ async fn test_image_batch_remote_lifecycle() {
 
 #[tokio::test]
 async fn test_data_analytics_remote_lifecycle() {
-    use pocketbridge_core::{
-        JobState, RemoteJobClient,
-    };
+    use pocketbridge_core::{JobState, RemoteJobClient};
 
     let Some(serial) = common::require_device().await else {
         return;
     };
 
-    let Some((_guard, mut client_stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some((_guard, mut client_stream)) =
+        common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 
@@ -181,15 +181,15 @@ async fn test_data_analytics_remote_lifecycle() {
 
 #[tokio::test]
 async fn test_remote_job_cancellable_sends_cancel_envelope() {
-    use pocketbridge_core::{
-        JobState, RemoteJobClient,
-    };
+    use pocketbridge_core::{JobState, RemoteJobClient};
 
     let Some(serial) = common::require_device().await else {
         return;
     };
 
-    let Some((_guard, mut client_stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some((_guard, mut client_stream)) =
+        common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 

@@ -1,9 +1,9 @@
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::time::Instant;
 use super::traits::{AdapterExecutionResult, WorkloadAdapter};
 use crate::error::PocketBridgeError;
 use crate::fleet::work_stealing::AggregationError;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::time::Instant;
 
 pub const IMAGE_BATCH_ADAPTER_ID: &str = "image_batch.v1";
 
@@ -43,31 +43,50 @@ impl WorkloadAdapter for ImageBatchAdapter {
     }
 
     fn validate_params(&self, params: &serde_json::Value) -> Result<(), PocketBridgeError> {
-        let parsed: ImageBatchParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid ImageBatchParams: {e}")))?;
+        let parsed: ImageBatchParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid ImageBatchParams: {e}"))
+        })?;
         if parsed.image_count == 0 || parsed.width == 0 || parsed.height == 0 {
-            return Err(PocketBridgeError::AdapterError("Image dimensions and count must be positive".into()));
+            return Err(PocketBridgeError::AdapterError(
+                "Image dimensions and count must be positive".into(),
+            ));
         }
         match parsed.operation.as_str() {
             "grayscale_invert" | "box_blur_3x3" | "downscale_half" => Ok(()),
-            other => Err(PocketBridgeError::AdapterError(format!("Unsupported image operation: {other}"))),
+            other => Err(PocketBridgeError::AdapterError(format!(
+                "Unsupported image operation: {other}"
+            ))),
         }
     }
 
-    fn estimate_payload_sizes(&self, params: &serde_json::Value) -> Result<(usize, usize), PocketBridgeError> {
-        let parsed: ImageBatchParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid ImageBatchParams: {e}")))?;
-        let in_size = (parsed.image_count as usize) * (parsed.width as usize) * (parsed.height as usize) * 3;
+    fn estimate_payload_sizes(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<(usize, usize), PocketBridgeError> {
+        let parsed: ImageBatchParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid ImageBatchParams: {e}"))
+        })?;
+        let in_size =
+            (parsed.image_count as usize) * (parsed.width as usize) * (parsed.height as usize) * 3;
         let out_size = match parsed.operation.as_str() {
-            "downscale_half" => (parsed.image_count as usize) * ((parsed.width / 2) as usize) * ((parsed.height / 2) as usize) * 3,
+            "downscale_half" => {
+                (parsed.image_count as usize)
+                    * ((parsed.width / 2) as usize)
+                    * ((parsed.height / 2) as usize)
+                    * 3
+            }
             _ => in_size,
         };
         Ok((in_size, out_size))
     }
 
-    fn execute_local(&self, params: &serde_json::Value) -> Result<AdapterExecutionResult, PocketBridgeError> {
-        let parsed: ImageBatchParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid ImageBatchParams: {e}")))?;
+    fn execute_local(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<AdapterExecutionResult, PocketBridgeError> {
+        let parsed: ImageBatchParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid ImageBatchParams: {e}"))
+        })?;
 
         let t_start = Instant::now();
         let (output_sha256, bytes_out) = execute_image_batch(&parsed);
@@ -141,9 +160,15 @@ pub fn process_single_image(params: &ImageBatchParams, img_idx: u32, out_buf: &m
     for y in 0..h {
         for x in 0..w {
             let idx = ((y * w + x) * 3) as usize;
-            raw_pixels[idx] = (((x * 131) ^ (y * 197) ^ img_idx.wrapping_mul(283) ^ (params.seed as u32)) % 256) as u8;
-            raw_pixels[idx + 1] = (((x * 173) ^ (y * 151) ^ img_idx.wrapping_mul(311) ^ ((params.seed >> 8) as u32)) % 256) as u8;
-            raw_pixels[idx + 2] = (((x * 199) ^ (y * 223) ^ img_idx.wrapping_mul(359) ^ ((params.seed >> 16) as u32)) % 256) as u8;
+            raw_pixels[idx] =
+                (((x * 131) ^ (y * 197) ^ img_idx.wrapping_mul(283) ^ (params.seed as u32)) % 256)
+                    as u8;
+            raw_pixels[idx + 1] =
+                (((x * 173) ^ (y * 151) ^ img_idx.wrapping_mul(311) ^ ((params.seed >> 8) as u32))
+                    % 256) as u8;
+            raw_pixels[idx + 2] =
+                (((x * 199) ^ (y * 223) ^ img_idx.wrapping_mul(359) ^ ((params.seed >> 16) as u32))
+                    % 256) as u8;
         }
     }
 
@@ -314,7 +339,8 @@ pub fn validate_image_batch_manifest(
     if manifest.images.len() != expected_params.image_count as usize {
         return Err(AggregationError::ManifestError(format!(
             "Manifest image items count {} != expected {}",
-            manifest.images.len(), expected_params.image_count
+            manifest.images.len(),
+            expected_params.image_count
         )));
     }
 
@@ -363,4 +389,3 @@ pub fn validate_image_batch_manifest(
 
     Ok(())
 }
-

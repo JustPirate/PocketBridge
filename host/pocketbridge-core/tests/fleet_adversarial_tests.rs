@@ -10,9 +10,7 @@ mod common;
 use std::collections::HashSet;
 use std::net::TcpListener;
 
-use pocketbridge_core::fleet::manager::{
-    FleetManager, NodeIdentity, NodeStatus, WorkerNodeState,
-};
+use pocketbridge_core::fleet::manager::{FleetManager, NodeIdentity, NodeStatus, WorkerNodeState};
 use pocketbridge_core::AdbTransport;
 
 // ============================================================================
@@ -36,15 +34,28 @@ reconnecting...
     let devices = AdbTransport::parse_devices_output(banner_output);
 
     // Must extract strictly valid device serials
-    assert_eq!(devices.len(), 2, "Expected exactly 2 valid devices extracted. Found: {devices:?}");
+    assert_eq!(
+        devices.len(),
+        2,
+        "Expected exactly 2 valid devices extracted. Found: {devices:?}"
+    );
     assert_eq!(devices[0], "RZCY10KPY2L");
     assert_eq!(devices[1], "EMULATOR5554");
 
     // Verify strictly no whitespace and no flags in any serial
     for dev in &devices {
-        assert!(!dev.contains(' '), "Serial must not contain whitespace: '{dev}'");
-        assert!(!dev.contains("device:"), "Serial must not contain flag: '{dev}'");
-        assert!(!dev.contains('*'), "Serial must not contain asterisk: '{dev}'");
+        assert!(
+            !dev.contains(' '),
+            "Serial must not contain whitespace: '{dev}'"
+        );
+        assert!(
+            !dev.contains("device:"),
+            "Serial must not contain flag: '{dev}'"
+        );
+        assert!(
+            !dev.contains('*'),
+            "Serial must not contain asterisk: '{dev}'"
+        );
     }
 }
 
@@ -98,28 +109,44 @@ async fn test_adversarial_discover_and_setup_unauthorized_offline_and_quarantine
         "DEV_UNAUTH_101",
         "Device is in unauthorized state: USB debugging authorization required on phone screen",
     );
-    let unauth = fleet.get_node("DEV_UNAUTH_101").expect("Unauthorized device must be tracked");
+    let unauth = fleet
+        .get_node("DEV_UNAUTH_101")
+        .expect("Unauthorized device must be tracked");
     assert!(unauth.identity.is_quarantined);
     assert_eq!(unauth.identity.status, NodeStatus::Quarantined);
     assert_eq!(unauth.state, WorkerNodeState::Quarantined);
     assert!(unauth.session.is_none());
-    assert!(unauth.identity.quarantine_reason.as_ref().unwrap().contains("unauthorized"));
+    assert!(unauth
+        .identity
+        .quarantine_reason
+        .as_ref()
+        .unwrap()
+        .contains("unauthorized"));
 
     // 2. Verify unresolvable serial device quarantine
     fleet.quarantine_node(
         "DEV_UNRESOLVABLE_103",
         "Failed to resolve immutable hardware serial for device: unknown",
     );
-    let unres = fleet.get_node("DEV_UNRESOLVABLE_103").expect("Unresolvable serial device must be tracked");
+    let unres = fleet
+        .get_node("DEV_UNRESOLVABLE_103")
+        .expect("Unresolvable serial device must be tracked");
     assert!(unres.identity.is_quarantined);
     assert_eq!(unres.identity.status, NodeStatus::Quarantined);
     assert_eq!(unres.state, WorkerNodeState::Quarantined);
     assert!(unres.session.is_none());
-    assert!(unres.identity.quarantine_reason.as_ref().unwrap().contains("immutable hardware serial"));
+    assert!(unres
+        .identity
+        .quarantine_reason
+        .as_ref()
+        .unwrap()
+        .contains("immutable hardware serial"));
 
     // 3. Verify offline device
     fleet.add_node_with_identity(NodeIdentity::new_offline("DEV_OFFLINE_102".to_string()), 0);
-    let offline = fleet.get_node("DEV_OFFLINE_102").expect("Offline device must be tracked");
+    let offline = fleet
+        .get_node("DEV_OFFLINE_102")
+        .expect("Offline device must be tracked");
     assert!(!offline.identity.is_quarantined);
     assert_eq!(offline.identity.status, NodeStatus::Offline);
     assert_eq!(offline.state, WorkerNodeState::Disconnected);
@@ -127,11 +154,16 @@ async fn test_adversarial_discover_and_setup_unauthorized_offline_and_quarantine
 
     // 4. Verify legitimate online device registered by immutable hardware serial
     fleet.add_node("HW_SERIAL_ONLINE_104".to_string(), 18100);
-    let online = fleet.get_node("HW_SERIAL_ONLINE_104").expect("Online device must be tracked by HW serial");
+    let online = fleet
+        .get_node("HW_SERIAL_ONLINE_104")
+        .expect("Online device must be tracked by HW serial");
     assert_eq!(online.identity.status, NodeStatus::Online);
     assert_eq!(online.state, WorkerNodeState::Connected);
     assert!(!online.identity.is_quarantined);
-    let sess = online.session.as_ref().expect("Online node must have active session");
+    let sess = online
+        .session
+        .as_ref()
+        .expect("Online node must have active session");
     assert_eq!(sess.forwarded_port, 18100);
 
     // 5. Verification of active_nodes vs quarantined_nodes vs offline_nodes
@@ -147,8 +179,14 @@ async fn test_adversarial_discover_and_setup_unauthorized_offline_and_quarantine
 
     // Real system ADB verification
     let mut real_fleet = FleetManager::new(18100);
-    let discovered = real_fleet.discover_and_setup().await.expect("discover_and_setup must succeed against real ADB");
-    let active_devices = AdbTransport::new(9876).list_devices().await.unwrap_or_default();
+    let discovered = real_fleet
+        .discover_and_setup()
+        .await
+        .expect("discover_and_setup must succeed against real ADB");
+    let active_devices = AdbTransport::new(9876)
+        .list_devices()
+        .await
+        .unwrap_or_default();
     assert_eq!(discovered, active_devices.len());
     let _ = real_fleet.teardown_all_sessions().await;
 }
@@ -182,7 +220,10 @@ async fn test_adversarial_adb_devices_extreme_noise_and_pathological_tokens() {
 async fn test_adversarial_hardware_serial_resolution_fallbacks() {
     // Against real ADB server, resolving serial for nonexistent devices fails cleanly with AdbError
     let res = FleetManager::resolve_hardware_serial("DEV_NONEXISTENT").await;
-    assert!(res.is_err(), "Must return error when device does not exist on real ADB");
+    assert!(
+        res.is_err(),
+        "Must return error when device does not exist on real ADB"
+    );
 }
 
 // ============================================================================
@@ -216,7 +257,9 @@ async fn test_adversarial_reconnect_with_active_os_port_collision() {
     assert_eq!(initial_session.forwarded_port, base_port);
 
     // 2. Perform port allocation with active OS port collisions
-    let active_forwards = FleetManager::query_active_adb_forwards().await.unwrap_or_default();
+    let active_forwards = FleetManager::query_active_adb_forwards()
+        .await
+        .unwrap_or_default();
     let excluded: HashSet<u16> = active_forwards.into_iter().map(|(_, l, _)| l).collect();
     let new_port = fleet
         .allocate_free_port_excluding(base_port, &excluded)
@@ -280,7 +323,14 @@ async fn test_adversarial_rapid_multi_epoch_reconnect_session_isolation() {
     let mut observed_session_ids = HashSet::new();
 
     fleet.add_node(serial.to_string(), 18800);
-    let mut last_session_id = fleet.get_node(serial).unwrap().session.as_ref().unwrap().session_id.clone();
+    let mut last_session_id = fleet
+        .get_node(serial)
+        .unwrap()
+        .session
+        .as_ref()
+        .unwrap()
+        .session_id
+        .clone();
     observed_session_ids.insert(last_session_id.clone());
 
     for epoch in 1..=10 {
@@ -290,7 +340,9 @@ async fn test_adversarial_rapid_multi_epoch_reconnect_session_isolation() {
             occupied_listeners.push(l);
         }
 
-        let free_port = fleet.allocate_free_port(18800).expect("Should find free port");
+        let free_port = fleet
+            .allocate_free_port(18800)
+            .expect("Should find free port");
         let (old_sess, fresh_sess) = fleet.apply_reconnect_session(serial, free_port);
 
         // Previous session must match last seen
@@ -310,7 +362,11 @@ async fn test_adversarial_rapid_multi_epoch_reconnect_session_isolation() {
         assert_eq!(node.session.as_ref().unwrap().forwarded_port, free_port);
     }
 
-    assert_eq!(observed_session_ids.len(), 11, "All 11 sessions across epochs must be unique");
+    assert_eq!(
+        observed_session_ids.len(),
+        11,
+        "All 11 sessions across epochs must be unique"
+    );
     drop(occupied_listeners);
 }
 
@@ -338,12 +394,18 @@ async fn test_adversarial_teardown_node_session_idempotency_repeated_calls() {
 
     // Second teardown on the same already-disconnected node: MUST BE IDEMPOTENT AND RETURN OK
     let res2 = fleet.teardown_node_session(serial).await;
-    assert!(res2.is_ok(), "Second teardown must succeed without error or panic");
+    assert!(
+        res2.is_ok(),
+        "Second teardown must succeed without error or panic"
+    );
 
     // Repeat 10 times consecutively
     for i in 3..=12 {
         let res = fleet.teardown_node_session(serial).await;
-        assert!(res.is_ok(), "Teardown iteration {i} must succeed idempotently");
+        assert!(
+            res.is_ok(),
+            "Teardown iteration {i} must succeed idempotently"
+        );
     }
 
     // Fleet state remains clean
@@ -401,7 +463,10 @@ async fn test_adversarial_teardown_all_sessions_idempotency() {
     // Repeat 10 times consecutively
     for i in 2..=11 {
         let res = fleet.teardown_all_sessions().await;
-        assert!(res.is_ok(), "teardown_all_sessions call {i} must succeed idempotently");
+        assert!(
+            res.is_ok(),
+            "teardown_all_sessions call {i} must succeed idempotently"
+        );
     }
 }
 
@@ -413,17 +478,26 @@ async fn test_adversarial_teardown_quarantined_and_unhealthy_nodes() {
     // 1. Quarantined node
     fleet.quarantine_node("QUARANTINED_DEV", "Unauthorized device");
     let td_q = fleet.teardown_node_session("QUARANTINED_DEV").await;
-    assert!(td_q.is_ok(), "Teardown on quarantined node must not panic or error");
+    assert!(
+        td_q.is_ok(),
+        "Teardown on quarantined node must not panic or error"
+    );
 
     // 2. Unhealthy node
     fleet.add_node("UNHEALTHY_DEV".to_string(), 19201);
     fleet.record_failure("UNHEALTHY_DEV");
     let td_u = fleet.teardown_node_session("UNHEALTHY_DEV").await;
-    assert!(td_u.is_ok(), "Teardown on unhealthy node must not panic or error");
+    assert!(
+        td_u.is_ok(),
+        "Teardown on unhealthy node must not panic or error"
+    );
 
     // 3. Nonexistent node: should return Err(FleetError), NOT panic
     let td_none = fleet.teardown_node_session("NONEXISTENT_DEVICE").await;
-    assert!(td_none.is_err(), "Teardown on nonexistent node must return error");
+    assert!(
+        td_none.is_err(),
+        "Teardown on nonexistent node must return error"
+    );
     assert!(td_none.unwrap_err().to_string().contains("not found"));
 }
 
@@ -443,7 +517,10 @@ async fn test_adversarial_live_hardware_forward_teardown_idempotency() {
 
     // 1. Setup real forward
     let setup_res = FleetManager::setup_forward(real_serial, test_port, 9876).await;
-    assert!(setup_res.is_ok(), "Real ADB forward must succeed for attached device");
+    assert!(
+        setup_res.is_ok(),
+        "Real ADB forward must succeed for attached device"
+    );
 
     // 2. Call remove_forward 5 times consecutively on real ADB server
     for i in 1..=5 {
@@ -503,10 +580,23 @@ LEGIT_OFFLINE_102    offline usb:1-4\r\n\
 
     // Explicitly assert that no noise tokens were extracted
     for forbidden in [
-        "error:", "adb:", "warning:", "Error:", "ADB:", "Warning:",
-        "device", "device:", "unauthorized:", "DEV_UNAUTH_COLON:",
-        "DEV_UNAUTH_COLON_2", "daemon", "cannot", "could", "failed",
-        "LEGIT_UNAUTH_101", "LEGIT_OFFLINE_102"
+        "error:",
+        "adb:",
+        "warning:",
+        "Error:",
+        "ADB:",
+        "Warning:",
+        "device",
+        "device:",
+        "unauthorized:",
+        "DEV_UNAUTH_COLON:",
+        "DEV_UNAUTH_COLON_2",
+        "daemon",
+        "cannot",
+        "could",
+        "failed",
+        "LEGIT_UNAUTH_101",
+        "LEGIT_OFFLINE_102",
     ] {
         assert!(
             !devices.contains(&forbidden.to_string()),
@@ -520,7 +610,10 @@ LEGIT_OFFLINE_102    offline usb:1-4\r\n\
     fleet.add_node("HW_VALID_DEVICE_2".to_string(), 18302);
     fleet.add_node("HW_WIFI_DEVICE".to_string(), 18303);
     fleet.quarantine_node("LEGIT_UNAUTH_101", "unauthorized");
-    fleet.add_node_with_identity(NodeIdentity::new_offline("LEGIT_OFFLINE_102".to_string()), 0);
+    fleet.add_node_with_identity(
+        NodeIdentity::new_offline("LEGIT_OFFLINE_102".to_string()),
+        0,
+    );
 
     let active = fleet.active_nodes();
     assert_eq!(active.len(), 3, "Expected exactly 3 active nodes");
@@ -531,19 +624,39 @@ LEGIT_OFFLINE_102    offline usb:1-4\r\n\
 
     // Quarantined nodes: strictly LEGIT_UNAUTH_101
     let quarantined = fleet.quarantined_nodes();
-    assert_eq!(quarantined.len(), 1, "Expected exactly 1 quarantined node (LEGIT_UNAUTH_101). Found: {quarantined:?}");
+    assert_eq!(
+        quarantined.len(),
+        1,
+        "Expected exactly 1 quarantined node (LEGIT_UNAUTH_101). Found: {quarantined:?}"
+    );
     assert_eq!(quarantined[0].serial, "LEGIT_UNAUTH_101");
 
     // Offline nodes: strictly LEGIT_OFFLINE_102
     let offline = fleet.offline_nodes();
-    assert_eq!(offline.len(), 1, "Expected exactly 1 offline node (LEGIT_OFFLINE_102). Found: {offline:?}");
+    assert_eq!(
+        offline.len(),
+        1,
+        "Expected exactly 1 offline node (LEGIT_OFFLINE_102). Found: {offline:?}"
+    );
     assert_eq!(offline[0].serial, "LEGIT_OFFLINE_102");
 
     // Ghost nodes check
     for forbidden in [
-        "error:", "adb:", "warning:", "Error:", "ADB:", "Warning:",
-        "device", "device:", "unauthorized:", "DEV_UNAUTH_COLON:",
-        "DEV_UNAUTH_COLON_2", "daemon", "cannot", "could", "failed"
+        "error:",
+        "adb:",
+        "warning:",
+        "Error:",
+        "ADB:",
+        "Warning:",
+        "device",
+        "device:",
+        "unauthorized:",
+        "DEV_UNAUTH_COLON:",
+        "DEV_UNAUTH_COLON_2",
+        "daemon",
+        "cannot",
+        "could",
+        "failed",
     ] {
         assert!(
             fleet.get_node(forbidden).is_none(),

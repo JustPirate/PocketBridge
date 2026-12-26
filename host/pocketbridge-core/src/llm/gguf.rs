@@ -1,8 +1,8 @@
+use crate::error::PocketBridgeError;
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
-use crate::error::PocketBridgeError;
 
 /// GGUF Magic number: 'GGUF' in ASCII = 0x46554747 (little-endian)
 pub const GGUF_MAGIC: u32 = 0x46554747;
@@ -134,9 +134,9 @@ impl GgufModel {
 
         // 1. Magic
         let mut magic_buf = [0u8; 4];
-        reader.read_exact(&mut magic_buf).map_err(|e| {
-            PocketBridgeError::ModelError(format!("Cannot read GGUF magic: {}", e))
-        })?;
+        reader
+            .read_exact(&mut magic_buf)
+            .map_err(|e| PocketBridgeError::ModelError(format!("Cannot read GGUF magic: {}", e)))?;
         let magic = u32::from_le_bytes(magic_buf);
         if magic != GGUF_MAGIC {
             return Err(PocketBridgeError::ModelError(format!(
@@ -200,39 +200,61 @@ impl GgufModel {
             match val_type {
                 0 | 1 | 7 => {
                     let mut b = [0u8; 1];
-                    reader.read_exact(&mut b).map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
+                    reader
+                        .read_exact(&mut b)
+                        .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                 }
                 2 | 3 => {
                     let mut b = [0u8; 2];
-                    reader.read_exact(&mut b).map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
+                    reader
+                        .read_exact(&mut b)
+                        .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                 }
                 4 => {
                     let mut b = [0u8; 4];
-                    reader.read_exact(&mut b).map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
+                    reader
+                        .read_exact(&mut b)
+                        .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                     let val = u32::from_le_bytes(b);
-                    if key.ends_with(".block_count") { block_count = val as usize; }
-                    else if key.ends_with(".context_length") { context_length = val as u64; }
-                    else if key.ends_with(".embedding_length") { embedding_length = val as u64; }
-                    else if key.ends_with(".feed_forward_length") { feed_forward_length = val as u64; }
-                    else if key.ends_with(".head_count") { attention_head_count = val as u64; }
-                    else if key.ends_with(".head_count_kv") { attention_head_count_kv = val as u64; }
+                    if key.ends_with(".block_count") {
+                        block_count = val as usize;
+                    } else if key.ends_with(".context_length") {
+                        context_length = val as u64;
+                    } else if key.ends_with(".embedding_length") {
+                        embedding_length = val as u64;
+                    } else if key.ends_with(".feed_forward_length") {
+                        feed_forward_length = val as u64;
+                    } else if key.ends_with(".head_count") {
+                        attention_head_count = val as u64;
+                    } else if key.ends_with(".head_count_kv") {
+                        attention_head_count_kv = val as u64;
+                    }
                 }
                 5 | 6 => {
                     let mut b = [0u8; 4];
-                    reader.read_exact(&mut b).map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
+                    reader
+                        .read_exact(&mut b)
+                        .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                 }
                 8 => {
                     let val = read_str(&mut reader)?;
-                    if key == "general.architecture" { architecture = val.clone(); }
-                    else if key == "general.name" { model_name = val.clone(); }
+                    if key == "general.architecture" {
+                        architecture = val.clone();
+                    } else if key == "general.name" {
+                        model_name = val.clone();
+                    }
                 }
                 9 => {
                     // Array
                     let mut arr_type_buf = [0u8; 4];
-                    reader.read_exact(&mut arr_type_buf).map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
+                    reader
+                        .read_exact(&mut arr_type_buf)
+                        .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                     let arr_type = u32::from_le_bytes(arr_type_buf);
                     let mut arr_len_buf = [0u8; 8];
-                    reader.read_exact(&mut arr_len_buf).map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
+                    reader
+                        .read_exact(&mut arr_len_buf)
+                        .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                     let arr_len = u64::from_le_bytes(arr_len_buf) as usize;
 
                     let elem_size = match arr_type {
@@ -245,9 +267,9 @@ impl GgufModel {
                     };
                     if elem_size > 0 {
                         let total_skip = (arr_len as u64) * elem_size;
-                        reader.seek(SeekFrom::Current(total_skip as i64)).map_err(|e| {
-                            PocketBridgeError::ModelError(e.to_string())
-                        })?;
+                        reader
+                            .seek(SeekFrom::Current(total_skip as i64))
+                            .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                     } else if arr_type == 8 {
                         // Skip array of strings
                         for _ in 0..arr_len {
@@ -257,18 +279,29 @@ impl GgufModel {
                 }
                 10 => {
                     let mut b = [0u8; 8];
-                    reader.read_exact(&mut b).map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
+                    reader
+                        .read_exact(&mut b)
+                        .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                     let val = u64::from_le_bytes(b);
-                    if key.ends_with(".block_count") { block_count = val as usize; }
-                    else if key.ends_with(".context_length") { context_length = val; }
-                    else if key.ends_with(".embedding_length") { embedding_length = val; }
-                    else if key.ends_with(".feed_forward_length") { feed_forward_length = val; }
-                    else if key.ends_with(".head_count") { attention_head_count = val; }
-                    else if key.ends_with(".head_count_kv") { attention_head_count_kv = val; }
+                    if key.ends_with(".block_count") {
+                        block_count = val as usize;
+                    } else if key.ends_with(".context_length") {
+                        context_length = val;
+                    } else if key.ends_with(".embedding_length") {
+                        embedding_length = val;
+                    } else if key.ends_with(".feed_forward_length") {
+                        feed_forward_length = val;
+                    } else if key.ends_with(".head_count") {
+                        attention_head_count = val;
+                    } else if key.ends_with(".head_count_kv") {
+                        attention_head_count_kv = val;
+                    }
                 }
                 11 | 12 => {
                     let mut b = [0u8; 8];
-                    reader.read_exact(&mut b).map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
+                    reader
+                        .read_exact(&mut b)
+                        .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                 }
                 _ => {}
             }
@@ -279,33 +312,33 @@ impl GgufModel {
         for _ in 0..tensor_count {
             let name = read_str(&mut reader)?;
             let mut dims_count_buf = [0u8; 4];
-            reader.read_exact(&mut dims_count_buf).map_err(|e| {
-                PocketBridgeError::ModelError(e.to_string())
-            })?;
+            reader
+                .read_exact(&mut dims_count_buf)
+                .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
             let n_dims = u32::from_le_bytes(dims_count_buf);
 
             let mut dimensions = Vec::with_capacity(n_dims as usize);
             let mut element_count: u64 = 1;
             for _ in 0..n_dims {
                 let mut d_buf = [0u8; 8];
-                reader.read_exact(&mut d_buf).map_err(|e| {
-                    PocketBridgeError::ModelError(e.to_string())
-                })?;
+                reader
+                    .read_exact(&mut d_buf)
+                    .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                 let dim = u64::from_le_bytes(d_buf);
                 element_count = element_count.saturating_mul(dim);
                 dimensions.push(dim);
             }
 
             let mut t_type_buf = [0u8; 4];
-            reader.read_exact(&mut t_type_buf).map_err(|e| {
-                PocketBridgeError::ModelError(e.to_string())
-            })?;
+            reader
+                .read_exact(&mut t_type_buf)
+                .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
             let ggml_type: GgmlType = u32::from_le_bytes(t_type_buf).into();
 
             let mut offset_buf = [0u8; 8];
-            reader.read_exact(&mut offset_buf).map_err(|e| {
-                PocketBridgeError::ModelError(e.to_string())
-            })?;
+            reader
+                .read_exact(&mut offset_buf)
+                .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
             let offset = u64::from_le_bytes(offset_buf);
 
             // Estimate tensor byte size based on quantization
@@ -358,7 +391,10 @@ impl GgufModel {
     /// Calculate the memory footprint of the KV cache in bytes for a given context length and layer count.
     /// Each layer stores Key and Value tensors: 2 * n_head_kv * head_dim * sizeof(fp16) per token.
     pub fn kv_cache_bytes(&self, context_tokens: u64, layers: usize) -> u64 {
-        let head_dim = self.embedding_length.checked_div(self.attention_head_count).unwrap_or(128);
+        let head_dim = self
+            .embedding_length
+            .checked_div(self.attention_head_count)
+            .unwrap_or(128);
         let kv_heads = if self.attention_head_count_kv > 0 {
             self.attention_head_count_kv
         } else {
@@ -385,4 +421,3 @@ impl GgufModel {
         b * (d_model * 12 + n_ff * 8) + 16 * 1024 * 1024
     }
 }
-

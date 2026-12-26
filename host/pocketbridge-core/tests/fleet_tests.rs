@@ -1,8 +1,8 @@
-use std::sync::Arc;
-use sha2::{Digest, Sha256};
 use pocketbridge_core::{
     ChunkTransformParams, FleetCoordinator, FleetManager, FleetWorkQueue, WorkChunk, ADAPTER_ID,
 };
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use tokio::sync::Mutex;
 
 mod common;
@@ -44,7 +44,10 @@ async fn test_fleet_work_queue_stealing_and_requeue() {
             pocketbridge_core::ChunkResult {
                 chunk_id: chunk.chunk_id,
                 worker_serial: "worker_b".to_string(),
-                output_sha256: format!("{:x}", Sha256::digest(format!("chunk_{}", chunk.chunk_id).as_bytes())),
+                output_sha256: format!(
+                    "{:x}",
+                    Sha256::digest(format!("chunk_{}", chunk.chunk_id).as_bytes())
+                ),
                 duration_ms: 5.0,
                 records_processed: chunk.records_count,
                 attempt_id,
@@ -60,7 +63,9 @@ async fn test_fleet_work_queue_stealing_and_requeue() {
 
 #[tokio::test]
 async fn test_fleet_coordinator_distributed_execution() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (guard_1, _stream_1) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -94,13 +99,10 @@ async fn test_fleet_coordinator_distributed_execution() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed(
-        &mut fleet,
-        queue,
-        |_done, _total, _msg| {},
-    )
-    .await
-    .expect("fleet execution succeeds");
+    let summary =
+        FleetCoordinator::execute_distributed(&mut fleet, queue, |_done, _total, _msg| {})
+            .await
+            .expect("fleet execution succeeds");
 
     assert_eq!(summary.total_chunks, 6);
     assert_eq!(summary.total_records, 12_000);
@@ -110,7 +112,9 @@ async fn test_fleet_coordinator_distributed_execution() {
 
 #[tokio::test]
 async fn test_fleet_failover_hot_unplug() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (guard_1, _stream_1) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -144,13 +148,10 @@ async fn test_fleet_failover_hot_unplug() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed(
-        &mut fleet,
-        queue,
-        |_done, _total, _msg| {},
-    )
-    .await
-    .expect("fleet execution succeeds even after worker 1 unplugging");
+    let summary =
+        FleetCoordinator::execute_distributed(&mut fleet, queue, |_done, _total, _msg| {})
+            .await
+            .expect("fleet execution succeeds even after worker 1 unplugging");
 
     assert_eq!(summary.total_chunks, 4);
     assert_eq!(summary.total_records, 4_000);
@@ -160,15 +161,19 @@ async fn test_fleet_failover_hot_unplug() {
 
 #[tokio::test]
 async fn test_fleet_coordinator_three_node_hybrid_execution() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
-    let (guard_s25, _stream_s25) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
-        Some(g) => g,
-        None => return,
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
     };
-    let (guard_s20, _stream_s20) = match common::connect_phone_worker_or_skip(&devices[1], 9876).await {
-        Some(g) => g,
-        None => return,
-    };
+    let (guard_s25, _stream_s25) =
+        match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
+            Some(g) => g,
+            None => return,
+        };
+    let (guard_s20, _stream_s20) =
+        match common::connect_phone_worker_or_skip(&devices[1], 9876).await {
+            Some(g) => g,
+            None => return,
+        };
 
     let mut fleet = FleetManager::new(9876);
     fleet.add_node(devices[0].clone(), guard_s25.local_port);
@@ -225,9 +230,21 @@ async fn test_fleet_coordinator_three_node_hybrid_execution() {
         "S20 FE must participate as a worker node"
     );
 
-    let host_count = summary.worker_chunk_counts.get("HOST_LOCAL_CPU").copied().unwrap_or(0);
-    let s25_count = summary.worker_chunk_counts.get("phone_s25_ultra").copied().unwrap_or(0);
-    let s20_count = summary.worker_chunk_counts.get("phone_s20_fe").copied().unwrap_or(0);
+    let host_count = summary
+        .worker_chunk_counts
+        .get("HOST_LOCAL_CPU")
+        .copied()
+        .unwrap_or(0);
+    let s25_count = summary
+        .worker_chunk_counts
+        .get("phone_s25_ultra")
+        .copied()
+        .unwrap_or(0);
+    let s20_count = summary
+        .worker_chunk_counts
+        .get("phone_s20_fe")
+        .copied()
+        .unwrap_or(0);
 
     assert!(host_count > 0, "Host completed at least 1 chunk");
     assert!(s25_count > 0, "S25 completed at least 1 chunk");

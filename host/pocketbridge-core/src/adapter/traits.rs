@@ -1,6 +1,6 @@
-use serde::{Deserialize, Serialize};
 use crate::error::PocketBridgeError;
 pub use crate::job::remote_client::VerificationMode;
+use serde::{Deserialize, Serialize};
 
 /// Result of an adapter task execution (local or remote).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,8 +32,14 @@ pub trait WorkloadAdapter: Send + Sync {
     fn validate_params(&self, params: &serde_json::Value) -> Result<(), PocketBridgeError>;
 
     /// Estimate memory and payload sizes in bytes for scheduling.
-    fn estimate_payload_sizes(&self, params: &serde_json::Value) -> Result<(usize, usize), PocketBridgeError>;
+    fn estimate_payload_sizes(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<(usize, usize), PocketBridgeError>;
 
     /// Execute the workload locally on the host.
-    fn execute_local(&self, params: &serde_json::Value) -> Result<AdapterExecutionResult, PocketBridgeError>;
+    fn execute_local(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<AdapterExecutionResult, PocketBridgeError>;
 }

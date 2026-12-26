@@ -1,6 +1,4 @@
-use pocketbridge_core::{
-    PartitionStrategy, UniversalPartitioner,
-};
+use pocketbridge_core::{PartitionStrategy, UniversalPartitioner};
 
 #[test]
 fn test_universal_partition_lines() {
@@ -33,9 +31,16 @@ fn test_universal_partition_bytes() {
 #[test]
 fn test_universal_partition_items() {
     let files = vec![
-        "video_01.mp4", "video_02.mp4", "video_03.mp4", "video_04.mp4",
-        "video_05.mp4", "video_06.mp4", "video_07.mp4", "video_08.mp4",
-        "video_09.mp4", "video_10.mp4",
+        "video_01.mp4",
+        "video_02.mp4",
+        "video_03.mp4",
+        "video_04.mp4",
+        "video_05.mp4",
+        "video_06.mp4",
+        "video_07.mp4",
+        "video_08.mp4",
+        "video_09.mp4",
+        "video_10.mp4",
     ];
 
     let (host_files, worker_files) = UniversalPartitioner::partition_items(&files, 0.5);

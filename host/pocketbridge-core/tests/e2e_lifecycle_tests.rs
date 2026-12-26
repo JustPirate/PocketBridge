@@ -30,7 +30,10 @@ async fn test_lifecycle_clean_disconnect_on_eof() {
 
     // Reading from empty stream (EOF) must fail with UnexpectedEof, not panic or hang
     let result = read_envelope(&mut empty_stream).await;
-    assert!(result.is_err(), "Reading from dropped peer must return error");
+    assert!(
+        result.is_err(),
+        "Reading from dropped peer must return error"
+    );
     match result {
         Err(PocketBridgeError::Io(e)) => {
             assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
@@ -41,7 +44,7 @@ async fn test_lifecycle_clean_disconnect_on_eof() {
 
 #[tokio::test]
 async fn test_lifecycle_mid_transfer_abrupt_disconnect() {
-    let Some(mut stream) = common::connect_live_aoa_or_skip().await else {
+    let Some((_aoa_guard, mut stream)) = common::connect_live_aoa_or_skip().await else {
         return;
     };
     const TOTAL_BYTES: usize = 512 * 1024;
@@ -57,7 +60,7 @@ async fn test_lifecycle_mid_transfer_abrupt_disconnect() {
 
 #[tokio::test]
 async fn test_lifecycle_cancellation_token_propagation() {
-    let Some(mut stream) = common::connect_live_aoa_or_skip().await else {
+    let Some((_aoa_guard, mut stream)) = common::connect_live_aoa_or_skip().await else {
         return;
     };
     let cancel_notify = Arc::new(tokio::sync::Notify::new());
@@ -85,7 +88,9 @@ async fn test_lifecycle_cancellation_token_propagation() {
 
 #[tokio::test]
 async fn test_lifecycle_resource_cleanup_on_drop() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let guard = common::AdbForwardGuard::create(&serial, 9876).await;
     if let Ok(g) = guard {
         let port = g.local_port;
@@ -103,7 +108,9 @@ async fn test_lifecycle_resource_cleanup_on_drop() {
 
 #[tokio::test]
 async fn test_lifecycle_reconnection_session_resumption() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let Some((_g1, mut stream1)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
         return;
     };
@@ -145,7 +152,9 @@ async fn test_lifecycle_disconnect_during_4byte_length_header() {
 
 #[tokio::test]
 async fn test_lifecycle_disconnect_immediately_after_handshake() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let Some((_g, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
         return;
     };
@@ -160,9 +169,12 @@ async fn test_lifecycle_disconnect_immediately_after_handshake() {
 
 #[tokio::test]
 async fn test_lifecycle_rapid_reconnect_cycles() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     for cycle in 0..5 {
-        let Some((_g, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+        let Some((_g, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+        else {
             return;
         };
         let ping = Envelope::heartbeat(pocketbridge_core::protocol::HeartbeatPayload {
@@ -183,7 +195,7 @@ async fn test_lifecycle_rapid_reconnect_cycles() {
 
 #[tokio::test]
 async fn test_lifecycle_cancellation_during_large_chunk_stream() {
-    let Some(mut stream) = common::connect_live_aoa_or_skip().await else {
+    let Some((_aoa_guard, mut stream)) = common::connect_live_aoa_or_skip().await else {
         return;
     };
     const CHUNK_SIZE: usize = 64 * 1024;
@@ -220,7 +232,7 @@ async fn test_lifecycle_reconnection_device_already_in_aoa_mode() {
     let needs_handshake = !is_already_aoa;
     assert!(!needs_handshake, "Should bypass Request 51..53 handshake");
 
-    if let Some(mut stream) = common::connect_live_aoa_or_skip().await {
+    if let Some((_aoa_guard, mut stream)) = common::connect_live_aoa_or_skip().await {
         let hello = Envelope::hello("pocketbridge-resumed", "1.0", AgentRole::Host);
         let _ = write_envelope(&mut stream, &hello).await;
     }
@@ -232,7 +244,9 @@ async fn test_lifecycle_reconnection_device_already_in_aoa_mode() {
 
 #[tokio::test]
 async fn test_lifecycle_job_retry_on_reconnected_stream() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let Some((_g, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
         return;
     };
@@ -276,7 +290,9 @@ async fn test_lifecycle_job_retry_on_reconnected_stream() {
 
 #[tokio::test]
 async fn test_lifecycle_streaming_with_concurrent_cancellation_race() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let Some((_g, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
         return;
     };
@@ -310,7 +326,9 @@ async fn test_lifecycle_streaming_with_concurrent_cancellation_race() {
 
 #[tokio::test]
 async fn test_lifecycle_simulated_cable_yank_and_full_recovery() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let Some((g1, mut stream1)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
         return;
     };
@@ -335,11 +353,14 @@ async fn test_lifecycle_simulated_cable_yank_and_full_recovery() {
 
 #[tokio::test]
 async fn test_lifecycle_burst_job_resilience_with_intermittent_dropouts() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let mut completed_jobs = 0;
 
     for session_idx in 0..3 {
-        let Some((_g, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+        let Some((_g, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+        else {
             return;
         };
         let jobs_in_this_session = if session_idx == 2 { 4 } else { 3 };
@@ -359,5 +380,8 @@ async fn test_lifecycle_burst_job_resilience_with_intermittent_dropouts() {
             completed_jobs += 1;
         }
     }
-    assert_eq!(completed_jobs, 10, "All 10 burst jobs must complete across sessions");
+    assert_eq!(
+        completed_jobs, 10,
+        "All 10 burst jobs must complete across sessions"
+    );
 }

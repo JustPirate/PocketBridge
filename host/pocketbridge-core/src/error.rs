@@ -15,10 +15,7 @@ pub enum PocketBridgeError {
     VersionMismatch { got: u32, expected: u32 },
 
     #[error("Unexpected message kind: expected {expected}, got {got}")]
-    UnexpectedMessage {
-        expected: String,
-        got: String,
-    },
+    UnexpectedMessage { expected: String, got: String },
 
     #[error("Connection failed: {0}")]
     ConnectionFailed(String),

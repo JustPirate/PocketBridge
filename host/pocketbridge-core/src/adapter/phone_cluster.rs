@@ -258,9 +258,9 @@ fn run_fleet_async(
                 .map_err(PocketBridgeError::Io)?;
             rt.block_on(fut)
         });
-        return join
-            .join()
-            .map_err(|_| PocketBridgeError::FleetError("Cluster coordinator thread panicked".into()))?;
+        return join.join().map_err(|_| {
+            PocketBridgeError::FleetError("Cluster coordinator thread panicked".into())
+        })?;
     }
 
     let rt = tokio::runtime::Builder::new_current_thread()

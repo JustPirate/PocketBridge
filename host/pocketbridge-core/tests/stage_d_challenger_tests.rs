@@ -99,14 +99,22 @@ fn test_parity_single_record() {
     let ref_out = execute_chunk_transform(&global_params);
 
     // Parity with payload
-    let agg_with = aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params)
-        .expect("Single record aggregation with data must succeed");
-    assert_eq!(agg_with, ref_out.output_sha256, "Single record SHA-256 with data must match reference");
+    let agg_with =
+        aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params)
+            .expect("Single record aggregation with data must succeed");
+    assert_eq!(
+        agg_with, ref_out.output_sha256,
+        "Single record SHA-256 with data must match reference"
+    );
 
     // Parity without payload (deterministic reconstruction)
-    let agg_without = aggregate_chunk_transform_results(&results_without_data, &work_chunks, &global_params)
-        .expect("Single record aggregation without data must succeed");
-    assert_eq!(agg_without, ref_out.output_sha256, "Single record SHA-256 without data must match reference");
+    let agg_without =
+        aggregate_chunk_transform_results(&results_without_data, &work_chunks, &global_params)
+            .expect("Single record aggregation without data must succeed");
+    assert_eq!(
+        agg_without, ref_out.output_sha256,
+        "Single record SHA-256 without data must match reference"
+    );
 
     // FleetWorkQueue aggregation
     let mut queue = FleetWorkQueue::with_job_id("job-single-1");
@@ -136,12 +144,14 @@ fn test_parity_two_records_two_chunks() {
 
     let ref_out = execute_chunk_transform(&global_params);
 
-    let agg_with = aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params)
-        .expect("2-record aggregation with data must succeed");
+    let agg_with =
+        aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params)
+            .expect("2-record aggregation with data must succeed");
     assert_eq!(agg_with, ref_out.output_sha256);
 
-    let agg_without = aggregate_chunk_transform_results(&results_without_data, &work_chunks, &global_params)
-        .expect("2-record aggregation without data must succeed");
+    let agg_without =
+        aggregate_chunk_transform_results(&results_without_data, &work_chunks, &global_params)
+            .expect("2-record aggregation without data must succeed");
     assert_eq!(agg_without, ref_out.output_sha256);
 }
 
@@ -163,16 +173,18 @@ fn test_parity_prime_17_records_5_asymmetric_chunks() {
     let ref_out = execute_chunk_transform(&global_params);
 
     // Test with output_data payload
-    let agg_with = aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params)
-        .expect("17-record aggregation with data must succeed");
+    let agg_with =
+        aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params)
+            .expect("17-record aggregation with data must succeed");
     assert_eq!(
         agg_with, ref_out.output_sha256,
         "Asymmetric 17 records across 5 chunks with payload must match reference"
     );
 
     // Test with host reconstruction (output_data: None)
-    let agg_without = aggregate_chunk_transform_results(&results_without_data, &work_chunks, &global_params)
-        .expect("17-record aggregation without data must succeed");
+    let agg_without =
+        aggregate_chunk_transform_results(&results_without_data, &work_chunks, &global_params)
+            .expect("17-record aggregation without data must succeed");
     assert_eq!(
         agg_without, ref_out.output_sha256,
         "Asymmetric 17 records across 5 chunks without payload must match reference"
@@ -187,7 +199,9 @@ fn test_parity_prime_17_records_5_asymmetric_chunks() {
         let (stolen, att) = queue.steal_next(&r.worker_serial).unwrap();
         let mut commit_res = r.clone();
         commit_res.attempt_id = att;
-        queue.commit_chunk(stolen.chunk_id, att, commit_res).unwrap();
+        queue
+            .commit_chunk(stolen.chunk_id, att, commit_res)
+            .unwrap();
     }
     let summary = queue.aggregate_results(25.0);
     assert_eq!(summary.combined_sha256, ref_out.output_sha256);
@@ -211,12 +225,14 @@ fn test_parity_prime_101_records_7_asymmetric_chunks() {
 
     let ref_out = execute_chunk_transform(&global_params);
 
-    let agg_with = aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params)
-        .expect("101-record aggregation with data must succeed");
+    let agg_with =
+        aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params)
+            .expect("101-record aggregation with data must succeed");
     assert_eq!(agg_with, ref_out.output_sha256);
 
-    let agg_without = aggregate_chunk_transform_results(&results_without_data, &work_chunks, &global_params)
-        .expect("101-record aggregation without data must succeed");
+    let agg_without =
+        aggregate_chunk_transform_results(&results_without_data, &work_chunks, &global_params)
+            .expect("101-record aggregation without data must succeed");
     assert_eq!(agg_without, ref_out.output_sha256);
 }
 
@@ -238,12 +254,14 @@ fn test_parity_large_prime_997_records_11_wildly_asymmetric_chunks() {
 
     let ref_out = execute_chunk_transform(&global_params);
 
-    let agg_with = aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params)
-        .expect("997-record aggregation with data must succeed");
+    let agg_with =
+        aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params)
+            .expect("997-record aggregation with data must succeed");
     assert_eq!(agg_with, ref_out.output_sha256);
 
-    let agg_without = aggregate_chunk_transform_results(&results_without_data, &work_chunks, &global_params)
-        .expect("997-record aggregation without data must succeed");
+    let agg_without =
+        aggregate_chunk_transform_results(&results_without_data, &work_chunks, &global_params)
+            .expect("997-record aggregation without data must succeed");
     assert_eq!(agg_without, ref_out.output_sha256);
 }
 
@@ -280,7 +298,10 @@ fn test_adversarial_corrupt_payload_byte_in_middle_chunk() {
             ref actual,
         }) => {
             assert_eq!(chunk_id, 2);
-            assert_ne!(expected, actual, "Tampered byte must produce mismatched chunk digest");
+            assert_ne!(
+                expected, actual,
+                "Tampered byte must produce mismatched chunk digest"
+            );
         }
         other => panic!("Expected ChunkIntegrityViolation on chunk 2, got {other:?}"),
     }
@@ -294,7 +315,10 @@ fn test_adversarial_corrupt_payload_byte_in_middle_chunk() {
 
     let res0 = aggregate_chunk_transform_results(&results0, &work_chunks0, &global_params);
     assert!(
-        matches!(res0, Err(AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. })),
+        matches!(
+            res0,
+            Err(AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. })
+        ),
         "First byte corruption must trigger ChunkIntegrityViolation on chunk 0, got {res0:?}"
     );
 
@@ -318,12 +342,20 @@ fn test_adversarial_alter_chunk_hash_hex() {
         build_partitioned_chunks(&global_params, &partitions, "job-tamper-hash-1");
     // Alter 1 character in chunk 3's output_sha256
     let original_sha = results_with_data[3].output_sha256.clone();
-    let tampered_char = if original_sha.starts_with('a') { 'b' } else { 'a' };
+    let tampered_char = if original_sha.starts_with('a') {
+        'b'
+    } else {
+        'a'
+    };
     results_with_data[3].output_sha256 = format!("{}{}", tampered_char, &original_sha[1..]);
 
     let res1 = aggregate_chunk_transform_results(&results_with_data, &work_chunks, &global_params);
     match res1 {
-        Err(AggregationError::ChunkIntegrityViolation { chunk_id, expected, actual }) => {
+        Err(AggregationError::ChunkIntegrityViolation {
+            chunk_id,
+            expected,
+            actual,
+        }) => {
             assert_eq!(chunk_id, 3);
             assert_eq!(expected, results_with_data[3].output_sha256);
             assert_eq!(actual, original_sha);
@@ -336,7 +368,8 @@ fn test_adversarial_alter_chunk_hash_hex() {
         build_partitioned_chunks(&global_params, &partitions, "job-tamper-hash-2");
     results_without_data[3].output_sha256 = format!("{}{}", tampered_char, &original_sha[1..]);
 
-    let res2 = aggregate_chunk_transform_results(&results_without_data, &work_chunks2, &global_params);
+    let res2 =
+        aggregate_chunk_transform_results(&results_without_data, &work_chunks2, &global_params);
     match res2 {
         Err(AggregationError::ChunkIntegrityViolation { chunk_id, .. }) => {
             assert_eq!(chunk_id, 3);
@@ -377,9 +410,14 @@ fn test_adversarial_alter_global_seed_by_one() {
 
     match res_with {
         Err(AggregationError::ReferenceDigestMismatch { actual, reference }) => {
-            assert_ne!(actual, reference, "Actual digest from altered seed must not match genuine reference");
+            assert_ne!(
+                actual, reference,
+                "Actual digest from altered seed must not match genuine reference"
+            );
         }
-        other => panic!("Expected ReferenceDigestMismatch for altered seed with data, got {other:?}"),
+        other => {
+            panic!("Expected ReferenceDigestMismatch for altered seed with data, got {other:?}")
+        }
     }
 
     let res_without = aggregate_chunk_transform_results(
@@ -390,7 +428,9 @@ fn test_adversarial_alter_global_seed_by_one() {
 
     match res_without {
         Err(AggregationError::ReferenceDigestMismatch { .. }) => {}
-        other => panic!("Expected ReferenceDigestMismatch for altered seed without data, got {other:?}"),
+        other => {
+            panic!("Expected ReferenceDigestMismatch for altered seed without data, got {other:?}")
+        }
     }
 }
 
@@ -449,8 +489,9 @@ fn test_adversarial_disordered_and_reordered_chunk_ids() {
         results_with_data[3].clone(),
         results_with_data[1].clone(),
     ];
-    let res_shuffled = aggregate_chunk_transform_results(&shuffled_results, &work_chunks, &global_params)
-        .expect("Shuffled arrival order must be correctly sorted and reassembled");
+    let res_shuffled =
+        aggregate_chunk_transform_results(&shuffled_results, &work_chunks, &global_params)
+            .expect("Shuffled arrival order must be correctly sorted and reassembled");
     assert_eq!(
         res_shuffled, ref_out.output_sha256,
         "Shuffled chunk results must reassemble bit-for-bit"
@@ -478,7 +519,8 @@ fn test_adversarial_disordered_and_reordered_chunk_ids() {
         results_with_data[3].clone(),
         results_with_data[4].clone(),
     ];
-    let res_missing_mid = aggregate_chunk_transform_results(&missing_mid, &work_chunks, &global_params);
+    let res_missing_mid =
+        aggregate_chunk_transform_results(&missing_mid, &work_chunks, &global_params);
     assert_eq!(
         res_missing_mid,
         Err(AggregationError::MissingChunk { expected: 2 }),
@@ -492,7 +534,8 @@ fn test_adversarial_disordered_and_reordered_chunk_ids() {
         results_with_data[3].clone(),
         results_with_data[4].clone(),
     ];
-    let res_missing_first = aggregate_chunk_transform_results(&missing_first, &work_chunks, &global_params);
+    let res_missing_first =
+        aggregate_chunk_transform_results(&missing_first, &work_chunks, &global_params);
     assert_eq!(
         res_missing_first,
         Err(AggregationError::MissingChunk { expected: 0 }),
@@ -506,7 +549,8 @@ fn test_adversarial_disordered_and_reordered_chunk_ids() {
         results_with_data[2].clone(),
         results_with_data[3].clone(),
     ];
-    let res_missing_last = aggregate_chunk_transform_results(&missing_last, &work_chunks, &global_params);
+    let res_missing_last =
+        aggregate_chunk_transform_results(&missing_last, &work_chunks, &global_params);
     assert_eq!(
         res_missing_last,
         Err(AggregationError::MissingChunk { expected: 4 }),
@@ -692,35 +736,47 @@ fn test_adversarial_image_batch_metadata_tampering() {
     let mut m1 = manifest.clone();
     m1.total_images = 3;
     let r1 = validate_image_batch_manifest(&m1, &params);
-    assert!(matches!(r1, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Total images mismatch")));
+    assert!(
+        matches!(r1, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Total images mismatch"))
+    );
 
     // 2. Images array truncated (manifest.total_images = 4, but images.len() = 3)
     let mut m2 = manifest.clone();
     m2.images.pop();
     let r2 = validate_image_batch_manifest(&m2, &params);
-    assert!(matches!(r2, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Manifest image items count 3 != expected 4")));
+    assert!(
+        matches!(r2, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Manifest image items count 3 != expected 4"))
+    );
 
     // 3. Format mismatch in header
     let mut m3 = manifest.clone();
     m3.format = "bgr8".to_string();
     let r3 = validate_image_batch_manifest(&m3, &params);
-    assert!(matches!(r3, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Format mismatch: expected 'rgb8'")));
+    assert!(
+        matches!(r3, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Format mismatch: expected 'rgb8'"))
+    );
 
     // 4. Format mismatch in item[2]
     let mut m4 = manifest.clone();
     m4.images[2].format = "rgba8".to_string();
     let r4 = validate_image_batch_manifest(&m4, &params);
-    assert!(matches!(r4, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Image 2 format mismatch")));
+    assert!(
+        matches!(r4, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Image 2 format mismatch"))
+    );
 
     // 5. Operation mismatch in header
     let mut m5 = manifest.clone();
     m5.operation = "box_blur_3x3".to_string();
     let r5 = validate_image_batch_manifest(&m5, &params);
-    assert!(matches!(r5, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Operation mismatch")));
+    assert!(
+        matches!(r5, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Operation mismatch"))
+    );
 
     // 6. Non-contiguous image indices: [0, 1, 3, 3]
     let mut m6 = manifest;
     m6.images[2].image_index = 3;
     let r6 = validate_image_batch_manifest(&m6, &params);
-    assert!(matches!(r6, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Non-contiguous image index: expected 2, got 3")));
+    assert!(
+        matches!(r6, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Non-contiguous image index: expected 2, got 3"))
+    );
 }

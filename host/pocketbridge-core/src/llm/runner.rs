@@ -1,6 +1,6 @@
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use serde::{Deserialize, Serialize};
 
 use super::gguf::GgufModel;
 use super::partitioner::DistributedLayerPlan;
@@ -56,7 +56,9 @@ pub fn validate_model_path(path_str: &str) -> Result<PathBuf, ValidationError> {
         Err(e) => Err(ValidationError {
             field: "model_path".into(),
             message: format!("Invalid or corrupted GGUF binary: {e}"),
-            guidance: "Ensure file is a valid GGUF v3 model weights file, not a truncated download.".into(),
+            guidance:
+                "Ensure file is a valid GGUF v3 model weights file, not a truncated download."
+                    .into(),
         }),
     }
 }
@@ -75,7 +77,9 @@ pub fn validate_context_size(ctx: u64, model_max_ctx: Option<u64>) -> Result<(),
         return Err(ValidationError {
             field: "ctx_size".into(),
             message: format!("Context size ({ctx}) exceeds maximum supported 131072 tokens."),
-            guidance: "Reduce context size to fit within memory budgets (recommended: 2048 or 4096).".into(),
+            guidance:
+                "Reduce context size to fit within memory budgets (recommended: 2048 or 4096)."
+                    .into(),
         });
     }
 
@@ -83,7 +87,9 @@ pub fn validate_context_size(ctx: u64, model_max_ctx: Option<u64>) -> Result<(),
         if max_ctx > 0 && ctx > max_ctx {
             return Err(ValidationError {
                 field: "ctx_size".into(),
-                message: format!("Context size ({ctx}) exceeds model's trained context window ({max_ctx})."),
+                message: format!(
+                    "Context size ({ctx}) exceeds model's trained context window ({max_ctx})."
+                ),
                 guidance: format!("Set context size <= {max_ctx} tokens to prevent degradation."),
             });
         }
@@ -119,14 +125,18 @@ pub fn validate_layers(layers: usize, total_layers: usize) -> Result<(), Validat
         return Err(ValidationError {
             field: "layers".into(),
             message: "Layers offload count cannot be 0 in distributed inference.".into(),
-            guidance: "Offload at least 1 layer to the worker device, or use automatic partitioning.".into(),
+            guidance:
+                "Offload at least 1 layer to the worker device, or use automatic partitioning."
+                    .into(),
         });
     }
 
     if layers > total_layers {
         return Err(ValidationError {
             field: "layers".into(),
-            message: format!("Offload layers ({layers}) exceeds total model layers ({total_layers})."),
+            message: format!(
+                "Offload layers ({layers}) exceeds total model layers ({total_layers})."
+            ),
             guidance: format!("Choose a layer count between 1 and {total_layers}."),
         });
     }
@@ -208,11 +218,15 @@ pub fn read_host_meminfo() -> Result<(u64, u64), String> {
         let mut swap = None;
         for line in content.lines() {
             if line.starts_with("MemAvailable:") {
-                avail = line.split_whitespace().nth(1)
+                avail = line
+                    .split_whitespace()
+                    .nth(1)
                     .and_then(|kb| kb.parse::<u64>().ok())
                     .map(|kb| kb * 1024);
             } else if line.starts_with("SwapFree:") {
-                swap = line.split_whitespace().nth(1)
+                swap = line
+                    .split_whitespace()
+                    .nth(1)
                     .and_then(|kb| kb.parse::<u64>().ok())
                     .map(|kb| kb * 1024);
             }
@@ -232,7 +246,10 @@ pub fn read_host_meminfo() -> Result<(u64, u64), String> {
         }
     }
 
-    Err("Failed to read physical host memory: /proc/meminfo and libc sysconf unavailable".to_string())
+    Err(
+        "Failed to read physical host memory: /proc/meminfo and libc sysconf unavailable"
+            .to_string(),
+    )
 }
 
 /// Query physical link bandwidth (Mbps) for an attached device.
@@ -290,7 +307,8 @@ pub async fn check_preflight(
         Ok((avail, swap)) => (avail, swap),
         Err(e) => {
             blockers.push(format!("Host memory telemetry unavailable: {e}"));
-            guidance.push("Ensure /proc/meminfo is accessible or run on standard Linux host.".into());
+            guidance
+                .push("Ensure /proc/meminfo is accessible or run on standard Linux host.".into());
             (0, 0)
         }
     };
@@ -320,9 +338,14 @@ pub async fn check_preflight(
     }
 
     // 4. Zero-ADB transport preflight (AOA USB or LAN)
-    let unified = UnifiedTransport::new(DEFAULT_PORT).with_preference(TransportPreference::AoaOrLan);
+    let unified =
+        UnifiedTransport::new(DEFAULT_PORT).with_preference(TransportPreference::AoaOrLan);
     match unified
-        .connect_multiplexed("pocketbridge-preflight", env!("CARGO_PKG_VERSION"), AgentRole::Host)
+        .connect_multiplexed(
+            "pocketbridge-preflight",
+            env!("CARGO_PKG_VERSION"),
+            AgentRole::Host,
+        )
         .await
     {
         Ok((mux, auth_info, kind)) => {
@@ -354,20 +377,29 @@ pub async fn check_preflight(
                     phone_is_charging = Some(charging);
                     if batt < 15 && !charging {
                         blockers.push(format!("Phone battery is critically low ({batt}%)."));
-                        guidance.push("Connect USB charger or use powered USB hub before running inference.".into());
+                        guidance.push(
+                            "Connect USB charger or use powered USB hub before running inference."
+                                .into(),
+                        );
                     }
                 }
                 if let Some(temp) = hb.temperature_celsius {
                     phone_battery_temp_c = Some(temp);
                     if temp > 42.0 {
                         blockers.push(format!("Phone battery temperature is high ({temp:.1}°C)."));
-                        guidance.push("Allow phone to cool down below 40°C to prevent thermal throttling.".into());
+                        guidance.push(
+                            "Allow phone to cool down below 40°C to prevent thermal throttling."
+                                .into(),
+                        );
                     }
                 }
             }
 
             if phone_ram_avail_mb.is_none() {
-                if let Ok(rpc_status) = mux.rpc_control("status", 0, rpc_port, Duration::from_secs(3)).await {
+                if let Ok(rpc_status) = mux
+                    .rpc_control("status", 0, rpc_port, Duration::from_secs(3))
+                    .await
+                {
                     if rpc_status.available_mem_bytes > 0 {
                         let avail_mb = rpc_status.available_mem_bytes / 1048576;
                         phone_ram_avail_mb = Some(avail_mb);
@@ -378,13 +410,15 @@ pub async fn check_preflight(
 
             mux.shutdown();
         }
-        Err(PocketBridgeError::AuthRequired(msg)) | Err(PocketBridgeError::AuthenticationFailed(msg)) => {
+        Err(PocketBridgeError::AuthRequired(msg))
+        | Err(PocketBridgeError::AuthenticationFailed(msg)) => {
             blockers.push(format!("Worker authentication required/failed: {msg}"));
             guidance.push("Pair the phone using `pocketbridge connect --pair-code <6-digit>` or enter the code in the TUI.".into());
         }
         Err(_) => {
             // Optional legacy ADB fallback only when explicitly enabled
-            let adb_enabled = std::env::var("POCKETBRIDGE_ENABLE_ADB_FALLBACK").as_deref() == Ok("1");
+            let adb_enabled =
+                std::env::var("POCKETBRIDGE_ENABLE_ADB_FALLBACK").as_deref() == Ok("1");
             if adb_enabled {
                 let find_binary = |rel_path: &str| -> bool {
                     let candidates = [
@@ -430,7 +464,8 @@ pub async fn check_preflight(
                             guidance.push("Connect USB charger or use powered USB hub before running inference.".into());
                         }
                         if temp > 42.0 {
-                            blockers.push(format!("Phone battery temperature is high ({temp:.1}°C)."));
+                            blockers
+                                .push(format!("Phone battery temperature is high ({temp:.1}°C)."));
                             guidance.push("Allow phone to cool down below 40°C to prevent thermal throttling.".into());
                         }
                     }
@@ -540,12 +575,16 @@ pub fn parse_llama_output(
                 }
                 if let Some(tok_idx) = tokens_parts.iter().position(|&x| x == "tokens") {
                     if tok_idx > 0 {
-                        prompt_tokens = tokens_parts[tok_idx - 1].parse::<usize>().unwrap_or(prompt_tokens);
+                        prompt_tokens = tokens_parts[tok_idx - 1]
+                            .parse::<usize>()
+                            .unwrap_or(prompt_tokens);
                     }
                 }
                 if let Some(sec_idx) = tokens_parts.iter().position(|&x| x == "second)") {
                     if sec_idx >= 3 {
-                        prompt_speed_tok_s = tokens_parts[sec_idx - 3].parse::<f64>().unwrap_or(prompt_speed_tok_s);
+                        prompt_speed_tok_s = tokens_parts[sec_idx - 3]
+                            .parse::<f64>()
+                            .unwrap_or(prompt_speed_tok_s);
                     }
                 }
             }
@@ -562,12 +601,16 @@ pub fn parse_llama_output(
                 }
                 if let Some(tok_idx) = tokens_parts.iter().position(|&x| x == "tokens") {
                     if tok_idx > 0 {
-                        gen_tokens = tokens_parts[tok_idx - 1].parse::<usize>().unwrap_or(gen_tokens);
+                        gen_tokens = tokens_parts[tok_idx - 1]
+                            .parse::<usize>()
+                            .unwrap_or(gen_tokens);
                     }
                 }
                 if let Some(sec_idx) = tokens_parts.iter().position(|&x| x == "second)") {
                     if sec_idx >= 3 {
-                        gen_speed_tok_s = tokens_parts[sec_idx - 3].parse::<f64>().unwrap_or(gen_speed_tok_s);
+                        gen_speed_tok_s = tokens_parts[sec_idx - 3]
+                            .parse::<f64>()
+                            .unwrap_or(gen_speed_tok_s);
                     }
                 }
             }
@@ -607,7 +650,8 @@ pub fn parse_llama_output(
                     if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
                         if let Some(first) = choices.first() {
                             if let Some(delta) = first.get("delta") {
-                                if let Some(content) = delta.get("content").and_then(|c| c.as_str()) {
+                                if let Some(content) = delta.get("content").and_then(|c| c.as_str())
+                                {
                                     streamed_text.push_str(content);
                                 }
                             }
@@ -730,7 +774,9 @@ impl Default for InferenceOptions {
 pub fn resolve_project_root() -> PathBuf {
     let mut curr = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     for _ in 0..6 {
-        if curr.join("third_party/llama.cpp").exists() && curr.join("scripts/deploy_and_run.sh").exists() {
+        if curr.join("third_party/llama.cpp").exists()
+            && curr.join("scripts/deploy_and_run.sh").exists()
+        {
             return curr;
         }
         if let Some(parent) = curr.parent() {
@@ -750,7 +796,12 @@ impl InferenceSupervisor {
     pub async fn cleanup_remote(device_id: &str, server_pid: Option<u32>, rpc_port: u16) {
         if let Some(pid) = server_pid {
             let _ = tokio::process::Command::new("adb")
-                .args(["-s", device_id, "shell", &format!("kill -9 {pid} 2>/dev/null || kill {pid} 2>/dev/null || true")])
+                .args([
+                    "-s",
+                    device_id,
+                    "shell",
+                    &format!("kill -9 {pid} 2>/dev/null || kill {pid} 2>/dev/null || true"),
+                ])
                 .output()
                 .await;
         }
@@ -760,7 +811,13 @@ impl InferenceSupervisor {
             .await;
 
         let _ = tokio::process::Command::new("adb")
-            .args(["-s", device_id, "forward", "--remove", &format!("tcp:{rpc_port}")])
+            .args([
+                "-s",
+                device_id,
+                "forward",
+                "--remove",
+                &format!("tcp:{rpc_port}"),
+            ])
             .output()
             .await;
     }
@@ -800,10 +857,8 @@ impl InferenceSupervisor {
         // 1. Validation
         let resolved_model = validate_model_path(&options.model_path.to_string_lossy())
             .map_err(|e| (e.message, vec![e.guidance]))?;
-        validate_context_size(options.ctx_size, None)
-            .map_err(|e| (e.message, vec![e.guidance]))?;
-        validate_prompt(&options.prompt)
-            .map_err(|e| (e.message, vec![e.guidance]))?;
+        validate_context_size(options.ctx_size, None).map_err(|e| (e.message, vec![e.guidance]))?;
+        validate_prompt(&options.prompt).map_err(|e| (e.message, vec![e.guidance]))?;
 
         let project_root = resolve_project_root();
         let host_llama_cli = match resolve_llama_cli_binary() {
@@ -878,7 +933,15 @@ impl InferenceSupervisor {
         }
 
         // 3. Explicit Legacy ADB Fallback (only when enabled)
-        Self::run_supervised_adb(options, resolved_model, host_llama_cli, project_root, tx, cancel_rx).await
+        Self::run_supervised_adb(
+            options,
+            resolved_model,
+            host_llama_cli,
+            project_root,
+            tx,
+            cancel_rx,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -898,13 +961,15 @@ impl InferenceSupervisor {
         });
 
         let hb = mux.request_heartbeat(0, Duration::from_secs(3)).await.ok();
-        let mut avail_mem_bytes = hb
+        let mut avail_mem_bytes =
+            hb.as_ref()
+                .and_then(|h| match (h.memory_total_bytes, h.memory_used_bytes) {
+                    (Some(total), Some(used)) => Some(total.saturating_sub(used)),
+                    _ => None,
+                });
+        let batt_pct = hb
             .as_ref()
-            .and_then(|h| match (h.memory_total_bytes, h.memory_used_bytes) {
-                (Some(total), Some(used)) => Some(total.saturating_sub(used)),
-                _ => None,
-            });
-        let batt_pct = hb.as_ref().and_then(|h| h.battery_percent.map(|b| b as u32));
+            .and_then(|h| h.battery_percent.map(|b| b as u32));
         let batt_temp = hb.as_ref().and_then(|h| h.temperature_celsius);
 
         // Start remote RPC server via RPC_CONTROL before planning if memory wasn't in heartbeat
@@ -913,7 +978,12 @@ impl InferenceSupervisor {
             progress: 0.40,
         });
         let rpc_ctrl = mux
-            .rpc_control("start", options.threads as u32, options.rpc_port, Duration::from_secs(10))
+            .rpc_control(
+                "start",
+                options.threads as u32,
+                options.rpc_port,
+                Duration::from_secs(10),
+            )
             .await
             .map_err(|e| {
                 mux.shutdown();
@@ -937,7 +1007,9 @@ impl InferenceSupervisor {
         let phone_avail_bytes = avail_mem_bytes.unwrap_or(0);
         let safe_headroom_bytes = phone_avail_bytes.saturating_sub(1200 * 1024 * 1024);
         if safe_headroom_bytes < 300 * 1024 * 1024 {
-            let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+            let _ = mux
+                .rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3))
+                .await;
             mux.shutdown();
             return Err((
                 format!(
@@ -945,14 +1017,19 @@ impl InferenceSupervisor {
                     phone_avail_bytes / 1048576,
                     safe_headroom_bytes / 1048576
                 ),
-                vec!["Close background apps on phone to free up at least 1.5 GB available RAM.".into()],
+                vec![
+                    "Close background apps on phone to free up at least 1.5 GB available RAM."
+                        .into(),
+                ],
             ));
         }
 
         let host_avail_bytes = match read_host_meminfo() {
             Ok((avail, _)) => avail,
             Err(e) => {
-                let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+                let _ = mux
+                    .rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3))
+                    .await;
                 mux.shutdown();
                 return Err((
                     format!("Failed to query host physical memory: {e}"),
@@ -963,7 +1040,10 @@ impl InferenceSupervisor {
 
         let model = GgufModel::open(&resolved_model).map_err(|e| {
             mux.shutdown();
-            (format!("Failed to parse GGUF model: {e}"), vec!["Check model file integrity".into()])
+            (
+                format!("Failed to parse GGUF model: {e}"),
+                vec!["Check model file integrity".into()],
+            )
         })?;
 
         let link_bandwidth_mbps = match kind {
@@ -978,7 +1058,9 @@ impl InferenceSupervisor {
             link_bandwidth_mbps,
         );
         if !plan.can_execute_hybrid_distributed || !plan.worker_ram_fits || !plan.host_ram_fits {
-            let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+            let _ = mux
+                .rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3))
+                .await;
             mux.shutdown();
             return Err((
                 "Partition planner determined hybrid distributed inference is infeasible.".into(),
@@ -992,7 +1074,9 @@ impl InferenceSupervisor {
             match options.layers_offload.parse::<usize>() {
                 Ok(n) => {
                     if let Err(e) = validate_layers(n, model.block_count) {
-                        let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+                        let _ = mux
+                            .rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3))
+                            .await;
                         mux.shutdown();
                         return Err((e.message, vec![e.guidance]));
                     }
@@ -1004,7 +1088,10 @@ impl InferenceSupervisor {
 
         let tunnel = mux.open_rpc_tunnel(rpc_ctrl.port).await.map_err(|e| {
             mux.shutdown();
-            (format!("Failed to open LocalRpcTunnel: {e}"), vec!["Verify worker connection.".into()])
+            (
+                format!("Failed to open LocalRpcTunnel: {e}"),
+                vec!["Verify worker connection.".into()],
+            )
         })?;
         let local_rpc_addr = tunnel.local_addr();
 
@@ -1015,20 +1102,30 @@ impl InferenceSupervisor {
 
         let host_bin_dir = host_llama_cli.parent().unwrap_or(&project_root);
         let ld_library_path = match std::env::var("LD_LIBRARY_PATH") {
-            Ok(existing) if !existing.is_empty() => format!("{}:/usr/lib:{}", host_bin_dir.display(), existing),
+            Ok(existing) if !existing.is_empty() => {
+                format!("{}:/usr/lib:{}", host_bin_dir.display(), existing)
+            }
             _ => format!("{}:/usr/lib", host_bin_dir.display()),
         };
 
         let mut llama_cmd = tokio::process::Command::new(&host_llama_cli);
         llama_cmd
-            .arg("--model").arg(&resolved_model)
-            .arg("--rpc").arg(&local_rpc_addr)
-            .arg("--gpu-layers").arg(layers_to_offload.to_string())
-            .arg("--ctx-size").arg(options.ctx_size.to_string())
-            .arg("--split-mode").arg("layer")
-            .arg("--threads").arg(options.threads.to_string())
-            .arg("--prompt").arg(&options.prompt)
-            .arg("--n-predict").arg(options.n_predict.to_string())
+            .arg("--model")
+            .arg(&resolved_model)
+            .arg("--rpc")
+            .arg(&local_rpc_addr)
+            .arg("--gpu-layers")
+            .arg(layers_to_offload.to_string())
+            .arg("--ctx-size")
+            .arg(options.ctx_size.to_string())
+            .arg("--split-mode")
+            .arg("layer")
+            .arg("--threads")
+            .arg(options.threads.to_string())
+            .arg("--prompt")
+            .arg(&options.prompt)
+            .arg("--n-predict")
+            .arg(options.n_predict.to_string())
             .arg("--single-turn")
             .arg("--verbose-prompt")
             .arg("-v")
@@ -1045,9 +1142,14 @@ impl InferenceSupervisor {
             Ok(c) => c,
             Err(e) => {
                 drop(tunnel);
-                let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+                let _ = mux
+                    .rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3))
+                    .await;
                 mux.shutdown();
-                return Err((format!("Failed to spawn llama-cli: {e}"), vec!["Check binary execution permissions".into()]));
+                return Err((
+                    format!("Failed to spawn llama-cli: {e}"),
+                    vec!["Check binary execution permissions".into()],
+                ));
             }
         };
 
@@ -1161,16 +1263,31 @@ impl InferenceSupervisor {
 
         let status = child.wait().await;
         drop(tunnel);
-        let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+        let _ = mux
+            .rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3))
+            .await;
         mux.shutdown();
 
-        let host_log_path = options.host_log_dest.unwrap_or_else(|| PathBuf::from("llama-cli-host.log"));
-        if crate::storage::StorageGuard::validate_write_destination(&host_log_path, full_log.len() as u64, 50).is_ok() {
+        let host_log_path = options
+            .host_log_dest
+            .unwrap_or_else(|| PathBuf::from("llama-cli-host.log"));
+        if crate::storage::StorageGuard::validate_write_destination(
+            &host_log_path,
+            full_log.len() as u64,
+            50,
+        )
+        .is_ok()
+        {
             let _ = std::fs::write(&host_log_path, &full_log);
         }
-        let device_log_path = options.device_log_dest.unwrap_or_else(|| PathBuf::from("rpc-server-device.log"));
+        let device_log_path = options
+            .device_log_dest
+            .unwrap_or_else(|| PathBuf::from("rpc-server-device.log"));
 
-        let model_name = resolved_model.file_name().and_then(|n| n.to_str()).unwrap_or("Model");
+        let model_name = resolved_model
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Model");
         let parsed = parse_llama_output(
             &full_log,
             model_name,
@@ -1192,8 +1309,14 @@ impl InferenceSupervisor {
             }
             None => {
                 let err_msg = format!("llama-cli exited with code {:?}, but output could not be parsed into performance metrics.", status.map(|s| s.code()));
-                let _ = tx.send(InferenceMessage::Completed(Err((err_msg.clone(), vec!["Check llama-cli-host.log for details.".into()]))));
-                Err((err_msg, vec!["Check llama-cli-host.log for full output.".into()]))
+                let _ = tx.send(InferenceMessage::Completed(Err((
+                    err_msg.clone(),
+                    vec!["Check llama-cli-host.log for details.".into()],
+                ))));
+                Err((
+                    err_msg,
+                    vec!["Check llama-cli-host.log for full output.".into()],
+                ))
             }
         }
     }
@@ -1210,8 +1333,13 @@ impl InferenceSupervisor {
 
         if !android_bin_dir.join("ggml-rpc-server").exists() {
             return Err((
-                format!("Android ARM64 binary missing: {}", android_bin_dir.join("ggml-rpc-server").display()),
-                vec!["Cross-compile Android llama.cpp binaries using Android NDK toolchain.".into()],
+                format!(
+                    "Android ARM64 binary missing: {}",
+                    android_bin_dir.join("ggml-rpc-server").display()
+                ),
+                vec![
+                    "Cross-compile Android llama.cpp binaries using Android NDK toolchain.".into(),
+                ],
             ));
         }
 
@@ -1230,7 +1358,8 @@ impl InferenceSupervisor {
                 vec![
                     "Connect an Android phone via USB-C cable.".into(),
                     "Enable Developer Options -> USB Debugging on the phone.".into(),
-                    "Accept the 'Allow USB debugging?' authorization prompt on the phone screen.".into(),
+                    "Accept the 'Allow USB debugging?' authorization prompt on the phone screen."
+                        .into(),
                 ],
             ));
         }
@@ -1259,8 +1388,12 @@ impl InferenceSupervisor {
             return Err(("Inference cancelled by operator.".into(), vec![]));
         }
 
-        let phone_mem = adb.query_meminfo().await
-            .map_err(|e| (format!("Failed to query device /proc/meminfo: {e}"), vec!["Verify ADB permissions".into()]))?;
+        let phone_mem = adb.query_meminfo().await.map_err(|e| {
+            (
+                format!("Failed to query device /proc/meminfo: {e}"),
+                vec!["Verify ADB permissions".into()],
+            )
+        })?;
         let phone_battery = adb.query_battery().await.ok();
         let (batt_pct, batt_temp) = match phone_battery {
             Some((b, t, _)) => (Some(b), Some(t as f64)),
@@ -1278,15 +1411,26 @@ impl InferenceSupervisor {
             }
         };
 
-        let model = GgufModel::open(&resolved_model)
-            .map_err(|e| (format!("Failed to parse GGUF model: {e}"), vec!["Check model file integrity".into()]))?;
+        let model = GgufModel::open(&resolved_model).map_err(|e| {
+            (
+                format!("Failed to parse GGUF model: {e}"),
+                vec!["Check model file integrity".into()],
+            )
+        })?;
 
         let safe_headroom_bytes = phone_mem.available_bytes.saturating_sub(1200 * 1024 * 1024);
         if safe_headroom_bytes < 300 * 1024 * 1024 {
             Self::cleanup_remote(&device_id, None, options.rpc_port).await;
             return Err((
-                format!("Insufficient phone available RAM ({} MB). Safe headroom is only {} MB.", phone_mem.available_bytes / 1048576, safe_headroom_bytes / 1048576),
-                vec!["Close background apps on phone to free up at least 1.5 GB available RAM.".into()],
+                format!(
+                    "Insufficient phone available RAM ({} MB). Safe headroom is only {} MB.",
+                    phone_mem.available_bytes / 1048576,
+                    safe_headroom_bytes / 1048576
+                ),
+                vec![
+                    "Close background apps on phone to free up at least 1.5 GB available RAM."
+                        .into(),
+                ],
             ));
         }
 
@@ -1336,7 +1480,8 @@ impl InferenceSupervisor {
         let android_dir = "/data/local/tmp/pocketbridge";
         let _ = tokio::process::Command::new("adb")
             .args(["-s", &device_id, "shell", "mkdir", "-p", android_dir])
-            .output().await;
+            .output()
+            .await;
 
         let mut android_bins = vec!["ggml-rpc-server".to_string()];
         if let Ok(entries) = std::fs::read_dir(&android_bin_dir) {
@@ -1357,17 +1502,35 @@ impl InferenceSupervisor {
             let local_file = android_bin_dir.join(bin);
             if local_file.exists() {
                 let push_res = tokio::process::Command::new("adb")
-                    .args(["-s", &device_id, "push", &local_file.to_string_lossy(), &format!("{android_dir}/")])
-                    .output().await;
+                    .args([
+                        "-s",
+                        &device_id,
+                        "push",
+                        &local_file.to_string_lossy(),
+                        &format!("{android_dir}/"),
+                    ])
+                    .output()
+                    .await;
                 if let Err(e) = push_res {
-                    return Err((format!("Failed to push {bin} to Android: {e}"), vec!["Check USB connection".into()]));
+                    return Err((
+                        format!("Failed to push {bin} to Android: {e}"),
+                        vec!["Check USB connection".into()],
+                    ));
                 }
             }
         }
 
         let _ = tokio::process::Command::new("adb")
-            .args(["-s", &device_id, "shell", "chmod", "+x", &format!("{android_dir}/ggml-rpc-server")])
-            .output().await;
+            .args([
+                "-s",
+                &device_id,
+                "shell",
+                "chmod",
+                "+x",
+                &format!("{android_dir}/ggml-rpc-server"),
+            ])
+            .output()
+            .await;
 
         // 5. Start Remote RPC Server
         let _ = tx.send(InferenceMessage::Stage {
@@ -1383,8 +1546,16 @@ impl InferenceSupervisor {
 
         Self::cleanup_remote(&device_id, None, options.rpc_port).await;
         let _ = tokio::process::Command::new("adb")
-            .args(["-s", &device_id, "shell", "rm", "-f", &format!("{android_dir}/rpc-server.log")])
-            .output().await;
+            .args([
+                "-s",
+                &device_id,
+                "shell",
+                "rm",
+                "-f",
+                &format!("{android_dir}/rpc-server.log"),
+            ])
+            .output()
+            .await;
 
         tokio::select! {
             _ = &mut cancel_rx => {
@@ -1396,10 +1567,23 @@ impl InferenceSupervisor {
         }
 
         let fwd_status = tokio::process::Command::new("adb")
-            .args(["-s", &device_id, "forward", &format!("tcp:{}", options.rpc_port), &format!("tcp:{}", options.rpc_port)])
-            .status().await;
+            .args([
+                "-s",
+                &device_id,
+                "forward",
+                &format!("tcp:{}", options.rpc_port),
+                &format!("tcp:{}", options.rpc_port),
+            ])
+            .status()
+            .await;
         if !fwd_status.map(|s| s.success()).unwrap_or(false) {
-            return Err((format!("Failed to set up ADB port forward for port {}", options.rpc_port), vec!["Check if port is already in use".into()]));
+            return Err((
+                format!(
+                    "Failed to set up ADB port forward for port {}",
+                    options.rpc_port
+                ),
+                vec!["Check if port is already in use".into()],
+            ));
         }
 
         let start_cmd = format!(
@@ -1408,7 +1592,8 @@ impl InferenceSupervisor {
         );
         let _ = tokio::process::Command::new("adb")
             .args(["-s", &device_id, "shell", &start_cmd])
-            .output().await;
+            .output()
+            .await;
 
         tokio::select! {
             _ = &mut cancel_rx => {
@@ -1421,11 +1606,15 @@ impl InferenceSupervisor {
 
         let pgrep_out = tokio::process::Command::new("adb")
             .args(["-s", &device_id, "shell", "pgrep", "-f", "ggml-rpc-server"])
-            .output().await;
+            .output()
+            .await;
         let mut server_pid: Option<u32> = match pgrep_out {
             Ok(out) => {
                 let pid_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                pid_str.lines().next().and_then(|l| l.trim().parse::<u32>().ok())
+                pid_str
+                    .lines()
+                    .next()
+                    .and_then(|l| l.trim().parse::<u32>().ok())
             }
             Err(_) => None,
         };
@@ -1433,22 +1622,35 @@ impl InferenceSupervisor {
         if server_pid.is_none() {
             let pidof_out = tokio::process::Command::new("adb")
                 .args(["-s", &device_id, "shell", "pidof", "ggml-rpc-server"])
-                .output().await;
+                .output()
+                .await;
             if let Ok(out) = pidof_out {
                 let pid_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                server_pid = pid_str.split_whitespace().next().and_then(|p| p.parse::<u32>().ok());
+                server_pid = pid_str
+                    .split_whitespace()
+                    .next()
+                    .and_then(|p| p.parse::<u32>().ok());
             }
         }
 
         if server_pid.is_none() {
             let diag_log = tokio::process::Command::new("adb")
-                .args(["-s", &device_id, "shell", "cat", &format!("{android_dir}/rpc-server.log")])
-                .output().await
+                .args([
+                    "-s",
+                    &device_id,
+                    "shell",
+                    "cat",
+                    &format!("{android_dir}/rpc-server.log"),
+                ])
+                .output()
+                .await
                 .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
                 .unwrap_or_default();
             Self::cleanup_remote(&device_id, None, options.rpc_port).await;
             return Err((
-                format!("ggml-rpc-server failed to bind on Android device. Remote log:\n{diag_log}"),
+                format!(
+                    "ggml-rpc-server failed to bind on Android device. Remote log:\n{diag_log}"
+                ),
                 vec!["Verify port is free and phone has sufficient memory.".into()],
             ));
         }
@@ -1461,20 +1663,30 @@ impl InferenceSupervisor {
 
         let host_bin_dir = host_llama_cli.parent().unwrap_or(&project_root);
         let ld_library_path = match std::env::var("LD_LIBRARY_PATH") {
-            Ok(existing) if !existing.is_empty() => format!("{}:/usr/lib:{}", host_bin_dir.display(), existing),
+            Ok(existing) if !existing.is_empty() => {
+                format!("{}:/usr/lib:{}", host_bin_dir.display(), existing)
+            }
             _ => format!("{}:/usr/lib", host_bin_dir.display()),
         };
 
         let mut llama_cmd = tokio::process::Command::new(&host_llama_cli);
         llama_cmd
-            .arg("--model").arg(&resolved_model)
-            .arg("--rpc").arg(format!("127.0.0.1:{}", options.rpc_port))
-            .arg("--gpu-layers").arg(layers_to_offload.to_string())
-            .arg("--ctx-size").arg(options.ctx_size.to_string())
-            .arg("--split-mode").arg("layer")
-            .arg("--threads").arg(options.threads.to_string())
-            .arg("--prompt").arg(&options.prompt)
-            .arg("--n-predict").arg(options.n_predict.to_string())
+            .arg("--model")
+            .arg(&resolved_model)
+            .arg("--rpc")
+            .arg(format!("127.0.0.1:{}", options.rpc_port))
+            .arg("--gpu-layers")
+            .arg(layers_to_offload.to_string())
+            .arg("--ctx-size")
+            .arg(options.ctx_size.to_string())
+            .arg("--split-mode")
+            .arg("layer")
+            .arg("--threads")
+            .arg(options.threads.to_string())
+            .arg("--prompt")
+            .arg(&options.prompt)
+            .arg("--n-predict")
+            .arg(options.n_predict.to_string())
             .arg("--single-turn")
             .arg("--verbose-prompt")
             .arg("-v")
@@ -1491,7 +1703,10 @@ impl InferenceSupervisor {
             Ok(c) => c,
             Err(e) => {
                 Self::cleanup_remote(&device_id, server_pid, options.rpc_port).await;
-                return Err((format!("Failed to spawn llama-cli: {e}"), vec!["Check binary execution permissions".into()]));
+                return Err((
+                    format!("Failed to spawn llama-cli: {e}"),
+                    vec!["Check binary execution permissions".into()],
+                ));
             }
         };
 
@@ -1612,19 +1827,45 @@ impl InferenceSupervisor {
         Self::cleanup_remote(&device_id, server_pid, options.rpc_port).await;
 
         // Save logs if destinations configured and storage guard allows
-        let host_log_path = options.host_log_dest.unwrap_or_else(|| PathBuf::from("llama-cli-host.log"));
-        if crate::storage::StorageGuard::validate_write_destination(&host_log_path, full_log.len() as u64, 50).is_ok() {
+        let host_log_path = options
+            .host_log_dest
+            .unwrap_or_else(|| PathBuf::from("llama-cli-host.log"));
+        if crate::storage::StorageGuard::validate_write_destination(
+            &host_log_path,
+            full_log.len() as u64,
+            50,
+        )
+        .is_ok()
+        {
             let _ = std::fs::write(&host_log_path, &full_log);
         }
 
-        let device_log_path = options.device_log_dest.unwrap_or_else(|| PathBuf::from("rpc-server-device.log"));
-        if crate::storage::StorageGuard::validate_write_destination(&device_log_path, 1024 * 1024, 50).is_ok() {
+        let device_log_path = options
+            .device_log_dest
+            .unwrap_or_else(|| PathBuf::from("rpc-server-device.log"));
+        if crate::storage::StorageGuard::validate_write_destination(
+            &device_log_path,
+            1024 * 1024,
+            50,
+        )
+        .is_ok()
+        {
             let _ = tokio::process::Command::new("adb")
-                .args(["-s", &device_id, "pull", &format!("{android_dir}/rpc-server.log"), &device_log_path.to_string_lossy()])
-                .output().await;
+                .args([
+                    "-s",
+                    &device_id,
+                    "pull",
+                    &format!("{android_dir}/rpc-server.log"),
+                    &device_log_path.to_string_lossy(),
+                ])
+                .output()
+                .await;
         }
 
-        let model_name = resolved_model.file_name().and_then(|n| n.to_str()).unwrap_or("Model");
+        let model_name = resolved_model
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Model");
         let parsed = parse_llama_output(
             &full_log,
             model_name,
@@ -1646,8 +1887,14 @@ impl InferenceSupervisor {
             }
             None => {
                 let err_msg = format!("llama-cli exited with code {:?}, but output could not be parsed into performance metrics.", status.map(|s| s.code()));
-                let _ = tx.send(InferenceMessage::Completed(Err((err_msg.clone(), vec!["Check llama-cli-host.log for details.".into()]))));
-                Err((err_msg, vec!["Check llama-cli-host.log for full output.".into()]))
+                let _ = tx.send(InferenceMessage::Completed(Err((
+                    err_msg.clone(),
+                    vec!["Check llama-cli-host.log for details.".into()],
+                ))));
+                Err((
+                    err_msg,
+                    vec!["Check llama-cli-host.log for full output.".into()],
+                ))
             }
         }
     }
@@ -1660,7 +1907,10 @@ impl InferenceSupervisor {
     ) -> Result<InferenceResult, (String, Vec<String>)> {
         let project_root = resolve_project_root();
         let script_path = project_root.join("scripts/deploy_and_run.sh");
-        let target_device = AdbTransport::new(options.rpc_port).resolve_target_device().await.ok();
+        let target_device = AdbTransport::new(options.rpc_port)
+            .resolve_target_device()
+            .await
+            .ok();
 
         if !script_path.exists() {
             return Err((
@@ -1669,18 +1919,29 @@ impl InferenceSupervisor {
             ));
         }
 
-        let host_log_dest = options.host_log_dest.unwrap_or_else(|| PathBuf::from("llama-cli-host.log"));
-        let device_log_dest = options.device_log_dest.unwrap_or_else(|| PathBuf::from("rpc-server-device.log"));
+        let host_log_dest = options
+            .host_log_dest
+            .unwrap_or_else(|| PathBuf::from("llama-cli-host.log"));
+        let device_log_dest = options
+            .device_log_dest
+            .unwrap_or_else(|| PathBuf::from("rpc-server-device.log"));
 
         let mut cmd = tokio::process::Command::new(&script_path);
         cmd.current_dir(&project_root)
-            .arg("--model-path").arg(&options.model_path)
-            .arg("--ctx-size").arg(options.ctx_size.to_string())
-            .arg("--layers").arg(&options.layers_offload)
-            .arg("--prompt").arg(&options.prompt)
-            .arg("--port").arg(options.rpc_port.to_string())
-            .arg("--host-log-dest").arg(&host_log_dest)
-            .arg("--log-dest").arg(&device_log_dest)
+            .arg("--model-path")
+            .arg(&options.model_path)
+            .arg("--ctx-size")
+            .arg(options.ctx_size.to_string())
+            .arg("--layers")
+            .arg(&options.layers_offload)
+            .arg("--prompt")
+            .arg(&options.prompt)
+            .arg("--port")
+            .arg(options.rpc_port.to_string())
+            .arg("--host-log-dest")
+            .arg(&host_log_dest)
+            .arg("--log-dest")
+            .arg(&device_log_dest)
             .arg("--run")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -1689,7 +1950,10 @@ impl InferenceSupervisor {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                return Err((format!("Failed to spawn deploy_and_run.sh: {e}"), vec!["Check execution permissions (+x).".into()]));
+                return Err((
+                    format!("Failed to spawn deploy_and_run.sh: {e}"),
+                    vec!["Check execution permissions (+x).".into()],
+                ));
             }
         };
 
@@ -1791,7 +2055,11 @@ impl InferenceSupervisor {
         }
 
         let status = child.wait().await;
-        let model_name = options.model_path.file_name().and_then(|n| n.to_str()).unwrap_or("Model");
+        let model_name = options
+            .model_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Model");
 
         let parsed = parse_llama_output(
             &full_log,
@@ -1813,8 +2081,14 @@ impl InferenceSupervisor {
                 Ok(res)
             }
             None => {
-                let err_msg = format!("deploy_and_run.sh exited with code {:?}.", status.map(|s| s.code()));
-                let _ = tx.send(InferenceMessage::Completed(Err((err_msg.clone(), vec!["Check logs for output.".into()]))));
+                let err_msg = format!(
+                    "deploy_and_run.sh exited with code {:?}.",
+                    status.map(|s| s.code())
+                );
+                let _ = tx.send(InferenceMessage::Completed(Err((
+                    err_msg.clone(),
+                    vec!["Check logs for output.".into()],
+                ))));
                 Err((err_msg, vec!["Review host and device logs.".into()]))
             }
         }
@@ -1885,7 +2159,8 @@ mod tests {
             Some(37.5),
             "llama-cli-host.log",
             "rpc-server-device.log",
-        ).expect("Must parse valid log");
+        )
+        .expect("Must parse valid log");
 
         assert_eq!(res.prompt_tokens, 30);
         assert!((res.prompt_eval_ms - 2298.32).abs() < 0.01);
@@ -1894,7 +2169,9 @@ mod tests {
         assert!((res.gen_eval_ms - 9147.68).abs() < 0.01);
         assert!((res.gen_speed_tok_s - 5.14).abs() < 0.01);
         assert!((res.total_latency_ms - 11446.00).abs() < 0.01);
-        assert!(res.generated_text.contains("Distributed computing between a laptop and mobile phone is challenging"));
+        assert!(res
+            .generated_text
+            .contains("Distributed computing between a laptop and mobile phone is challenging"));
         assert_eq!(res.phone_ram_mib, Some(2331));
         assert_eq!(res.host_ram_mib, Some(720));
         assert_eq!(res.phone_battery_pct, Some(45));
@@ -1904,7 +2181,10 @@ mod tests {
     #[test]
     fn test_read_host_meminfo_live() {
         let res = read_host_meminfo();
-        assert!(res.is_ok(), "Host meminfo should be read successfully from /proc/meminfo or libc sysconf");
+        assert!(
+            res.is_ok(),
+            "Host meminfo should be read successfully from /proc/meminfo or libc sysconf"
+        );
         let (avail, _swap) = res.unwrap();
         assert!(avail > 0, "Available host memory must be positive");
     }

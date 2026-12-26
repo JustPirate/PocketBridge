@@ -27,7 +27,7 @@ async fn test_fallback_auto_prefers_aoa_when_available() {
     let transport = UnifiedTransport::default().with_preference(TransportPreference::Auto);
     assert_eq!(transport.preference(), TransportPreference::Auto);
 
-    if let Some(aoa_stream) = common::connect_live_aoa_or_skip().await {
+    if let Some((_aoa_guard, aoa_stream)) = common::connect_live_aoa_or_skip().await {
         let stream = TransportStream::Aoa(aoa_stream);
         assert!(stream.is_aoa());
         assert_eq!(stream.kind(), TransportKind::Aoa);
@@ -36,11 +36,14 @@ async fn test_fallback_auto_prefers_aoa_when_available() {
 
 #[tokio::test]
 async fn test_fallback_auto_falls_back_to_adb_on_aoa_failure() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let transport = UnifiedTransport::default().with_preference(TransportPreference::Auto);
     assert_eq!(transport.preference(), TransportPreference::Auto);
 
-    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 
@@ -59,7 +62,10 @@ async fn test_fallback_auto_falls_back_to_adb_on_aoa_failure() {
 async fn test_fallback_auto_falls_back_when_no_usb_devices() {
     let transport = UnifiedTransport::default().with_preference(TransportPreference::Auto);
     assert_eq!(transport.preference(), TransportPreference::Auto);
-    assert_eq!(transport.adb().port(), pocketbridge_core::transport::DEFAULT_PORT);
+    assert_eq!(
+        transport.adb().port(),
+        pocketbridge_core::transport::DEFAULT_PORT
+    );
 }
 
 #[tokio::test]
@@ -67,7 +73,7 @@ async fn test_mode_aoa_only_success() {
     let transport = UnifiedTransport::default().with_preference(TransportPreference::AoaOnly);
     assert_eq!(transport.preference(), TransportPreference::AoaOnly);
 
-    if let Some(aoa_stream) = common::connect_live_aoa_or_skip().await {
+    if let Some((_aoa_guard, aoa_stream)) = common::connect_live_aoa_or_skip().await {
         let stream = TransportStream::Aoa(aoa_stream);
         assert!(stream.is_aoa());
         assert_eq!(stream.kind(), TransportKind::Aoa);
@@ -76,6 +82,7 @@ async fn test_mode_aoa_only_success() {
 
 #[tokio::test]
 async fn test_mode_aoa_only_fails_without_fallback() {
+    let _aoa_guard = common::lock_live_aoa().await;
     let transport = UnifiedTransport::default().with_preference(TransportPreference::AoaOnly);
     assert_eq!(transport.preference(), TransportPreference::AoaOnly);
 
@@ -93,7 +100,9 @@ async fn test_mode_adb_only_bypasses_usb() {
     let transport = UnifiedTransport::default().with_preference(TransportPreference::AdbOnly);
     assert_eq!(transport.preference(), TransportPreference::AdbOnly);
 
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let Some((_guard, _stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
         return;
     };
@@ -105,9 +114,11 @@ async fn test_mode_adb_only_bypasses_usb() {
 
 #[tokio::test]
 async fn test_fallback_both_transports_unavailable() {
+    let _aoa_guard = common::lock_live_aoa().await;
     // When pointing ADB to an unallocated local port where no worker or ADB forward exists
     let closed_port = common::get_free_port().await;
-    let transport = UnifiedTransport::new(closed_port).with_preference(TransportPreference::AoaOnly);
+    let transport =
+        UnifiedTransport::new(closed_port).with_preference(TransportPreference::AoaOnly);
 
     if !transport.aoa().check_available() {
         let result = transport.connect().await;
@@ -150,7 +161,10 @@ async fn test_fallback_max_envelope_threshold_on_fallback_stream() {
             assert_eq!(max, MAX_ENVELOPE_SIZE);
             assert!(size > MAX_ENVELOPE_SIZE);
         }
-        other => panic!("Expected MessageTooLarge on fallback stream, got {:?}", other),
+        other => panic!(
+            "Expected MessageTooLarge on fallback stream, got {:?}",
+            other
+        ),
     }
 }
 
@@ -179,8 +193,11 @@ async fn test_fallback_stream_type_identification() {
 
 #[tokio::test]
 async fn test_fallback_stream_with_chunk_transform_adapter() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 
@@ -233,8 +250,11 @@ async fn test_fallback_stream_with_chunk_transform_adapter() {
 
 #[tokio::test]
 async fn test_fallback_stream_with_cancellation_propagation() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 
@@ -251,8 +271,11 @@ async fn test_fallback_stream_with_cancellation_propagation() {
 
 #[tokio::test]
 async fn test_fallback_real_world_usb_unauthorized_failover() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 
@@ -264,8 +287,11 @@ async fn test_fallback_real_world_usb_unauthorized_failover() {
 
 #[tokio::test]
 async fn test_fallback_adapter_continuity_multi_job_pipeline() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 

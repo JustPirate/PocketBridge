@@ -6,9 +6,8 @@
 use serde_json::json;
 
 use pocketbridge_core::adapter::{
-    AdapterRegistry, DistributedRenderingAdapter, PixelFormat, RenderJob,
-    RendererBackend, RenderingAdapter, RenderingError, TileCoordinates,
-    WorkloadAdapter, RENDERING_ADAPTER_ID,
+    AdapterRegistry, DistributedRenderingAdapter, PixelFormat, RenderJob, RendererBackend,
+    RenderingAdapter, RenderingError, TileCoordinates, WorkloadAdapter, RENDERING_ADAPTER_ID,
 };
 use pocketbridge_core::error::PocketBridgeError;
 
@@ -53,15 +52,27 @@ fn test_blender_cli_exact_argument_sequence_and_flags_animation() {
     assert_eq!(cmd[6], "PNG");
 
     // 4. Extra args must be injected before the render action trigger
-    let threads_idx = cmd.iter().position(|r| r == "--threads").expect("--threads must be present");
+    let threads_idx = cmd
+        .iter()
+        .position(|r| r == "--threads")
+        .expect("--threads must be present");
     assert_eq!(cmd[threads_idx + 1], "16");
 
     // 5. Animation render flags: -s <start> -e <end> -a
-    let s_idx = cmd.iter().position(|r| r == "-s").expect("-s must be present");
+    let s_idx = cmd
+        .iter()
+        .position(|r| r == "-s")
+        .expect("-s must be present");
     assert_eq!(cmd[s_idx + 1], "101");
-    let e_idx = cmd.iter().position(|r| r == "-e").expect("-e must be present");
+    let e_idx = cmd
+        .iter()
+        .position(|r| r == "-e")
+        .expect("-e must be present");
     assert_eq!(cmd[e_idx + 1], "250");
-    let a_idx = cmd.iter().position(|r| r == "-a").expect("-a must be present");
+    let a_idx = cmd
+        .iter()
+        .position(|r| r == "-a")
+        .expect("-a must be present");
 
     // In Blender CLI, the -a (render animation) flag triggers execution, so it must follow settings
     assert!(a_idx > s_idx && a_idx > e_idx && a_idx > threads_idx);
@@ -104,7 +115,10 @@ fn test_blender_cli_exact_argument_sequence_and_flags_still() {
     assert_eq!(cmd[6], "OPEN_EXR");
 
     // Still frame flags: -f 1
-    let f_idx = cmd.iter().position(|r| r == "-f").expect("-f must be present");
+    let f_idx = cmd
+        .iter()
+        .position(|r| r == "-f")
+        .expect("-f must be present");
     assert_eq!(cmd[f_idx + 1], "1");
     assert_eq!(cmd.last().unwrap(), "1");
 
@@ -118,13 +132,18 @@ fn test_blender_cli_exact_argument_sequence_and_flags_still() {
 fn extract_python_border_coords(py_expr: &str) -> (f64, f64, f64, f64) {
     let parse_val = |key: &str| -> f64 {
         let pattern = format!("{key} = ");
-        let pos = py_expr.find(&pattern).unwrap_or_else(|| panic!("Key '{key}' not found in: {py_expr}"));
+        let pos = py_expr
+            .find(&pattern)
+            .unwrap_or_else(|| panic!("Key '{key}' not found in: {py_expr}"));
         let start = pos + pattern.len();
         let end = py_expr[start..]
             .find(';')
             .map(|offset| start + offset)
             .unwrap_or(py_expr.len());
-        py_expr[start..end].trim().parse::<f64>().expect("Float parse failed")
+        py_expr[start..end]
+            .trim()
+            .parse::<f64>()
+            .expect("Float parse failed")
     };
 
     let min_x = parse_val("r.border_min_x");
@@ -181,9 +200,17 @@ fn test_blender_python_expr_border_clamping_and_normalization_adversarial() {
         for tile in tiles_to_test {
             let cmd = adapter
                 .build_renderer_command(&job, Some(&tile), None)
-                .unwrap_or_else(|e| panic!("Failed to build command for tile {:?} on {}x{}: {}", tile, w, h, e));
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "Failed to build command for tile {:?} on {}x{}: {}",
+                        tile, w, h, e
+                    )
+                });
 
-            let py_expr_idx = cmd.iter().position(|r| r == "--python-expr").expect("--python-expr must be present");
+            let py_expr_idx = cmd
+                .iter()
+                .position(|r| r == "--python-expr")
+                .expect("--python-expr must be present");
             let py_expr = &cmd[py_expr_idx + 1];
 
             assert!(py_expr.contains("import bpy;"));
@@ -231,7 +258,9 @@ fn test_blender_cli_boundary_and_error_cases() {
         backend: RendererBackend::Blender,
         ..Default::default()
     };
-    let err = adapter.build_renderer_command(&job_empty_scene, None, None).unwrap_err();
+    let err = adapter
+        .build_renderer_command(&job_empty_scene, None, None)
+        .unwrap_err();
     assert!(matches!(err, RenderingError::InvalidJob(_)));
 
     // 2. Empty output path
@@ -241,7 +270,9 @@ fn test_blender_cli_boundary_and_error_cases() {
         backend: RendererBackend::Blender,
         ..Default::default()
     };
-    let err = adapter.build_renderer_command(&job_empty_out, None, None).unwrap_err();
+    let err = adapter
+        .build_renderer_command(&job_empty_out, None, None)
+        .unwrap_err();
     assert!(matches!(err, RenderingError::InvalidJob(_)));
 
     // 3. Inverted frame range
@@ -251,17 +282,29 @@ fn test_blender_cli_boundary_and_error_cases() {
         backend: RendererBackend::Blender,
         ..Default::default()
     };
-    let err = adapter.build_renderer_command(&job_valid, None, Some((100, 99))).unwrap_err();
-    assert!(matches!(err, RenderingError::InvalidFrameRange { start: 100, end: 99 }));
+    let err = adapter
+        .build_renderer_command(&job_valid, None, Some((100, 99)))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        RenderingError::InvalidFrameRange {
+            start: 100,
+            end: 99
+        }
+    ));
 
     // 4. Tile out of bounds (x + width > canvas_width)
     let bad_tile_x = TileCoordinates::new(1900, 0, 100, 540, 0, 1);
-    let err = adapter.build_renderer_command(&job_valid, Some(&bad_tile_x), None).unwrap_err();
+    let err = adapter
+        .build_renderer_command(&job_valid, Some(&bad_tile_x), None)
+        .unwrap_err();
     assert!(matches!(err, RenderingError::TileOutOfBounds { .. }));
 
     // 5. Tile out of bounds (y + height > canvas_height)
     let bad_tile_y = TileCoordinates::new(0, 1000, 960, 100, 0, 1);
-    let err = adapter.build_renderer_command(&job_valid, Some(&bad_tile_y), None).unwrap_err();
+    let err = adapter
+        .build_renderer_command(&job_valid, Some(&bad_tile_y), None)
+        .unwrap_err();
     assert!(matches!(err, RenderingError::TileOutOfBounds { .. }));
 
     // 6. Backend mismatch
@@ -271,7 +314,9 @@ fn test_blender_cli_boundary_and_error_cases() {
         backend: RendererBackend::Ffmpeg,
         ..Default::default()
     };
-    let err = adapter.build_renderer_command(&job_ffmpeg, None, None).unwrap_err();
+    let err = adapter
+        .build_renderer_command(&job_ffmpeg, None, None)
+        .unwrap_err();
     assert!(matches!(err, RenderingError::BackendMismatch { .. }));
 }
 
@@ -310,19 +355,31 @@ fn test_ffmpeg_cli_full_frame_single() {
     assert!(!cmd.iter().any(|r| r == "-to"));
 
     // Input file flag
-    let i_idx = cmd.iter().position(|r| r == "-i").expect("-i must be present");
+    let i_idx = cmd
+        .iter()
+        .position(|r| r == "-i")
+        .expect("-i must be present");
     assert_eq!(cmd[i_idx + 1], "/storage/input_video.mp4");
 
     // Single frame extraction flag -vframes 1
-    let vf_idx = cmd.iter().position(|r| r == "-vframes").expect("-vframes must be present");
+    let vf_idx = cmd
+        .iter()
+        .position(|r| r == "-vframes")
+        .expect("-vframes must be present");
     assert_eq!(cmd[vf_idx + 1], "1");
 
     // Codec flag
-    let cv_idx = cmd.iter().position(|r| r == "-c:v").expect("-c:v must be present");
+    let cv_idx = cmd
+        .iter()
+        .position(|r| r == "-c:v")
+        .expect("-c:v must be present");
     assert_eq!(cmd[cv_idx + 1], "mjpeg");
 
     // Extra args
-    let qv_idx = cmd.iter().position(|r| r == "-q:v").expect("-q:v must be present");
+    let qv_idx = cmd
+        .iter()
+        .position(|r| r == "-q:v")
+        .expect("-q:v must be present");
     assert_eq!(cmd[qv_idx + 1], "2");
 
     // Output placement: must be the very last argument
@@ -360,23 +417,41 @@ fn test_ffmpeg_cli_cropped_stream_seeking_and_codec() {
     assert_eq!(cmd[1], "-y");
 
     // Stream seeking before -i for fast input seeking
-    let ss_idx = cmd.iter().position(|r| r == "-ss").expect("-ss must be present");
+    let ss_idx = cmd
+        .iter()
+        .position(|r| r == "-ss")
+        .expect("-ss must be present");
     assert_eq!(cmd[ss_idx + 1], "300");
-    let to_idx = cmd.iter().position(|r| r == "-to").expect("-to must be present");
+    let to_idx = cmd
+        .iter()
+        .position(|r| r == "-to")
+        .expect("-to must be present");
     assert_eq!(cmd[to_idx + 1], "600");
 
-    let i_idx = cmd.iter().position(|r| r == "-i").expect("-i must be present");
-    assert!(ss_idx < i_idx && to_idx < i_idx, "Seeking flags must appear before -i");
+    let i_idx = cmd
+        .iter()
+        .position(|r| r == "-i")
+        .expect("-i must be present");
+    assert!(
+        ss_idx < i_idx && to_idx < i_idx,
+        "Seeking flags must appear before -i"
+    );
 
     // -vframes 1 must NOT appear when frame_range is Some
     assert!(!cmd.iter().any(|r| r == "-vframes"));
 
     // Crop filter format: -vf crop=w:h:x:y
-    let vf_idx = cmd.iter().position(|r| r == "-vf").expect("-vf must be present");
+    let vf_idx = cmd
+        .iter()
+        .position(|r| r == "-vf")
+        .expect("-vf must be present");
     assert_eq!(cmd[vf_idx + 1], "crop=480:270:480:270");
 
     // Codec flag in lowercase
-    let cv_idx = cmd.iter().position(|r| r == "-c:v").expect("-c:v must be present");
+    let cv_idx = cmd
+        .iter()
+        .position(|r| r == "-c:v")
+        .expect("-c:v must be present");
     assert_eq!(cmd[cv_idx + 1], "rawvideo");
 
     // Final output placement
@@ -515,7 +590,9 @@ fn test_workload_adapter_negative_and_zero_dimensions() {
         "height": 1080
     });
     let err = adapter.validate_params(&json_zero_width).unwrap_err();
-    assert!(err.to_string().contains("Canvas width and height must be > 0"));
+    assert!(err
+        .to_string()
+        .contains("Canvas width and height must be > 0"));
 
     // 4. Zero height
     let json_zero_height = json!({
@@ -527,7 +604,9 @@ fn test_workload_adapter_negative_and_zero_dimensions() {
         "height": 0
     });
     let err = adapter.validate_params(&json_zero_height).unwrap_err();
-    assert!(err.to_string().contains("Canvas width and height must be > 0"));
+    assert!(err
+        .to_string()
+        .contains("Canvas width and height must be > 0"));
 }
 
 #[test]
@@ -546,7 +625,9 @@ fn test_workload_adapter_inverted_frames_and_blank_paths() {
         "end_frame": 50
     });
     let err = adapter.validate_params(&json_inverted_frames).unwrap_err();
-    assert!(err.to_string().contains("start_frame cannot exceed end_frame"));
+    assert!(err
+        .to_string()
+        .contains("start_frame cannot exceed end_frame"));
 
     // 2. Blank whitespace-only scene path
     let json_blank_scene = json!({
@@ -639,7 +720,9 @@ fn test_workload_adapter_estimate_payload_sizes() {
         "pixel_format": "rgba8"
     });
 
-    let (in_bytes, out_bytes) = adapter.estimate_payload_sizes(&params).expect("Estimation should succeed");
+    let (in_bytes, out_bytes) = adapter
+        .estimate_payload_sizes(&params)
+        .expect("Estimation should succeed");
 
     assert_eq!(in_bytes, 1024 * 1024); // Nominal 1MB
     let expected_out = 5 * 1920 * 1080 * 4;
@@ -665,7 +748,9 @@ fn test_workload_adapter_execute_local_success() {
         "pixel_format": "rgba8"
     });
 
-    let result = adapter.execute_local(&params).expect("Local execution should succeed");
+    let result = adapter
+        .execute_local(&params)
+        .expect("Local execution should succeed");
 
     assert_eq!(result.adapter_id, RENDERING_ADAPTER_ID);
     assert_eq!(result.status, "succeeded");
@@ -676,7 +761,10 @@ fn test_workload_adapter_execute_local_success() {
     let meta = result.metadata.expect("Metadata must be present");
     assert_eq!(meta["job_id"], "local-exec-job-001");
     assert_eq!(meta["tiles_count"], 4);
-    assert!(meta["command"].as_str().unwrap().starts_with("blender -b /scene.blend"));
+    assert!(meta["command"]
+        .as_str()
+        .unwrap()
+        .starts_with("blender -b /scene.blend"));
 }
 
 #[test]
@@ -709,7 +797,9 @@ fn test_adapter_registry_standard_integration() {
     );
 
     // 2. Verify adapter from registry supports validate_params
-    let adapter = registry.get(RENDERING_ADAPTER_ID).expect("Adapter must exist");
+    let adapter = registry
+        .get(RENDERING_ADAPTER_ID)
+        .expect("Adapter must exist");
     let valid_job = json!({
         "job_id": "reg-job-01",
         "backend": "blender",
@@ -736,7 +826,9 @@ fn test_adapter_registry_standard_integration() {
     assert_eq!(out_size, 1920 * 1080 * 4);
 
     // 4. Verify registry dispatch of execute_local directly (executes validate_params + execute_local)
-    let exec_res = registry.execute_local(RENDERING_ADAPTER_ID, &valid_job).unwrap();
+    let exec_res = registry
+        .execute_local(RENDERING_ADAPTER_ID, &valid_job)
+        .unwrap();
     assert_eq!(exec_res.status, "succeeded");
     assert_eq!(exec_res.adapter_id, RENDERING_ADAPTER_ID);
 
@@ -754,7 +846,8 @@ fn test_adapter_registry_standard_integration() {
 
 #[test]
 fn test_custom_renderer_backend_command_generation() {
-    let adapter = DistributedRenderingAdapter::new(RendererBackend::Custom("octane_cli".to_string()));
+    let adapter =
+        DistributedRenderingAdapter::new(RendererBackend::Custom("octane_cli".to_string()));
     let job = RenderJob {
         job_id: "custom-job-001".to_string(),
         backend: RendererBackend::Custom("octane_cli".to_string()),
@@ -782,7 +875,8 @@ fn test_custom_renderer_backend_command_generation() {
     assert!(cmd.contains(&"0".to_string()));
 
     // Test default "custom" name fallback to "custom_render"
-    let adapter_def_custom = DistributedRenderingAdapter::new(RendererBackend::Custom("custom".to_string()));
+    let adapter_def_custom =
+        DistributedRenderingAdapter::new(RendererBackend::Custom("custom".to_string()));
     let job_def_custom = RenderJob {
         backend: RendererBackend::Custom("custom".to_string()),
         ..job.clone()
@@ -907,7 +1001,12 @@ fn test_ffmpeg_paths_with_spaces_and_special_chars() {
 
     // Verify uncorrupted exact string preservation in arguments vector
     let i_pos = cmd.iter().position(|r| r == "-i").unwrap();
-    assert_eq!(cmd[i_pos + 1], "/Volumes/Media Files/Project 2026/Raw Footage #1.mp4");
-    assert_eq!(cmd.last().unwrap(), "/Volumes/Media Files/Render Output/Tile (0,0).nut");
+    assert_eq!(
+        cmd[i_pos + 1],
+        "/Volumes/Media Files/Project 2026/Raw Footage #1.mp4"
+    );
+    assert_eq!(
+        cmd.last().unwrap(),
+        "/Volumes/Media Files/Render Output/Tile (0,0).nut"
+    );
 }
-

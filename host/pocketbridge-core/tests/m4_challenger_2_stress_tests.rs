@@ -24,15 +24,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pocketbridge_core::adapter::{
-    execute_chunk_transform, AdapterRegistry,
-    ChunkTransformParams, DataAnalyticsParams, ImageBatchParams, ADAPTER_ID,
-    DATA_ANALYTICS_ADAPTER_ID, IMAGE_BATCH_ADAPTER_ID,
+    execute_chunk_transform, AdapterRegistry, ChunkTransformParams, DataAnalyticsParams,
+    ImageBatchParams, ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID, IMAGE_BATCH_ADAPTER_ID,
 };
 use pocketbridge_core::fleet::manager::NodeStatus;
 use pocketbridge_core::fleet::{
     aggregate_chunk_transform_results, partition_workload_chunks, ChunkResult, ChunkState,
-    CommitError, FleetCoordinator, FleetManager, FleetWorkQueue, QueueConfig,
-    WorkChunk, WorkerNodeState, PRNG_MULTIPLIER,
+    CommitError, FleetCoordinator, FleetManager, FleetWorkQueue, QueueConfig, WorkChunk,
+    WorkerNodeState, PRNG_MULTIPLIER,
 };
 use sha2::Digest;
 use tokio::sync::Mutex;
@@ -77,16 +76,16 @@ fn challenge_partitioning_invariants_across_all_adapters() {
         (10_000u32, 0usize, true, true, 12usize),  // K=0 + host -> K=12 -> OK
         (10_000u32, 1usize, false, true, 1usize),  // K=1 -> OK
         (10_000u32, 1usize, true, true, 12usize),  // K=1 + host -> K=12 -> OK
-        (10_000u32, 11usize, false, true, 11usize),// K=11 -> OK
+        (10_000u32, 11usize, false, true, 11usize), // K=11 -> OK
         (10_000u32, 11usize, true, true, 12usize), // K=11 + host -> K=12 -> OK
-        (10_000u32, 12usize, false, true, 12usize),// K=12 -> OK
+        (10_000u32, 12usize, false, true, 12usize), // K=12 -> OK
         (10_000u32, 12usize, true, true, 12usize), // K=12 + host -> K=12 -> OK
-        (10_000u32, 48usize, false, true, 48usize),// K=48 -> OK
+        (10_000u32, 48usize, false, true, 48usize), // K=48 -> OK
         (10_000u32, 48usize, true, true, 48usize), // K=48 + host -> K=48 -> OK
         // Workload size boundary cases:
-        (12u32, 12usize, true, true, 12usize),     // Exactly 1 item per chunk
-        (13u32, 12usize, true, true, 12usize),     // 1 chunk of 2, 11 chunks of 1
-        (5u32, 4usize, true, false, 12usize),      // N=5 < K=12 -> ChunkCountExceedsWorkload error
+        (12u32, 12usize, true, true, 12usize), // Exactly 1 item per chunk
+        (13u32, 12usize, true, true, 12usize), // 1 chunk of 2, 11 chunks of 1
+        (5u32, 4usize, true, false, 12usize),  // N=5 < K=12 -> ChunkCountExceedsWorkload error
     ];
 
     let adapters = [
@@ -249,7 +248,9 @@ fn challenge_partitioning_roundtrip_bit_parity_k12_host() {
 
 #[tokio::test]
 async fn challenge_socket_drop_reclamation_latency_under_100ms() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g1, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -284,13 +285,9 @@ async fn challenge_socket_drop_reclamation_latency_under_100ms() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed(
-        &mut fleet,
-        queue,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Distributed execution must succeed despite abrupt socket drop mid-chunk");
+    let summary = FleetCoordinator::execute_distributed(&mut fleet, queue, |_d, _t, _m| {})
+        .await
+        .expect("Distributed execution must succeed despite abrupt socket drop mid-chunk");
 
     assert_eq!(summary.total_chunks, 4);
     assert_eq!(summary.total_records, 2000);
@@ -305,7 +302,10 @@ async fn challenge_socket_drop_reclamation_latency_under_100ms() {
     let maybe_reassign = *reassign_time_cell.lock().await;
     if let (Some(t_disc), Some(t_reassign)) = (maybe_disc, maybe_reassign) {
         let reclamation_latency = t_reassign.duration_since(t_disc);
-        println!("Empirical socket drop reclamation latency: {:?}", reclamation_latency);
+        println!(
+            "Empirical socket drop reclamation latency: {:?}",
+            reclamation_latency
+        );
         assert!(
             reclamation_latency <= Duration::from_millis(100),
             "Reclamation latency {:?} exceeded target <= 100ms",
@@ -342,7 +342,10 @@ fn challenge_lease_watchdog_reclamation_latency_under_100ms() {
     let (reassigned, att2) = queue.steal_next("worker_healthy").unwrap();
     let elapsed = t_watchdog_start.elapsed();
 
-    println!("Empirical watchdog lease reclamation latency: {:?}", elapsed);
+    println!(
+        "Empirical watchdog lease reclamation latency: {:?}",
+        elapsed
+    );
     assert!(
         elapsed <= Duration::from_millis(100),
         "Watchdog reclamation took {:?}, exceeding <= 100ms",
@@ -358,7 +361,9 @@ fn challenge_lease_watchdog_reclamation_latency_under_100ms() {
 
 #[tokio::test]
 async fn challenge_zero_orphaned_locks_on_midflight_cancellation() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g1, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -397,9 +402,14 @@ async fn challenge_zero_orphaned_locks_on_midflight_cancellation() {
         q.cancel_job("Adversarial cancellation test");
     });
 
-    let res = FleetCoordinator::execute_distributed(&mut fleet, Arc::clone(&queue), |_d, _t, _m| {}).await;
+    let res =
+        FleetCoordinator::execute_distributed(&mut fleet, Arc::clone(&queue), |_d, _t, _m| {})
+            .await;
 
-    let t_cancel = cancel_start_cell.lock().await.expect("cancellation triggered");
+    let t_cancel = cancel_start_cell
+        .lock()
+        .await
+        .expect("cancellation triggered");
     let cancel_duration = t_cancel.elapsed();
 
     println!("Job cancellation latency: {:?}", cancel_duration);
@@ -426,7 +436,9 @@ async fn challenge_zero_orphaned_locks_on_midflight_cancellation() {
 
 #[tokio::test]
 async fn challenge_zero_orphaned_locks_on_dual_failure_and_host_solo() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g1, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -475,17 +487,32 @@ async fn challenge_zero_orphaned_locks_on_dual_failure_and_host_solo() {
     let q = queue.lock().await;
     assert_eq!(q.in_flight_count(), 0, "ZERO in-flight leases linger");
     assert_eq!(q.pending_count(), 0, "ZERO pending chunks linger");
-    assert_eq!(q.completed_count(), 12, "All 12 chunks successfully completed");
+    assert_eq!(
+        q.completed_count(),
+        12,
+        "All 12 chunks successfully completed"
+    );
 
     // Both phone workers must be marked Disconnected
-    assert_eq!(fleet.get_node("phone_1").unwrap().state, WorkerNodeState::Disconnected);
-    assert_eq!(fleet.get_node("phone_2").unwrap().state, WorkerNodeState::Disconnected);
+    assert_eq!(
+        fleet.get_node("phone_1").unwrap().state,
+        WorkerNodeState::Disconnected
+    );
+    assert_eq!(
+        fleet.get_node("phone_2").unwrap().state,
+        WorkerNodeState::Disconnected
+    );
 }
 
 #[test]
 fn challenge_idempotent_late_commit_suppression_prevents_state_corruption() {
     let mut queue = FleetWorkQueue::with_job_id("job-dedup-adversarial");
-    queue.push_chunk(WorkChunk::new(0, ADAPTER_ID, serde_json::json!({ "record_count": 500 }), 500));
+    queue.push_chunk(WorkChunk::new(
+        0,
+        ADAPTER_ID,
+        serde_json::json!({ "record_count": 500 }),
+        500,
+    ));
 
     // Worker 1 steals (attempt 1)
     let (_c, att1) = queue.steal_next("worker_1").unwrap();
@@ -514,7 +541,13 @@ fn challenge_idempotent_late_commit_suppression_prevents_state_corruption() {
 
     // Stalled Worker 1 late commit arrives: must be rejected with SupersededAttempt
     let err = queue.commit_chunk(0, 1, late_res_1.clone());
-    assert_eq!(err, Err(CommitError::SupersededAttempt { active: 2, received: 1 }));
+    assert_eq!(
+        err,
+        Err(CommitError::SupersededAttempt {
+            active: 2,
+            received: 1
+        })
+    );
     assert_eq!(queue.completed_count(), 0);
 
     // Worker 2 commits active attempt 2: succeeds
@@ -533,7 +566,13 @@ fn challenge_idempotent_late_commit_suppression_prevents_state_corruption() {
 
     // Stalled Worker 1 attempts to submit AGAIN after chunk committed: rejected again
     let err2 = queue.commit_chunk(0, 1, late_res_1);
-    assert_eq!(err2, Err(CommitError::SupersededAttempt { active: 2, received: 1 }));
+    assert_eq!(
+        err2,
+        Err(CommitError::SupersededAttempt {
+            active: 2,
+            received: 1
+        })
+    );
     assert_eq!(queue.completed_count(), 1);
 
     // Duplicate submission of Worker 2: idempotent Ok, does not double-count

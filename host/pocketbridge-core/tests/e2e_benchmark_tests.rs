@@ -6,8 +6,8 @@
 
 mod common;
 
-use std::io::Cursor;
 use sha2::{Digest, Sha256};
+use std::io::Cursor;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use pocketbridge_core::benchmark::{
@@ -15,8 +15,8 @@ use pocketbridge_core::benchmark::{
     TestType,
 };
 use pocketbridge_core::protocol::{
-    current_unix_ms, drain_raw_stream, read_envelope, write_envelope, write_raw_stream,
-    Envelope, MessageKind,
+    current_unix_ms, drain_raw_stream, read_envelope, write_envelope, write_raw_stream, Envelope,
+    MessageKind,
 };
 
 pub const AOA_CHUNK_SIZE: usize = 64 * 1024; // 64 KB
@@ -52,7 +52,9 @@ async fn test_benchmark_100mb_sha256_parity_verification() {
 
     // If live phone worker is available, also test real hardware streaming
     if let Some(serial) = common::require_device().await {
-        if let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await {
+        if let Some((_guard, mut stream)) =
+            common::connect_phone_worker_or_skip(&serial, 9876).await
+        {
             let echo = Envelope::benchmark_echo(1, AOA_CHUNK_SIZE, current_unix_ms());
             let _ = write_envelope(&mut stream, &echo).await;
         }
@@ -110,13 +112,19 @@ async fn test_benchmark_stats_calculation_metrics() {
 
     // 1 MB over 30 ms median with bidirectional round-trip (2x) is ~66.7 MB/s
     let mb_s = stats.throughput_mbytes_per_sec.unwrap();
-    assert!(mb_s > 55.0 && mb_s < 75.0, "Expected ~66.7 MB/s, got {mb_s}");
+    assert!(
+        mb_s > 55.0 && mb_s < 75.0,
+        "Expected ~66.7 MB/s, got {mb_s}"
+    );
 }
 
 #[tokio::test]
 async fn test_benchmark_latency_ping_echo_cycle() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
     const PING_SIZE: usize = 64;
@@ -133,8 +141,11 @@ async fn test_benchmark_latency_ping_echo_cycle() {
 
 #[tokio::test]
 async fn test_benchmark_throughput_echo_cycle() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
     const PAYLOAD_SIZE: usize = 1024 * 1024; // 1 MB
@@ -142,15 +153,11 @@ async fn test_benchmark_throughput_echo_cycle() {
     let sent_at = current_unix_ms();
     let echo_req = Envelope::benchmark_echo(1, PAYLOAD_SIZE, sent_at);
     write_envelope(&mut stream, &echo_req).await.unwrap();
-    write_raw_stream(&mut stream, PAYLOAD_SIZE)
-        .await
-        .unwrap();
+    write_raw_stream(&mut stream, PAYLOAD_SIZE).await.unwrap();
 
     let reply = read_envelope(&mut stream).await.unwrap();
     assert_eq!(reply.kind, MessageKind::BenchmarkEchoReply);
-    drain_raw_stream(&mut stream, PAYLOAD_SIZE)
-        .await
-        .unwrap();
+    drain_raw_stream(&mut stream, PAYLOAD_SIZE).await.unwrap();
 }
 
 #[tokio::test]
@@ -324,8 +331,11 @@ async fn test_benchmark_non_aligned_stream_size() {
 
 #[tokio::test]
 async fn test_benchmark_echo_with_priority_envelopes() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 
@@ -356,7 +366,11 @@ async fn test_benchmark_comparative_aoa_vs_adb_throughput() {
     };
 
     // Probe live AOA
-    let test_hello = Envelope::hello("probe-host", "1.0", pocketbridge_core::protocol::AgentRole::Host);
+    let test_hello = Envelope::hello(
+        "probe-host",
+        "1.0",
+        pocketbridge_core::protocol::AgentRole::Host,
+    );
     if write_envelope(&mut aoa_stream, &test_hello).await.is_err() {
         return;
     }
@@ -364,7 +378,9 @@ async fn test_benchmark_comparative_aoa_vs_adb_throughput() {
     let Ok(Ok(reply)) = tokio::time::timeout(
         std::time::Duration::from_millis(500),
         read_envelope(&mut aoa_stream),
-    ).await else {
+    )
+    .await
+    else {
         return;
     };
     if reply.kind != MessageKind::Hello {
@@ -384,8 +400,11 @@ async fn test_benchmark_comparative_aoa_vs_adb_throughput() {
 
 #[tokio::test]
 async fn test_benchmark_real_world_100mb_backpressure_stream() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
     const STREAM_SIZE: usize = 100 * 1024 * 1024; // 100 MB

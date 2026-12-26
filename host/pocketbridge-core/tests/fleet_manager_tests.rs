@@ -1,10 +1,8 @@
+use pocketbridge_core::fleet::manager::{FleetManager, NodeIdentity, NodeStatus, WorkerNodeState};
+use pocketbridge_core::AdbTransport;
 use std::collections::HashSet;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicU16, Ordering};
-use pocketbridge_core::fleet::manager::{
-    FleetManager, NodeIdentity, NodeStatus, WorkerNodeState,
-};
-use pocketbridge_core::AdbTransport;
 
 #[test]
 fn test_worker_keyed_by_immutable_serial() {
@@ -15,7 +13,9 @@ fn test_worker_keyed_by_immutable_serial() {
     fleet.add_node(hardware_serial.clone(), port);
 
     // Verify node is retrieved strictly by immutable serial
-    let node = fleet.get_node(&hardware_serial).expect("Node must be found by immutable serial");
+    let node = fleet
+        .get_node(&hardware_serial)
+        .expect("Node must be found by immutable serial");
     assert_eq!(node.serial, hardware_serial);
     assert_eq!(node.identity.serial, hardware_serial);
     assert_eq!(node.identity.status, NodeStatus::Online);
@@ -24,7 +24,10 @@ fn test_worker_keyed_by_immutable_serial() {
     assert_eq!(node.state, WorkerNodeState::Connected);
 
     // Verify active session was initialized with a valid UUID
-    let session = node.session.as_ref().expect("Session must be created on node addition");
+    let session = node
+        .session
+        .as_ref()
+        .expect("Session must be created on node addition");
     assert_eq!(session.forwarded_port, port);
     assert!(!session.session_id.is_empty());
     assert!(uuid::Uuid::parse_str(&session.session_id).is_ok());
@@ -54,7 +57,9 @@ fn test_quarantine_devices_unauthorized_and_invalid_serial() {
         "Device is in unauthorized state: USB debugging authorization required on phone screen",
     );
 
-    let unauth_node = fleet.get_node(unauth_id).expect("Quarantined node must be tracked");
+    let unauth_node = fleet
+        .get_node(unauth_id)
+        .expect("Quarantined node must be tracked");
     assert!(unauth_node.identity.is_quarantined);
     assert_eq!(unauth_node.identity.status, NodeStatus::Quarantined);
     assert_eq!(unauth_node.state, WorkerNodeState::Quarantined);
@@ -74,7 +79,9 @@ fn test_quarantine_devices_unauthorized_and_invalid_serial() {
     );
     fleet.add_node_with_identity(unresolvable_identity, 9882);
 
-    let unres_node = fleet.get_node(unresolvable_id).expect("Must track unresolvable node");
+    let unres_node = fleet
+        .get_node(unresolvable_id)
+        .expect("Must track unresolvable node");
     assert!(unres_node.identity.is_quarantined);
     assert_eq!(unres_node.identity.status, NodeStatus::Quarantined);
     assert_eq!(unres_node.state, WorkerNodeState::Quarantined);
@@ -136,7 +143,10 @@ fn test_reconnect_session_invalidation_and_stale_forward_cleanup() {
     assert_eq!(node.state, WorkerNodeState::Connected);
     assert_eq!(node.identity.status, NodeStatus::Online);
     assert!(!node.identity.is_quarantined);
-    assert_eq!(node.session.as_ref().unwrap().session_id, fresh_session.session_id);
+    assert_eq!(
+        node.session.as_ref().unwrap().session_id,
+        fresh_session.session_id
+    );
 
     // Multiple rapid reconnect epochs
     let mut prev_session_id = fresh_session.session_id;
@@ -168,12 +178,8 @@ fn reserve_port_range_listeners(occupied_count: u16, total_count: u16) -> (u16, 
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         let seed = ((pid as u32 ^ (nanos / 1_000)) % 800) as u16;
-        let _ = PORT_CURSOR.compare_exchange(
-            0,
-            22000 + seed * 10,
-            Ordering::SeqCst,
-            Ordering::Relaxed,
-        );
+        let _ =
+            PORT_CURSOR.compare_exchange(0, 22000 + seed * 10, Ordering::SeqCst, Ordering::Relaxed);
     }
 
     for _ in 0..1000 {
@@ -304,12 +310,30 @@ async fn test_adb_serial_parsing_clean_extraction() {
     // If an ADB device is physically connected (e.g. Samsung Galaxy S25 Ultra):
     for serial in &devices {
         // Must contain NO whitespace
-        assert!(!serial.contains(' '), "Serial must not contain whitespace: '{serial}'");
+        assert!(
+            !serial.contains(' '),
+            "Serial must not contain whitespace: '{serial}'"
+        );
         // Must NOT contain flag tokens
-        assert!(!serial.contains("device:"), "Serial must not contain 'device:' flag: '{serial}'");
-        assert!(!serial.contains("usb:"), "Serial must not contain 'usb:' flag: '{serial}'");
-        assert!(!serial.contains("product:"), "Serial must not contain 'product:' flag: '{serial}'");
-        assert!(!serial.contains("model:"), "Serial must not contain 'model:' flag: '{serial}'");
-        assert!(!serial.contains("transport_id:"), "Serial must not contain 'transport_id:' flag: '{serial}'");
+        assert!(
+            !serial.contains("device:"),
+            "Serial must not contain 'device:' flag: '{serial}'"
+        );
+        assert!(
+            !serial.contains("usb:"),
+            "Serial must not contain 'usb:' flag: '{serial}'"
+        );
+        assert!(
+            !serial.contains("product:"),
+            "Serial must not contain 'product:' flag: '{serial}'"
+        );
+        assert!(
+            !serial.contains("model:"),
+            "Serial must not contain 'model:' flag: '{serial}'"
+        );
+        assert!(
+            !serial.contains("transport_id:"),
+            "Serial must not contain 'transport_id:' flag: '{serial}'"
+        );
     }
 }

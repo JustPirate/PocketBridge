@@ -1,8 +1,8 @@
+use super::traits::{AdapterExecutionResult, WorkloadAdapter};
+use crate::error::PocketBridgeError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::time::Instant;
-use super::traits::{AdapterExecutionResult, WorkloadAdapter};
-use crate::error::PocketBridgeError;
 
 pub const DATA_ANALYTICS_ADAPTER_ID: &str = "data_analytics.v1";
 
@@ -40,28 +40,41 @@ impl WorkloadAdapter for DataAnalyticsAdapter {
     }
 
     fn validate_params(&self, params: &serde_json::Value) -> Result<(), PocketBridgeError> {
-        let parsed: DataAnalyticsParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid DataAnalyticsParams: {e}")))?;
+        let parsed: DataAnalyticsParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid DataAnalyticsParams: {e}"))
+        })?;
         if parsed.record_count == 0 {
-            return Err(PocketBridgeError::AdapterError("record_count must be positive".into()));
+            return Err(PocketBridgeError::AdapterError(
+                "record_count must be positive".into(),
+            ));
         }
         if parsed.filter_min > parsed.filter_max {
-            return Err(PocketBridgeError::AdapterError("filter_min cannot exceed filter_max".into()));
+            return Err(PocketBridgeError::AdapterError(
+                "filter_min cannot exceed filter_max".into(),
+            ));
         }
         Ok(())
     }
 
-    fn estimate_payload_sizes(&self, params: &serde_json::Value) -> Result<(usize, usize), PocketBridgeError> {
-        let parsed: DataAnalyticsParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid DataAnalyticsParams: {e}")))?;
+    fn estimate_payload_sizes(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<(usize, usize), PocketBridgeError> {
+        let parsed: DataAnalyticsParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid DataAnalyticsParams: {e}"))
+        })?;
         let in_size = (parsed.record_count as usize) * 8;
         let out_size = in_size; // Upper bound
         Ok((in_size, out_size))
     }
 
-    fn execute_local(&self, params: &serde_json::Value) -> Result<AdapterExecutionResult, PocketBridgeError> {
-        let parsed: DataAnalyticsParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid DataAnalyticsParams: {e}")))?;
+    fn execute_local(
+        &self,
+        params: &serde_json::Value,
+    ) -> Result<AdapterExecutionResult, PocketBridgeError> {
+        let parsed: DataAnalyticsParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid DataAnalyticsParams: {e}"))
+        })?;
 
         let t_start = Instant::now();
         let (output_sha256, count_filtered, xor_sum) = execute_analytics(&parsed);

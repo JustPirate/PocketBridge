@@ -88,11 +88,14 @@ impl CostModel {
 
         // 2. Transfer Overhead (ms)
         let bw = self.baseline.link_bandwidth_bytes_per_sec.max(1_000.0);
-        let transfer_in_ms = ((input_bytes as f64) / bw) * 1000.0 + (self.baseline.link_rtt_ms / 2.0);
-        let transfer_out_ms = ((output_bytes as f64) / bw) * 1000.0 + (self.baseline.link_rtt_ms / 2.0);
+        let transfer_in_ms =
+            ((input_bytes as f64) / bw) * 1000.0 + (self.baseline.link_rtt_ms / 2.0);
+        let transfer_out_ms =
+            ((output_bytes as f64) / bw) * 1000.0 + (self.baseline.link_rtt_ms / 2.0);
 
         // 3. Remote Compute Time (ms)
-        let remote_compute_ms = (effective_records / self.baseline.phone_ops_per_sec.max(1_000.0)) * 1000.0;
+        let remote_compute_ms =
+            (effective_records / self.baseline.phone_ops_per_sec.max(1_000.0)) * 1000.0;
 
         // 4. Remote Total Elapsed (ms)
         let remote_total_ms = transfer_in_ms + remote_compute_ms + transfer_out_ms;

@@ -12,33 +12,45 @@ use std::net::Shutdown;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use pocketbridge_core::protocol::{read_envelope, write_envelope, AgentRole, Envelope, MessageKind};
+use pocketbridge_core::protocol::{
+    read_envelope, write_envelope, AgentRole, Envelope, MessageKind,
+};
 use pocketbridge_core::transport::aoa::AoaTransport;
 
 // Live USB hardware can only be claimed exclusively by one test at a time.
 static USB_HW_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn connect_live_aoa_or_skip(transport: &AoaTransport) -> Option<pocketbridge_core::transport::aoa::AoaStream> {
+async fn connect_live_aoa_or_skip(
+    transport: &AoaTransport,
+) -> Option<pocketbridge_core::transport::aoa::AoaStream> {
     if !transport.check_available() {
-        println!("Skipping: no AOA device present");
+        eprintln!("[HARDWARE GATE SKIP] No physical AOA USB device available on the bus. Skipping cleanly.");
         return None;
     }
-    let mut stream = match transport.connect().await {
-        Ok(s) => s,
-        Err(e) => {
-            println!("Skipping: failed to connect AOA device ({e})");
+    let mut stream = match tokio::time::timeout(Duration::from_millis(2500), transport.connect())
+        .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            eprintln!("[HARDWARE GATE SKIP] Failed to connect AOA device ({e}). Skipping cleanly.");
+            return None;
+        }
+        Err(_) => {
+            eprintln!("[HARDWARE GATE SKIP] Timed out connecting AOA device. Skipping cleanly.");
             return None;
         }
     };
     let test_hello = Envelope::hello("probe-host", "1.0", AgentRole::Host);
-    if write_envelope(&mut stream, &test_hello).await.is_err() {
-        println!("Skipping: unable to write to AOA device");
+    if let Err(e) = write_envelope(&mut stream, &test_hello).await {
+        eprintln!(
+            "[HARDWARE GATE SKIP] Unable to write HELLO to AOA device ({e}). Skipping cleanly."
+        );
         return None;
     }
-    match tokio::time::timeout(Duration::from_millis(500), read_envelope(&mut stream)).await {
+    match tokio::time::timeout(Duration::from_millis(800), read_envelope(&mut stream)).await {
         Ok(Ok(reply)) if reply.kind == MessageKind::Hello => Some(stream),
         _ => {
-            println!("[HARDWARE GATE SKIP] AOA accessory device present but worker daemon not responding. Skipping cleanly.");
+            eprintln!("[HARDWARE GATE SKIP] AOA accessory device present but worker daemon not responding. Skipping cleanly.");
             None
         }
     }
@@ -68,11 +80,8 @@ async fn test_adversarial_bridge_socket_hang_on_reader_exit_without_shutdown() {
 
     // Host client attempts to read from stream with a 200ms timeout
     let mut read_buf = vec![0u8; 1024];
-    let read_result = tokio::time::timeout(
-        Duration::from_millis(200),
-        client.read(&mut read_buf),
-    )
-    .await;
+    let read_result =
+        tokio::time::timeout(Duration::from_millis(200), client.read(&mut read_buf)).await;
 
     // CONFIRMED BUG: client.read times out (hangs) instead of receiving EOF (Ok(0))!
     assert!(
@@ -106,13 +115,13 @@ async fn test_adversarial_bridge_socket_proper_eof_with_shutdown() {
     drop(bridge_writer);
 
     let mut read_buf = vec![0u8; 1024];
-    let read_result = tokio::time::timeout(
-        Duration::from_millis(200),
-        client.read(&mut read_buf),
-    )
-    .await;
+    let read_result =
+        tokio::time::timeout(Duration::from_millis(200), client.read(&mut read_buf)).await;
 
-    assert!(read_result.is_ok(), "With shutdown, client.read must not hang");
+    assert!(
+        read_result.is_ok(),
+        "With shutdown, client.read must not hang"
+    );
     assert_eq!(
         read_result.unwrap().unwrap(),
         0,
@@ -136,7 +145,10 @@ async fn test_adversarial_live_hardware_rapid_reconnect_cycles() {
     let pid = std::process::id();
     let initial_fd_count = count_open_fds(pid);
     let initial_thread_count = count_active_threads(pid);
-    println!("Initial PID {}: {} open fds, {} active threads", pid, initial_fd_count, initial_thread_count);
+    println!(
+        "Initial PID {}: {} open fds, {} active threads",
+        pid, initial_fd_count, initial_thread_count
+    );
 
     const CYCLES: usize = 15;
     for i in 0..CYCLES {
@@ -150,9 +162,7 @@ async fn test_adversarial_live_hardware_rapid_reconnect_cycles() {
         write_envelope(&mut stream, &hello)
             .await
             .expect("Write hello failed");
-        let reply = read_envelope(&mut stream)
-            .await
-            .expect("Read reply failed");
+        let reply = read_envelope(&mut stream).await.expect("Read reply failed");
         assert_eq!(reply.kind, MessageKind::Hello);
 
         // Explicitly drop stream to recycle endpoints and trigger thread cleanup
@@ -282,8 +292,14 @@ async fn test_adversarial_cancellation_during_active_live_hardware_bulk_transfer
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
-    assert!(stream.cancel_token().is_cancelled(), "Cancellation token must be set");
-    assert!(sent_envelopes < 100, "Active stream must be halted by cancellation token");
+    assert!(
+        stream.cancel_token().is_cancelled(),
+        "Cancellation token must be set"
+    );
+    assert!(
+        sent_envelopes < 100,
+        "Active stream must be halted by cancellation token"
+    );
 
     // Clean drop
     drop(stream);
@@ -319,7 +335,10 @@ async fn test_adversarial_stream_truncation_recovery() {
 
     // Send incomplete 4-byte header: only 2 bytes [0x00, 0x01]
     let partial_header = [0x00u8, 0x01];
-    stream.write_all(&partial_header).await.expect("Write partial header failed");
+    stream
+        .write_all(&partial_header)
+        .await
+        .expect("Write partial header failed");
     stream.flush().await.expect("Flush partial header failed");
 
     // Truncate and sever connection abruptly

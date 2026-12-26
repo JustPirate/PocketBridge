@@ -1,20 +1,19 @@
+pub mod activation;
 pub mod gguf;
 pub mod partitioner;
-pub mod activation;
 pub mod runner;
 
-pub use gguf::{GgufModel, GgufTensorInfo, GgmlType, GgufValue, GGUF_MAGIC};
-pub use partitioner::{DistributedLayerPlan, LayerFootprint};
 pub use activation::{ActivationFrame, DistributedTokenResult};
+pub use gguf::{GgmlType, GgufModel, GgufTensorInfo, GgufValue, GGUF_MAGIC};
+pub use partitioner::{DistributedLayerPlan, LayerFootprint};
 pub use runner::{
     check_preflight, parse_llama_output, resolve_project_root, validate_context_size,
-    validate_layers, validate_model_path, validate_prompt, InferenceMessage,
-    InferenceOptions, InferencePreflightResult, InferenceResult, InferenceSupervisor,
-    ValidationError,
+    validate_layers, validate_model_path, validate_prompt, InferenceMessage, InferenceOptions,
+    InferencePreflightResult, InferenceResult, InferenceSupervisor, ValidationError,
 };
 
-use std::path::{Path, PathBuf};
 use crate::error::PocketBridgeError;
+use std::path::{Path, PathBuf};
 
 /// Automatically locate a model GGUF file from a path, filename, or Ollama model name.
 pub fn resolve_model_path(query: &str) -> Result<PathBuf, PocketBridgeError> {
@@ -35,10 +34,7 @@ pub fn resolve_model_path(query: &str) -> Result<PathBuf, PocketBridgeError> {
     }
 
     // Direct check in local project model directories
-    let direct_dirs = [
-        "models",
-        "../models",
-    ];
+    let direct_dirs = ["models", "../models"];
     for dir in &direct_dirs {
         let candidate = PathBuf::from(dir).join(query);
         if candidate.exists() && candidate.is_file() {
@@ -64,15 +60,24 @@ pub fn resolve_model_path(query: &str) -> Result<PathBuf, PocketBridgeError> {
     let candidate_dirs = [
         "/usr/share/ollama/.ollama/models",
         "/var/lib/ollama/.ollama/models",
-        &format!("{}/.ollama/models", std::env::var("HOME").unwrap_or_default()),
+        &format!(
+            "{}/.ollama/models",
+            std::env::var("HOME").unwrap_or_default()
+        ),
     ];
 
     for base in &candidate_dirs {
         let manifest_path = if query.contains(':') {
             let parts: Vec<&str> = query.split(':').collect();
-            PathBuf::from(base).join("manifests/registry.ollama.ai/library").join(parts[0]).join(parts[1])
+            PathBuf::from(base)
+                .join("manifests/registry.ollama.ai/library")
+                .join(parts[0])
+                .join(parts[1])
         } else {
-            PathBuf::from(base).join("manifests/registry.ollama.ai/library").join(query).join("latest")
+            PathBuf::from(base)
+                .join("manifests/registry.ollama.ai/library")
+                .join(query)
+                .join("latest")
         };
 
         if manifest_path.exists() {
@@ -80,10 +85,13 @@ pub fn resolve_model_path(query: &str) -> Result<PathBuf, PocketBridgeError> {
                 if let Ok(json) = serde_json::from_str::<serde_json::Value>(&manifest_content) {
                     if let Some(layers) = json.get("layers").and_then(|l| l.as_array()) {
                         for layer in layers {
-                            if layer.get("mediaType").and_then(|m| m.as_str()) == Some("application/vnd.ollama.image.model") {
+                            if layer.get("mediaType").and_then(|m| m.as_str())
+                                == Some("application/vnd.ollama.image.model")
+                            {
                                 if let Some(digest) = layer.get("digest").and_then(|d| d.as_str()) {
                                     let clean_digest = digest.replace(':', "-");
-                                    let blob_path = PathBuf::from(base).join("blobs").join(clean_digest);
+                                    let blob_path =
+                                        PathBuf::from(base).join("blobs").join(clean_digest);
                                     if blob_path.exists() {
                                         return Ok(blob_path);
                                     }
@@ -140,7 +148,10 @@ pub fn discover_models(extra_dirs: &[PathBuf]) -> Vec<DiscoveredModel> {
                 let path = entry.path();
                 if path.is_dir() {
                     let models_sub = path.join("models");
-                    if models_sub.exists() && models_sub.is_dir() && !search_dirs.contains(&models_sub) {
+                    if models_sub.exists()
+                        && models_sub.is_dir()
+                        && !search_dirs.contains(&models_sub)
+                    {
                         search_dirs.push(models_sub);
                     }
                 }
@@ -166,7 +177,8 @@ pub fn discover_models(extra_dirs: &[PathBuf]) -> Vec<DiscoveredModel> {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_file() {
-                    let is_gguf = path.extension()
+                    let is_gguf = path
+                        .extension()
                         .and_then(|ext| ext.to_str())
                         .map(|ext| ext.eq_ignore_ascii_case("gguf"))
                         .unwrap_or(false);
@@ -175,7 +187,8 @@ pub fn discover_models(extra_dirs: &[PathBuf]) -> Vec<DiscoveredModel> {
                         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
                         if seen_canonical.insert(canonical) {
                             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                            let name = path.file_name()
+                            let name = path
+                                .file_name()
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("unknown.gguf")
                                 .to_string();

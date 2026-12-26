@@ -18,8 +18,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use pocketbridge_core::adapter::rendering::{
-    DistributedRenderingAdapter, PixelFormat, RenderJob, RendererBackend,
-    RenderingAdapter, RenderingError, TileCoordinates, TilePacket, RENDERING_ADAPTER_ID,
+    DistributedRenderingAdapter, PixelFormat, RenderJob, RendererBackend, RenderingAdapter,
+    RenderingError, TileCoordinates, TilePacket, RENDERING_ADAPTER_ID,
 };
 use pocketbridge_core::fleet::FleetManager;
 use pocketbridge_core::llm::gguf::GgufModel;
@@ -69,7 +69,6 @@ pub const RPC_CMD_GET_ALLOC_SIZE: u8 = 13;
 pub const RPC_CMD_HELLO: u8 = 14;
 pub const RPC_CMD_DEVICE_COUNT: u8 = 15;
 
-
 // ============================================================================
 // 2. HEADLESS SIMULATION HELPERS: DEVICE TELEMETRY & TILE RENDERING
 // ============================================================================
@@ -97,7 +96,12 @@ pub fn sample_phone_profile() -> DeviceProfile {
     }
 }
 
-pub fn sample_phone_heartbeat(battery: u8, charging: bool, temp: f64, thermal: &str) -> HeartbeatPayload {
+pub fn sample_phone_heartbeat(
+    battery: u8,
+    charging: bool,
+    temp: f64,
+    thermal: &str,
+) -> HeartbeatPayload {
     HeartbeatPayload {
         uptime_ms: 7_200_000,
         cpu_usage_percent: Some(12.8),
@@ -142,7 +146,6 @@ pub fn render_synthetic_tile(
     }
 }
 
-
 // ============================================================================
 // 3. TEST CASES: REAL RPC ENDPOINT VERIFICATION
 // ============================================================================
@@ -153,7 +156,9 @@ async fn test_simulated_rpc_endpoint_lifecycle_and_handshake() {
     let port = rpc.real_port;
     assert!(port > 0);
 
-    let mut client = TcpStream::connect(format!("127.0.0.1:{port}")).await.expect("connect");
+    let mut client = TcpStream::connect(format!("127.0.0.1:{port}"))
+        .await
+        .expect("connect");
 
     // 1. Send RPC_CMD_HELLO (14)
     client.write_u8(RPC_CMD_HELLO).await.expect("write cmd");
@@ -181,15 +186,24 @@ async fn test_simulated_rpc_endpoint_lifecycle_and_handshake() {
     assert_eq!(padding, 0);
 
     // 2. Query Device Count (15)
-    client.write_u8(RPC_CMD_DEVICE_COUNT).await.expect("write count cmd");
+    client
+        .write_u8(RPC_CMD_DEVICE_COUNT)
+        .await
+        .expect("write count cmd");
     client.write_u64_le(0).await.expect("write count size");
     let dev_count_len = client.read_u64_le().await.expect("read dev count len");
     assert_eq!(dev_count_len, 4);
     let dev_count = client.read_u32_le().await.expect("read dev count");
-    assert!(dev_count >= 1, "Expected at least 1 compute device, got {dev_count}");
+    assert!(
+        dev_count >= 1,
+        "Expected at least 1 compute device, got {dev_count}"
+    );
 
     // 3. Query Device Memory (11)
-    client.write_u8(RPC_CMD_GET_DEVICE_MEMORY).await.expect("write mem cmd");
+    client
+        .write_u8(RPC_CMD_GET_DEVICE_MEMORY)
+        .await
+        .expect("write mem cmd");
     client.write_u64_le(4).await.expect("write size");
     client.write_u32_le(0).await.expect("write dev 0");
 
@@ -202,13 +216,19 @@ async fn test_simulated_rpc_endpoint_lifecycle_and_handshake() {
     assert!(total_ram >= free_ram, "Total RAM should be >= free RAM");
 
     // 4. Query Memory Alignment (1)
-    client.write_u8(RPC_CMD_GET_ALIGNMENT).await.expect("write align");
+    client
+        .write_u8(RPC_CMD_GET_ALIGNMENT)
+        .await
+        .expect("write align");
     client.write_u64_le(4).await.expect("write size");
     client.write_u32_le(0).await.expect("write dev");
     let align_len = client.read_u64_le().await.expect("read align len");
     assert_eq!(align_len, 8);
     let align = client.read_u64_le().await.expect("read align");
-    assert!(align == 32 || align == 64, "Alignment should be 32 or 64, got {align}");
+    assert!(
+        align == 32 || align == 64,
+        "Alignment should be 32 or 64, got {align}"
+    );
 
     drop(client);
 }
@@ -220,14 +240,18 @@ async fn test_simulated_rpc_endpoint_probe_handling() {
 
     // Spawn 5 rapid sequential TCP probes (connect and disconnect immediately)
     for _ in 0..5 {
-        let stream = TcpStream::connect(format!("127.0.0.1:{port}")).await.expect("probe connect");
+        let stream = TcpStream::connect(format!("127.0.0.1:{port}"))
+            .await
+            .expect("probe connect");
         drop(stream);
     }
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     // Verify server remains responsive after probe connects
-    let mut client = TcpStream::connect(format!("127.0.0.1:{port}")).await.expect("valid connect");
+    let mut client = TcpStream::connect(format!("127.0.0.1:{port}"))
+        .await
+        .expect("valid connect");
     client.write_u8(RPC_CMD_HELLO).await.expect("write hello");
     client.write_u64_le(24).await.expect("write size");
     let mut hello_body = [0u8; 24];
@@ -244,7 +268,9 @@ async fn test_simulated_rpc_endpoint_probe_handling() {
 #[tokio::test]
 async fn test_device_worker_telemetry_consistency() {
     // 1. Verify authentic host profile collection
-    let host_profile = pocketbridge_core::profiler::collect_host_profile().await.expect("collect host profile");
+    let host_profile = pocketbridge_core::profiler::collect_host_profile()
+        .await
+        .expect("collect host profile");
     assert!(host_profile.cpu_cores > 0);
     assert!(host_profile.ram_total_bytes > 0);
     assert!(!host_profile.os.is_empty());
@@ -294,9 +320,15 @@ fn test_device_worker_distributed_layer_plan() {
     );
 
     assert_eq!(plan.total_layers, model.block_count);
-    assert_eq!(plan.host_layers_count + plan.worker_layers_count, model.block_count);
+    assert_eq!(
+        plan.host_layers_count + plan.worker_layers_count,
+        model.block_count
+    );
     assert!(plan.worker_layers_count > 0, "Worker should offload layers");
-    assert!(plan.host_layers_count > 0, "Host retains embedding and base compute");
+    assert!(
+        plan.host_layers_count > 0,
+        "Host retains embedding and base compute"
+    );
     assert!(plan.worker_total_bytes < worker_free_ram);
 }
 
@@ -361,7 +393,10 @@ fn test_headless_rendering_spatial_tile_slicing_and_bit_identical_stitching() {
 
     // 6. Verify 100% bit-for-bit parity with reference canvas
     assert_eq!(stitched.len(), reference_canvas.len());
-    assert_eq!(stitched, reference_canvas, "Bit-for-bit identical canvas stitch!");
+    assert_eq!(
+        stitched, reference_canvas,
+        "Bit-for-bit identical canvas stitch!"
+    );
 }
 
 #[test]
@@ -371,11 +406,17 @@ fn test_headless_rendering_adversarial_error_handling() {
 
     // A. Tile larger than canvas
     let bad_slice = adapter.slice_tiles(100, 100, 200, 200);
-    assert!(matches!(bad_slice, Err(RenderingError::TileLargerThanCanvas { .. })));
+    assert!(matches!(
+        bad_slice,
+        Err(RenderingError::TileLargerThanCanvas { .. })
+    ));
 
     // B. Zero dimensions
     let zero_slice = adapter.slice_tiles(0, 100, 50, 50);
-    assert!(matches!(zero_slice, Err(RenderingError::InvalidCanvasDimensions { .. })));
+    assert!(matches!(
+        zero_slice,
+        Err(RenderingError::InvalidCanvasDimensions { .. })
+    ));
 
     // C. Corrupted tile buffer length
     let valid_tiles = adapter.slice_tiles(100, 100, 50, 50).unwrap();
@@ -387,12 +428,18 @@ fn test_headless_rendering_adversarial_error_handling() {
     // Corrupt one packet's payload
     packets[0].data.pop(); // 1 byte short
     let err_res = adapter.stitch_tiles(&packets, 100, 100, format);
-    assert!(matches!(err_res, Err(RenderingError::TileBufferLengthMismatch { .. })));
+    assert!(matches!(
+        err_res,
+        Err(RenderingError::TileBufferLengthMismatch { .. })
+    ));
 
     // D. Missing tile (incomplete canvas coverage)
     let incomplete_packets = &packets[1..];
     let incomp_res = adapter.stitch_tiles(incomplete_packets, 100, 100, format);
-    assert!(matches!(incomp_res, Err(RenderingError::IncompleteCanvas { .. })));
+    assert!(matches!(
+        incomp_res,
+        Err(RenderingError::IncompleteCanvas { .. })
+    ));
 }
 
 #[test]
@@ -430,7 +477,11 @@ fn test_headless_temporal_frame_partitioning_and_cli_generation() {
         ..Default::default()
     };
     let cmd = adapter
-        .build_renderer_command(&job, None, Some((partitions[0].start_frame, partitions[0].end_frame)))
+        .build_renderer_command(
+            &job,
+            None,
+            Some((partitions[0].start_frame, partitions[0].end_frame)),
+        )
         .expect("build command");
 
     assert_eq!(cmd[0], "blender");
@@ -472,7 +523,10 @@ async fn test_headless_fleet_discovery_and_workload() {
     let mut fleet = FleetManager::new(9920);
 
     // Discover workers: truthful device discovery based on connected physical ADB hardware
-    let count = fleet.discover_and_setup().await.expect("discover_and_setup");
+    let count = fleet
+        .discover_and_setup()
+        .await
+        .expect("discover_and_setup");
     let expected_count = common::list_authorized_adb_devices().await.len();
     assert_eq!(count, expected_count);
 
@@ -510,11 +564,17 @@ async fn test_adversarial_simulated_rpc_high_concurrency_connections() {
                         .map_err(|e| format!("Task {task_id} connect error: {e}"))?;
 
                     // 1. Send RPC_CMD_HELLO
-                    client.write_u8(RPC_CMD_HELLO).await.map_err(|e| e.to_string())?;
+                    client
+                        .write_u8(RPC_CMD_HELLO)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     client.write_u64_le(24).await.map_err(|e| e.to_string())?;
                     let mut hello_body = [0u8; 24];
                     hello_body[0] = RPC_PROTO_MAJOR_VERSION;
-                    client.write_all(&hello_body).await.map_err(|e| e.to_string())?;
+                    client
+                        .write_all(&hello_body)
+                        .await
+                        .map_err(|e| e.to_string())?;
 
                     let rsp_len = client.read_u64_le().await.map_err(|e| e.to_string())?;
                     if rsp_len != 28 {
@@ -525,14 +585,23 @@ async fn test_adversarial_simulated_rpc_high_concurrency_connections() {
                     let patch = client.read_u8().await.map_err(|e| e.to_string())?;
                     let _padding = client.read_u8().await.map_err(|e| e.to_string())?;
                     let mut caps = [0u8; 24];
-                    client.read_exact(&mut caps).await.map_err(|e| e.to_string())?;
+                    client
+                        .read_exact(&mut caps)
+                        .await
+                        .map_err(|e| e.to_string())?;
 
-                    if major != RPC_PROTO_MAJOR_VERSION || minor != RPC_PROTO_MINOR_VERSION || patch != RPC_PROTO_PATCH_VERSION {
+                    if major != RPC_PROTO_MAJOR_VERSION
+                        || minor != RPC_PROTO_MINOR_VERSION
+                        || patch != RPC_PROTO_PATCH_VERSION
+                    {
                         return Err(format!("Proto mismatch: {major}.{minor}.{patch}"));
                     }
 
                     // 2. Query Device Memory
-                    client.write_u8(RPC_CMD_GET_DEVICE_MEMORY).await.map_err(|e| e.to_string())?;
+                    client
+                        .write_u8(RPC_CMD_GET_DEVICE_MEMORY)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     client.write_u64_le(4).await.map_err(|e| e.to_string())?;
                     client.write_u32_le(0).await.map_err(|e| e.to_string())?;
 
@@ -547,7 +616,10 @@ async fn test_adversarial_simulated_rpc_high_concurrency_connections() {
                     }
 
                     // 3. Query Alignment
-                    client.write_u8(RPC_CMD_GET_ALIGNMENT).await.map_err(|e| e.to_string())?;
+                    client
+                        .write_u8(RPC_CMD_GET_ALIGNMENT)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     client.write_u64_le(4).await.map_err(|e| e.to_string())?;
                     client.write_u32_le(0).await.map_err(|e| e.to_string())?;
 
@@ -561,7 +633,8 @@ async fn test_adversarial_simulated_rpc_high_concurrency_connections() {
                     }
 
                     Ok(())
-                }.await;
+                }
+                .await;
 
                 match res {
                     Ok(()) => return Ok(()),
@@ -572,7 +645,9 @@ async fn test_adversarial_simulated_rpc_high_concurrency_connections() {
                 }
             }
 
-            Err(format!("Task {task_id} failed after 10 attempts: {last_err}"))
+            Err(format!(
+                "Task {task_id} failed after 10 attempts: {last_err}"
+            ))
         }));
     }
 
@@ -591,7 +666,9 @@ async fn test_adversarial_simulated_rpc_zero_byte_probe_connections() {
     let mut probe_handles = Vec::with_capacity(15);
     for _ in 0..15 {
         probe_handles.push(tokio::spawn(async move {
-            let stream = TcpStream::connect(format!("127.0.0.1:{port}")).await.expect("probe connect");
+            let stream = TcpStream::connect(format!("127.0.0.1:{port}"))
+                .await
+                .expect("probe connect");
             drop(stream);
         }));
     }
@@ -601,14 +678,18 @@ async fn test_adversarial_simulated_rpc_zero_byte_probe_connections() {
 
     // 10 sequential zero-byte probes
     for _ in 0..10 {
-        let stream = TcpStream::connect(format!("127.0.0.1:{port}")).await.expect("sequential probe");
+        let stream = TcpStream::connect(format!("127.0.0.1:{port}"))
+            .await
+            .expect("sequential probe");
         drop(stream);
     }
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     // Verify server remains healthy and responds to legitimate handshake
-    let mut client = TcpStream::connect(format!("127.0.0.1:{port}")).await.expect("valid connect");
+    let mut client = TcpStream::connect(format!("127.0.0.1:{port}"))
+        .await
+        .expect("valid connect");
     client.write_u8(RPC_CMD_HELLO).await.expect("write hello");
     client.write_u64_le(24).await.expect("write size");
     let mut hello_body = [0u8; 24];
@@ -627,14 +708,18 @@ async fn test_adversarial_simulated_rpc_abnormal_disconnects() {
 
     // Scenario A: Partial HELLO opcode only, then abrupt disconnect
     {
-        let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).await.unwrap();
+        let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
+            .await
+            .unwrap();
         stream.write_u8(RPC_CMD_HELLO).await.unwrap();
         drop(stream);
     }
 
     // Scenario B: Opcode + partial size buffer (3 of 8 bytes), then abrupt disconnect
     {
-        let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).await.unwrap();
+        let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
+            .await
+            .unwrap();
         stream.write_u8(RPC_CMD_HELLO).await.unwrap();
         stream.write_all(&[24u8, 0, 0]).await.unwrap();
         drop(stream);
@@ -642,7 +727,9 @@ async fn test_adversarial_simulated_rpc_abnormal_disconnects() {
 
     // Scenario C: Full header (24 bytes claimed), but send only 6 bytes of payload before abort
     {
-        let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).await.unwrap();
+        let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
+            .await
+            .unwrap();
         stream.write_u8(RPC_CMD_HELLO).await.unwrap();
         stream.write_u64_le(24).await.unwrap();
         stream.write_all(&[0xAA; 6]).await.unwrap();
@@ -652,7 +739,9 @@ async fn test_adversarial_simulated_rpc_abnormal_disconnects() {
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     // Verify endpoint functions normally after abnormal client crashes
-    let mut healthy = TcpStream::connect(format!("127.0.0.1:{port}")).await.unwrap();
+    let mut healthy = TcpStream::connect(format!("127.0.0.1:{port}"))
+        .await
+        .unwrap();
     healthy.write_u8(RPC_CMD_HELLO).await.unwrap();
     healthy.write_u64_le(24).await.unwrap();
     let mut hello_body = [0u8; 24];
@@ -750,9 +839,14 @@ fn test_adversarial_device_worker_memory_extremes_and_layer_planning() {
     assert!(!plan_zero.can_execute_hybrid_distributed);
 
     // Extreme B: High memory worker (120 GB RAM)
-    let plan_high = DistributedLayerPlan::plan_with_context(&model, 10_000_000_000, 120 * 1024 * 1024 * 1024, 4096, 350.0);
+    let plan_high = DistributedLayerPlan::plan_with_context(
+        &model,
+        10_000_000_000,
+        120 * 1024 * 1024 * 1024,
+        4096,
+        350.0,
+    );
     assert!(plan_high.worker_ram_fits);
     assert_eq!(plan_high.total_layers, model.block_count);
     assert!(plan_high.worker_layers_count > 0);
 }
-

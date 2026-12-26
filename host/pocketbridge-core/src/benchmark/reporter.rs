@@ -1,8 +1,8 @@
+use super::types::{BenchmarkReport, PayloadSizeResult};
+use crate::error::PocketBridgeError;
 use std::path::{Path, PathBuf};
 use tokio::fs;
 use tracing::info;
-use crate::error::PocketBridgeError;
-use super::types::{BenchmarkReport, PayloadSizeResult};
 
 pub async fn save_benchmark_report(
     report: &BenchmarkReport,
@@ -88,7 +88,14 @@ pub fn format_comparison_table(
     out.push_str("===================================================================================================================================\n");
     out.push_str(&format!(
         "{:<15} {:<12} {:<14} {:<14} {:<18} {:<18} {:<10} {:<12}\n",
-        "Test Type", "Size", "AOA RTT(ms)", "ADB RTT(ms)", "AOA Throughput", "ADB Throughput", "Speedup", "Data Integrity"
+        "Test Type",
+        "Size",
+        "AOA RTT(ms)",
+        "ADB RTT(ms)",
+        "AOA Throughput",
+        "ADB Throughput",
+        "Speedup",
+        "Data Integrity"
     ));
     out.push_str("-----------------------------------------------------------------------------------------------------------------------------------\n");
 
@@ -99,7 +106,10 @@ pub fn format_comparison_table(
 
         let size_str = format_bytes(aoa_res.payload_size_bytes);
         let aoa_median = aoa_res.stats.median_ms;
-        let aoa_tp = match (aoa_res.stats.throughput_mbytes_per_sec, aoa_res.stats.throughput_mbps) {
+        let aoa_tp = match (
+            aoa_res.stats.throughput_mbytes_per_sec,
+            aoa_res.stats.throughput_mbps,
+        ) {
             (Some(mbs), Some(mbps)) => format!("{:.1} MB/s ({:.0}M)", mbs, mbps),
             _ => "-".to_string(),
         };
@@ -107,7 +117,10 @@ pub fn format_comparison_table(
         let (adb_median_str, adb_tp, speedup_str) = match matching_adb {
             Some(adb_res) => {
                 let adb_m = adb_res.stats.median_ms;
-                let tp = match (adb_res.stats.throughput_mbytes_per_sec, adb_res.stats.throughput_mbps) {
+                let tp = match (
+                    adb_res.stats.throughput_mbytes_per_sec,
+                    adb_res.stats.throughput_mbps,
+                ) {
                     (Some(mbs), Some(mbps)) => format!("{:.1} MB/s ({:.0}M)", mbs, mbps),
                     _ => "-".to_string(),
                 };
@@ -146,4 +159,3 @@ pub fn format_comparison_table(
     out.push_str("===================================================================================================================================\n");
     out
 }
-

@@ -14,9 +14,9 @@
 use sha2::{Digest, Sha256};
 
 use pocketbridge_core::adapter::{
-    execute_analytics, execute_chunk_transform, execute_image_batch,
-    ChunkTransformParams, DataAnalyticsParams, ImageBatchParams,
-    ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID, IMAGE_BATCH_ADAPTER_ID,
+    execute_analytics, execute_chunk_transform, execute_image_batch, ChunkTransformParams,
+    DataAnalyticsParams, ImageBatchParams, ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID,
+    IMAGE_BATCH_ADAPTER_ID,
 };
 use pocketbridge_core::fleet::{
     aggregate_chunk_transform_results, aggregate_data_analytics_results,
@@ -67,7 +67,11 @@ fn challenge_prime_partition_image_batch_k11_extreme_skew() {
             let (c_sha, _) = execute_image_batch(&p_chunk);
             let mut c_bytes = Vec::new();
             for img_i in 0..count {
-                pocketbridge_core::adapter::process_single_image(&p_chunk, curr_offset + img_i, &mut c_bytes);
+                pocketbridge_core::adapter::process_single_image(
+                    &p_chunk,
+                    curr_offset + img_i,
+                    &mut c_bytes,
+                );
             }
 
             let wc = WorkChunk::new(
@@ -82,29 +86,36 @@ fn challenge_prime_partition_image_batch_k11_extreme_skew() {
                 .with_output_data(c_bytes);
             results_with_data.push(res_with);
 
-            let res_without = ChunkResult::new("j", i as u32, 1, "worker", &c_sha, 10.0, count as u64);
+            let res_without =
+                ChunkResult::new("j", i as u32, 1, "worker", &c_sha, 10.0, count as u64);
             results_without_data.push(res_without);
 
             curr_offset += count;
         }
 
         // Test with raw output_data
-        let agg_sha_with = aggregate_image_batch_results(&results_with_data, &work_chunks, &p_global)
-            .expect("Aggregation with output_data must succeed");
-        assert_eq!(agg_sha_with, ref_sha, "K=11 with output_data failed for {op}");
+        let agg_sha_with =
+            aggregate_image_batch_results(&results_with_data, &work_chunks, &p_global)
+                .expect("Aggregation with output_data must succeed");
+        assert_eq!(
+            agg_sha_with, ref_sha,
+            "K=11 with output_data failed for {op}"
+        );
 
         // Test without output_data (manifest-only aggregation)
-        let agg_sha_without = aggregate_image_batch_results(&results_without_data, &work_chunks, &p_global)
-            .expect("Aggregation without output_data must succeed");
-        assert_eq!(agg_sha_without, ref_sha, "K=11 without output_data failed for {op}");
+        let agg_sha_without =
+            aggregate_image_batch_results(&results_without_data, &work_chunks, &p_global)
+                .expect("Aggregation without output_data must succeed");
+        assert_eq!(
+            agg_sha_without, ref_sha,
+            "K=11 without output_data failed for {op}"
+        );
     }
 }
 
 #[test]
 fn challenge_prime_partition_data_analytics_k13_extreme_skew() {
-    let chunk_sizes = [
-        1u32, 5000, 7, 1200, 3, 3500, 11, 800, 5, 2100, 2, 4300, 17,
-    ]; // K=13 prime
+    let chunk_sizes = [1u32, 5000, 7, 1200, 3, 3500, 11, 800, 5, 2100, 2, 4300, 17]; // K=13 prime
     let total_records: u32 = chunk_sizes.iter().sum();
     let seed = 0xDEAD_CAFE_BEEF_5678;
     let filter_min = -100_000_000_000i64;
@@ -167,16 +178,34 @@ fn challenge_prime_partition_data_analytics_k13_extreme_skew() {
     // Parity with output_data
     let (sha_with, passed_with, xor_with) =
         aggregate_data_analytics_results(&results_with_data, &work_chunks, &p_global).unwrap();
-    assert_eq!(sha_with, ref_sha, "K=13 SHA-256 parity failed (with output_data)");
-    assert_eq!(passed_with, ref_passed, "K=13 passed records failed (with output_data)");
-    assert_eq!(xor_with, ref_xor, "K=13 XOR parity failed (with output_data)");
+    assert_eq!(
+        sha_with, ref_sha,
+        "K=13 SHA-256 parity failed (with output_data)"
+    );
+    assert_eq!(
+        passed_with, ref_passed,
+        "K=13 passed records failed (with output_data)"
+    );
+    assert_eq!(
+        xor_with, ref_xor,
+        "K=13 XOR parity failed (with output_data)"
+    );
 
     // Parity without output_data
     let (sha_without, passed_without, xor_without) =
         aggregate_data_analytics_results(&results_without_data, &work_chunks, &p_global).unwrap();
-    assert_eq!(sha_without, ref_sha, "K=13 SHA-256 parity failed (without output_data)");
-    assert_eq!(passed_without, ref_passed, "K=13 passed records failed (without output_data)");
-    assert_eq!(xor_without, ref_xor, "K=13 XOR parity failed (without output_data)");
+    assert_eq!(
+        sha_without, ref_sha,
+        "K=13 SHA-256 parity failed (without output_data)"
+    );
+    assert_eq!(
+        passed_without, ref_passed,
+        "K=13 passed records failed (without output_data)"
+    );
+    assert_eq!(
+        xor_without, ref_xor,
+        "K=13 XOR parity failed (without output_data)"
+    );
 }
 
 // ============================================================================
@@ -196,7 +225,12 @@ fn challenge_boundary_k1_single_image_and_single_record() {
             start_image_index: 0,
         };
         let (ref_sha, _) = execute_image_batch(&p);
-        let wc = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p).unwrap(), 1);
+        let wc = WorkChunk::new(
+            0,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p).unwrap(),
+            1,
+        );
         let res = ChunkResult::new("j", 0, 1, "w", &ref_sha, 1.0, 1);
         let agg_sha = aggregate_image_batch_results(&[res], &[wc], &p).unwrap();
         assert_eq!(agg_sha, ref_sha);
@@ -212,7 +246,12 @@ fn challenge_boundary_k1_single_image_and_single_record() {
             start_index: 0,
         };
         let (ref_sha, ref_passed, ref_xor) = execute_analytics(&p);
-        let wc = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p).unwrap(), 1);
+        let wc = WorkChunk::new(
+            0,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p).unwrap(),
+            1,
+        );
         let res = ChunkResult::new("j", 0, 1, "w", &ref_sha, 1.0, 1);
         let (agg_sha, agg_passed, agg_xor) =
             aggregate_data_analytics_results(&[res], &[wc], &p).unwrap();
@@ -262,13 +301,21 @@ fn challenge_boundary_large_k_micro_chunks() {
                 ..p_global.clone()
             };
             let (c_sha, _) = execute_image_batch(&p_chunk);
-            let wc = WorkChunk::new(i as u32, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p_chunk).unwrap(), 1);
+            let wc = WorkChunk::new(
+                i as u32,
+                IMAGE_BATCH_ADAPTER_ID,
+                serde_json::to_value(&p_chunk).unwrap(),
+                1,
+            );
             work_chunks.push(wc);
             results.push(ChunkResult::new("j", i as u32, 1, "w", &c_sha, 2.0, 1));
         }
 
         let agg_sha = aggregate_image_batch_results(&results, &work_chunks, &p_global).unwrap();
-        assert_eq!(agg_sha, ref_sha, "K=50 image_batch micro-chunks parity failed");
+        assert_eq!(
+            agg_sha, ref_sha,
+            "K=50 image_batch micro-chunks parity failed"
+        );
     }
 
     // 2. data_analytics K=64 micro-chunks (50 records each)
@@ -295,16 +342,38 @@ fn challenge_boundary_large_k_micro_chunks() {
                 ..p_global.clone()
             };
             let (c_sha, _, _) = execute_analytics(&p_chunk);
-            let wc = WorkChunk::new(i as u32, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p_chunk).unwrap(), per_chunk as u64);
+            let wc = WorkChunk::new(
+                i as u32,
+                DATA_ANALYTICS_ADAPTER_ID,
+                serde_json::to_value(&p_chunk).unwrap(),
+                per_chunk as u64,
+            );
             work_chunks.push(wc);
-            results.push(ChunkResult::new("j", i as u32, 1, "w", &c_sha, 2.0, per_chunk as u64));
+            results.push(ChunkResult::new(
+                "j",
+                i as u32,
+                1,
+                "w",
+                &c_sha,
+                2.0,
+                per_chunk as u64,
+            ));
         }
 
         let (agg_sha, agg_passed, agg_xor) =
             aggregate_data_analytics_results(&results, &work_chunks, &p_global).unwrap();
-        assert_eq!(agg_sha, ref_sha, "K=64 data_analytics micro-chunks SHA failed");
-        assert_eq!(agg_passed, ref_passed, "K=64 data_analytics micro-chunks passed failed");
-        assert_eq!(agg_xor, ref_xor, "K=64 data_analytics micro-chunks XOR failed");
+        assert_eq!(
+            agg_sha, ref_sha,
+            "K=64 data_analytics micro-chunks SHA failed"
+        );
+        assert_eq!(
+            agg_passed, ref_passed,
+            "K=64 data_analytics micro-chunks passed failed"
+        );
+        assert_eq!(
+            agg_xor, ref_xor,
+            "K=64 data_analytics micro-chunks XOR failed"
+        );
     }
 
     // 3. chunk_transform K=53 (prime!) micro-chunks
@@ -330,13 +399,29 @@ fn challenge_boundary_large_k_micro_chunks() {
                 seed: seed_base.wrapping_add(offset.wrapping_mul(PRNG_MULTIPLIER)),
             };
             let c_out = execute_chunk_transform(&p_chunk);
-            let wc = WorkChunk::new(i as u32, ADAPTER_ID, serde_json::to_value(&p_chunk).unwrap(), per_chunk as u64);
+            let wc = WorkChunk::new(
+                i as u32,
+                ADAPTER_ID,
+                serde_json::to_value(&p_chunk).unwrap(),
+                per_chunk as u64,
+            );
             work_chunks.push(wc);
-            results.push(ChunkResult::new("j", i as u32, 1, "w", &c_out.output_sha256, 1.0, per_chunk as u64));
+            results.push(ChunkResult::new(
+                "j",
+                i as u32,
+                1,
+                "w",
+                &c_out.output_sha256,
+                1.0,
+                per_chunk as u64,
+            ));
         }
 
         let agg_sha = aggregate_chunk_transform_results(&results, &work_chunks, &p_global).unwrap();
-        assert_eq!(agg_sha, ref_out.output_sha256, "K=53 chunk_transform prime micro-chunks parity failed");
+        assert_eq!(
+            agg_sha, ref_out.output_sha256,
+            "K=53 chunk_transform prime micro-chunks parity failed"
+        );
     }
 }
 
@@ -356,8 +441,16 @@ fn challenge_tampered_output_data_with_matching_forged_sha() {
     };
     let (ref_sha, _) = execute_image_batch(&p_global);
 
-    let p0 = ImageBatchParams { image_count: 2, start_image_index: 0, ..p_global.clone() };
-    let p1 = ImageBatchParams { image_count: 2, start_image_index: 2, ..p_global.clone() };
+    let p0 = ImageBatchParams {
+        image_count: 2,
+        start_image_index: 0,
+        ..p_global.clone()
+    };
+    let p1 = ImageBatchParams {
+        image_count: 2,
+        start_image_index: 2,
+        ..p_global.clone()
+    };
 
     let (sha0, _) = execute_image_batch(&p0);
     let mut bytes0 = Vec::new();
@@ -376,11 +469,22 @@ fn challenge_tampered_output_data_with_matching_forged_sha() {
     hasher.update(&bytes1);
     let forged_sha1 = format!("{:x}", hasher.finalize());
 
-    let wc0 = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 2);
-    let wc1 = WorkChunk::new(1, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 2);
+    let wc0 = WorkChunk::new(
+        0,
+        IMAGE_BATCH_ADAPTER_ID,
+        serde_json::to_value(&p0).unwrap(),
+        2,
+    );
+    let wc1 = WorkChunk::new(
+        1,
+        IMAGE_BATCH_ADAPTER_ID,
+        serde_json::to_value(&p1).unwrap(),
+        2,
+    );
 
     let res0 = ChunkResult::new("j", 0, 1, "w1", &sha0, 5.0, 2).with_output_data(bytes0);
-    let res1 = ChunkResult::new("j", 1, 1, "attacker", &forged_sha1, 5.0, 2).with_output_data(bytes1);
+    let res1 =
+        ChunkResult::new("j", 1, 1, "attacker", &forged_sha1, 5.0, 2).with_output_data(bytes1);
 
     // The chunk self-integrity check passes because Sha256(bytes1) == forged_sha1.
     // BUT the final combined digest MUST fail against single-worker reference execution!
@@ -404,14 +508,22 @@ fn challenge_tampered_output_data_mismatched_sha_traps_chunk_integrity_violation
         start_index: 0,
     };
     let (sha, _, _) = execute_analytics(&p_global);
-    let wc = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p_global).unwrap(), 2000);
+    let wc = WorkChunk::new(
+        0,
+        DATA_ANALYTICS_ADAPTER_ID,
+        serde_json::to_value(&p_global).unwrap(),
+        2000,
+    );
 
     // Corrupted data with honest original SHA
     let bad_data = vec![0xEEu8; 128];
     let res = ChunkResult::new("j", 0, 1, "w", &sha, 5.0, 2000).with_output_data(bad_data);
 
     let err = aggregate_data_analytics_results(&[res], &[wc], &p_global).unwrap_err();
-    assert!(matches!(err, AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. }));
+    assert!(matches!(
+        err,
+        AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. }
+    ));
 }
 
 #[test]
@@ -425,20 +537,42 @@ fn challenge_offset_discontinuity_and_overlaps() {
             filter_max: 1_000_000,
             start_index: 0,
         };
-        let p0 = DataAnalyticsParams { record_count: 1000, start_index: 0, ..p_global.clone() };
-        let p1 = DataAnalyticsParams { record_count: 1000, start_index: 1001, ..p_global.clone() };
+        let p0 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 0,
+            ..p_global.clone()
+        };
+        let p1 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 1001,
+            ..p_global.clone()
+        };
 
         let (sha0, _, _) = execute_analytics(&p0);
         let (sha1, _, _) = execute_analytics(&p1);
 
-        let wc0 = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 1000);
-        let wc1 = WorkChunk::new(1, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 1000);
+        let wc0 = WorkChunk::new(
+            0,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            1000,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p1).unwrap(),
+            1000,
+        );
 
         let res0 = ChunkResult::new("j", 0, 1, "w1", &sha0, 5.0, 1000);
         let res1 = ChunkResult::new("j", 1, 1, "w2", &sha1, 5.0, 1000);
 
-        let err = aggregate_data_analytics_results(&[res0, res1], &[wc0, wc1], &p_global).unwrap_err();
-        assert!(matches!(err, AggregationError::ParameterContinuityViolation { chunk_id: 1, .. }));
+        let err =
+            aggregate_data_analytics_results(&[res0, res1], &[wc0, wc1], &p_global).unwrap_err();
+        assert!(matches!(
+            err,
+            AggregationError::ParameterContinuityViolation { chunk_id: 1, .. }
+        ));
     }
 
     // 2. Image batch overlap: chunk 0 has [0, 5), chunk 1 starts at 4 (overlap on 4)
@@ -451,20 +585,41 @@ fn challenge_offset_discontinuity_and_overlaps() {
             operation: "box_blur_3x3".to_string(),
             start_image_index: 0,
         };
-        let p0 = ImageBatchParams { image_count: 5, start_image_index: 0, ..p_global.clone() };
-        let p1 = ImageBatchParams { image_count: 5, start_image_index: 4, ..p_global.clone() };
+        let p0 = ImageBatchParams {
+            image_count: 5,
+            start_image_index: 0,
+            ..p_global.clone()
+        };
+        let p1 = ImageBatchParams {
+            image_count: 5,
+            start_image_index: 4,
+            ..p_global.clone()
+        };
 
         let (sha0, _) = execute_image_batch(&p0);
         let (sha1, _) = execute_image_batch(&p1);
 
-        let wc0 = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 5);
-        let wc1 = WorkChunk::new(1, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 5);
+        let wc0 = WorkChunk::new(
+            0,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            5,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p1).unwrap(),
+            5,
+        );
 
         let res0 = ChunkResult::new("j", 0, 1, "w1", &sha0, 5.0, 5);
         let res1 = ChunkResult::new("j", 1, 1, "w2", &sha1, 5.0, 5);
 
         let err = aggregate_image_batch_results(&[res0, res1], &[wc0, wc1], &p_global).unwrap_err();
-        assert!(matches!(err, AggregationError::ParameterContinuityViolation { chunk_id: 1, .. }));
+        assert!(matches!(
+            err,
+            AggregationError::ParameterContinuityViolation { chunk_id: 1, .. }
+        ));
     }
 }
 
@@ -487,16 +642,37 @@ fn challenge_data_analytics_zero_matches_and_all_matches() {
         assert_eq!(ref_passed, 0);
         assert_eq!(ref_xor, 0);
         // SHA-256 of empty byte array
-        assert_eq!(ref_sha, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(
+            ref_sha,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
 
-        let p0 = DataAnalyticsParams { record_count: 1000, start_index: 0, ..p_global.clone() };
-        let p1 = DataAnalyticsParams { record_count: 1000, start_index: 1000, ..p_global.clone() };
+        let p0 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 0,
+            ..p_global.clone()
+        };
+        let p1 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 1000,
+            ..p_global.clone()
+        };
 
         let (sha0, _, _) = execute_analytics(&p0);
         let (sha1, _, _) = execute_analytics(&p1);
 
-        let wc0 = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 1000);
-        let wc1 = WorkChunk::new(1, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 1000);
+        let wc0 = WorkChunk::new(
+            0,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            1000,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p1).unwrap(),
+            1000,
+        );
 
         let res0 = ChunkResult::new("j", 0, 1, "w1", &sha0, 5.0, 0);
         let res1 = ChunkResult::new("j", 1, 1, "w2", &sha1, 5.0, 0);
@@ -520,14 +696,32 @@ fn challenge_data_analytics_zero_matches_and_all_matches() {
         let (ref_sha, ref_passed, ref_xor) = execute_analytics(&p_global);
         assert_eq!(ref_passed, 2000);
 
-        let p0 = DataAnalyticsParams { record_count: 1000, start_index: 0, ..p_global.clone() };
-        let p1 = DataAnalyticsParams { record_count: 1000, start_index: 1000, ..p_global.clone() };
+        let p0 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 0,
+            ..p_global.clone()
+        };
+        let p1 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 1000,
+            ..p_global.clone()
+        };
 
         let (sha0, _, _) = execute_analytics(&p0);
         let (sha1, _, _) = execute_analytics(&p1);
 
-        let wc0 = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 1000);
-        let wc1 = WorkChunk::new(1, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 1000);
+        let wc0 = WorkChunk::new(
+            0,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            1000,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p1).unwrap(),
+            1000,
+        );
 
         let res0 = ChunkResult::new("j", 0, 1, "w1", &sha0, 5.0, 1000);
         let res1 = ChunkResult::new("j", 1, 1, "w2", &sha1, 5.0, 1000);
@@ -564,7 +758,12 @@ fn challenge_fleet_work_queue_out_of_order_data_analytics_reassembly() {
             start_index: (i as u64) * 500,
             ..p_global.clone()
         };
-        let wc = WorkChunk::new(i, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p_chunk).unwrap(), 500);
+        let wc = WorkChunk::new(
+            i,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p_chunk).unwrap(),
+            500,
+        );
         chunk_defs.push((i, p_chunk, wc.clone()));
         queue.push_chunk(wc);
     }
@@ -582,14 +781,28 @@ fn challenge_fleet_work_queue_out_of_order_data_analytics_reassembly() {
     // Complete in arbitrary non-sequential order: 4, 1, 5, 0, 3, 2
     for completion_order in [4, 1, 5, 0, 3, 2] {
         let (ref wc, attempt_id, worker) = stolen[completion_order];
-        let (_, ref p_chunk, _) = chunk_defs.iter().find(|(id, _, _)| *id == wc.chunk_id).unwrap();
+        let (_, ref p_chunk, _) = chunk_defs
+            .iter()
+            .find(|(id, _, _)| *id == wc.chunk_id)
+            .unwrap();
         let (c_sha, c_passed, _) = execute_analytics(p_chunk);
-        let cr = ChunkResult::new("test_job", wc.chunk_id, attempt_id, worker, &c_sha, 8.0, c_passed);
+        let cr = ChunkResult::new(
+            "test_job",
+            wc.chunk_id,
+            attempt_id,
+            worker,
+            &c_sha,
+            8.0,
+            c_passed,
+        );
         assert!(queue.commit_chunk(wc.chunk_id, attempt_id, cr).is_ok());
     }
 
     assert!(queue.is_complete());
     let summary = queue.aggregate_results(100.0);
     assert_eq!(summary.total_chunks, 6);
-    assert_eq!(summary.combined_sha256, ref_sha, "Out-of-order data analytics reassembly must match reference bit-for-bit");
+    assert_eq!(
+        summary.combined_sha256, ref_sha,
+        "Out-of-order data analytics reassembly must match reference bit-for-bit"
+    );
 }

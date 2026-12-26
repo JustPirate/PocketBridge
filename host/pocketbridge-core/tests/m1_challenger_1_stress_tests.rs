@@ -6,23 +6,18 @@
 //! 3. Fleet health audit (audit_fleet_health) across pure local, pure remote, and mixed fleets under stress
 //! 4. Serialization integrity, port allocation collision immunity, and concurrent execution resilience
 
-use std::time::{Duration, Instant};
 use pocketbridge_core::fleet::health::FleetHealthMonitor;
 use pocketbridge_core::fleet::manager::{
-    FleetManager, NodeIdentity, NodeStatus, WorkerKind, WorkerNodeState,
-    DEFAULT_HOST_SERIAL,
+    FleetManager, NodeIdentity, NodeStatus, WorkerKind, WorkerNodeState, DEFAULT_HOST_SERIAL,
 };
 use pocketbridge_core::fleet::work_stealing::{FleetWorkQueue, WorkChunk};
 use pocketbridge_core::fleet::FleetCoordinator;
-use pocketbridge_core::{
-    ChunkTransformParams, PocketBridgeError, ADAPTER_ID,
-};
-use tokio::sync::Mutex;
+use pocketbridge_core::{ChunkTransformParams, PocketBridgeError, ADAPTER_ID};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 mod common;
-
-
 
 // ============================================================================
 // PART 1: REGISTRATION & DUPLICATE SERIAL INVARIANTS
@@ -43,7 +38,11 @@ async fn test_local_node_idempotent_duplicate_registration() {
     }
 
     // Must still have exactly 1 node
-    assert_eq!(fleet.nodes.len(), 1, "Duplicate registrations must not create multiple node entries");
+    assert_eq!(
+        fleet.nodes.len(),
+        1,
+        "Duplicate registrations must not create multiple node entries"
+    );
     let node = fleet.local_node().expect("Local node must exist");
     assert_eq!(node.serial, DEFAULT_HOST_SERIAL);
     assert!(node.is_local());
@@ -114,7 +113,9 @@ async fn test_local_node_overwriting_remote_node_with_duplicate_serial() {
     assert_eq!(node.session.as_ref().unwrap().forwarded_port, 0);
 
     // Invariant: Port 9880 is no longer blocked by this node in dynamic allocation!
-    let allocated = fleet.allocate_free_port(9880).expect("Port 9880 should be free now");
+    let allocated = fleet
+        .allocate_free_port(9880)
+        .expect("Port 9880 should be free now");
     assert_eq!(allocated, 9880);
 }
 
@@ -171,9 +172,16 @@ async fn test_teardown_all_sessions_preserves_local_node() {
 
     // LOCAL NODE MUST REMAIN CONNECTED WITH ACTIVE SESSION
     let local = fleet.get_node("HOST_LOCAL_CPU").unwrap();
-    assert_eq!(local.state, WorkerNodeState::Connected, "Local node must not be disconnected by teardown_all_sessions");
+    assert_eq!(
+        local.state,
+        WorkerNodeState::Connected,
+        "Local node must not be disconnected by teardown_all_sessions"
+    );
     assert_eq!(local.identity.status, NodeStatus::Online);
-    assert!(local.session.is_some(), "Local node session must remain intact");
+    assert!(
+        local.session.is_some(),
+        "Local node session must remain intact"
+    );
 
     // Active counts
     assert_eq!(fleet.active_nodes().len(), 1);
@@ -191,7 +199,10 @@ async fn test_teardown_node_session_explicitly_on_local_node() {
 
     // Explicitly tear down the local node session
     let res = fleet.teardown_node_session(serial).await;
-    assert!(res.is_ok(), "teardown_node_session on local node must succeed cleanly without ADB");
+    assert!(
+        res.is_ok(),
+        "teardown_node_session on local node must succeed cleanly without ADB"
+    );
 
     // Local node must now be Disconnected, session None
     let node = fleet.get_node(serial).unwrap();
@@ -203,7 +214,10 @@ async fn test_teardown_node_session_explicitly_on_local_node() {
 
     // Calling teardown_node_session again must be idempotent
     let res2 = fleet.teardown_node_session(serial).await;
-    assert!(res2.is_ok(), "Repeated teardown_node_session must be idempotent");
+    assert!(
+        res2.is_ok(),
+        "Repeated teardown_node_session must be idempotent"
+    );
 
     // Re-registering revives the local node cleanly
     fleet.register_local_node_sync(Some(serial), 8, "Local CPU".to_string());
@@ -220,7 +234,14 @@ async fn test_reconnect_node_on_local_node_fails_safely_with_explicit_error() {
     let serial = "HOST_LOCAL_CPU";
 
     fleet.register_local_node_sync(Some(serial), 8, "Local CPU".to_string());
-    let original_session_id = fleet.get_node(serial).unwrap().session.as_ref().unwrap().session_id.clone();
+    let original_session_id = fleet
+        .get_node(serial)
+        .unwrap()
+        .session
+        .as_ref()
+        .unwrap()
+        .session_id
+        .clone();
 
     // Attempting reconnect_node on LocalCpu node must fail with PocketBridgeError::FleetError
     let res = fleet.reconnect_node(serial, 9876).await;
@@ -241,7 +262,10 @@ async fn test_reconnect_node_on_local_node_fails_safely_with_explicit_error() {
     assert_eq!(node.state, WorkerNodeState::Connected);
     assert_eq!(node.identity.status, NodeStatus::Online);
     assert_eq!(node.port, 0);
-    assert_eq!(node.session.as_ref().unwrap().session_id, original_session_id);
+    assert_eq!(
+        node.session.as_ref().unwrap().session_id,
+        original_session_id
+    );
 }
 
 // ============================================================================
@@ -270,18 +294,17 @@ async fn test_audit_fleet_health_pure_local_fleet() {
     queue.push_chunk(chunk);
 
     // Steal chunk on local node
-    let (stolen, _) = queue.steal_next("HOST_LOCAL_0").expect("Should steal chunk");
+    let (stolen, _) = queue
+        .steal_next("HOST_LOCAL_0")
+        .expect("Should steal chunk");
     assert_eq!(stolen.chunk_id, 1);
     assert_eq!(queue.in_flight_count(), 1);
 
     // Audit health with small timeout
     let t0 = Instant::now();
-    let recovered = FleetHealthMonitor::audit_fleet_health(
-        &mut fleet,
-        &mut queue,
-        Duration::from_millis(15),
-    )
-    .await;
+    let recovered =
+        FleetHealthMonitor::audit_fleet_health(&mut fleet, &mut queue, Duration::from_millis(15))
+            .await;
     let elapsed = t0.elapsed();
 
     // Must be near instantaneous (< 5ms) because local nodes are skipped without network I/O
@@ -289,7 +312,10 @@ async fn test_audit_fleet_health_pure_local_fleet() {
         elapsed < Duration::from_millis(50),
         "Pure local fleet audit took too long: {elapsed:?}"
     );
-    assert_eq!(recovered, 0, "No chunks should be recovered from healthy local nodes");
+    assert_eq!(
+        recovered, 0,
+        "No chunks should be recovered from healthy local nodes"
+    );
 
     // All local nodes must remain Connected with 0 failures
     for serial in &["HOST_LOCAL_0", "HOST_LOCAL_1", "HOST_LOCAL_2"] {
@@ -305,7 +331,9 @@ async fn test_audit_fleet_health_pure_local_fleet() {
 
 #[tokio::test]
 async fn test_audit_fleet_health_pure_remote_fleet() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let (guard, _stream) = match common::connect_phone_worker_or_skip(&serial, 9876).await {
         Some(g) => g,
         None => return,
@@ -323,13 +351,23 @@ async fn test_audit_fleet_health_pure_remote_fleet() {
     queue.push_chunk(WorkChunk::new(
         10,
         ADAPTER_ID,
-        serde_json::to_value(ChunkTransformParams { record_count: 50, seed: 1, rounds: 1 }).unwrap(),
+        serde_json::to_value(ChunkTransformParams {
+            record_count: 50,
+            seed: 1,
+            rounds: 1,
+        })
+        .unwrap(),
         50,
     ));
     queue.push_chunk(WorkChunk::new(
         20,
         ADAPTER_ID,
-        serde_json::to_value(ChunkTransformParams { record_count: 50, seed: 2, rounds: 1 }).unwrap(),
+        serde_json::to_value(ChunkTransformParams {
+            record_count: 50,
+            seed: 2,
+            rounds: 1,
+        })
+        .unwrap(),
         50,
     ));
 
@@ -338,12 +376,9 @@ async fn test_audit_fleet_health_pure_remote_fleet() {
     let _ = queue.steal_next("REMOTE_DEAD");
     assert_eq!(queue.in_flight_count(), 2);
 
-    let recovered = FleetHealthMonitor::audit_fleet_health(
-        &mut fleet,
-        &mut queue,
-        Duration::from_millis(50),
-    )
-    .await;
+    let recovered =
+        FleetHealthMonitor::audit_fleet_health(&mut fleet, &mut queue, Duration::from_millis(50))
+            .await;
 
     // Exactly 1 chunk should be recovered from REMOTE_DEAD
     assert_eq!(recovered, 1);
@@ -365,7 +400,9 @@ async fn test_audit_fleet_health_pure_remote_fleet() {
 
 #[tokio::test]
 async fn test_audit_fleet_health_mixed_fleet_comprehensive() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let (guard, _stream) = match common::connect_phone_worker_or_skip(&serial, 9876).await {
         Some(g) => g,
         None => return,
@@ -385,28 +422,49 @@ async fn test_audit_fleet_health_mixed_fleet_comprehensive() {
     fleet.add_node("REMOTE_DEAD".to_string(), dead_port);
 
     // 4. Offline remote node
-    fleet.add_node_with_identity(NodeIdentity::new_offline("REMOTE_OFFLINE".to_string()), 9991);
+    fleet.add_node_with_identity(
+        NodeIdentity::new_offline("REMOTE_OFFLINE".to_string()),
+        9991,
+    );
 
     // 5. Failed remote node
-    fleet.add_node_with_identity(NodeIdentity::new_unhealthy("REMOTE_FAILED".to_string(), None), 9992);
+    fleet.add_node_with_identity(
+        NodeIdentity::new_unhealthy("REMOTE_FAILED".to_string(), None),
+        9992,
+    );
 
     let mut queue = FleetWorkQueue::new();
     queue.push_chunk(WorkChunk::new(
         100,
         ADAPTER_ID,
-        serde_json::to_value(ChunkTransformParams { record_count: 10, seed: 1, rounds: 1 }).unwrap(),
+        serde_json::to_value(ChunkTransformParams {
+            record_count: 10,
+            seed: 1,
+            rounds: 1,
+        })
+        .unwrap(),
         10,
     ));
     queue.push_chunk(WorkChunk::new(
         200,
         ADAPTER_ID,
-        serde_json::to_value(ChunkTransformParams { record_count: 10, seed: 2, rounds: 1 }).unwrap(),
+        serde_json::to_value(ChunkTransformParams {
+            record_count: 10,
+            seed: 2,
+            rounds: 1,
+        })
+        .unwrap(),
         10,
     ));
     queue.push_chunk(WorkChunk::new(
         300,
         ADAPTER_ID,
-        serde_json::to_value(ChunkTransformParams { record_count: 10, seed: 3, rounds: 1 }).unwrap(),
+        serde_json::to_value(ChunkTransformParams {
+            record_count: 10,
+            seed: 3,
+            rounds: 1,
+        })
+        .unwrap(),
         10,
     ));
 
@@ -416,12 +474,9 @@ async fn test_audit_fleet_health_mixed_fleet_comprehensive() {
     let _ = queue.steal_next("REMOTE_DEAD");
     assert_eq!(queue.in_flight_count(), 3);
 
-    let recovered = FleetHealthMonitor::audit_fleet_health(
-        &mut fleet,
-        &mut queue,
-        Duration::from_millis(50),
-    )
-    .await;
+    let recovered =
+        FleetHealthMonitor::audit_fleet_health(&mut fleet, &mut queue, Duration::from_millis(50))
+            .await;
 
     // Only chunk 300 from REMOTE_DEAD recovered
     assert_eq!(recovered, 1);
@@ -442,8 +497,14 @@ async fn test_audit_fleet_health_mixed_fleet_comprehensive() {
     assert_eq!(dead.failed_chunks, 1);
 
     // Offline and Failed nodes must remain in their existing states
-    assert_eq!(fleet.get_node("REMOTE_OFFLINE").unwrap().state, WorkerNodeState::Disconnected);
-    assert_eq!(fleet.get_node("REMOTE_FAILED").unwrap().state, WorkerNodeState::Failed);
+    assert_eq!(
+        fleet.get_node("REMOTE_OFFLINE").unwrap().state,
+        WorkerNodeState::Disconnected
+    );
+    assert_eq!(
+        fleet.get_node("REMOTE_FAILED").unwrap().state,
+        WorkerNodeState::Failed
+    );
 
     // Queue verification: chunk 100 (local) and 200 (live) remain in flight
     assert_eq!(queue.in_flight_count(), 2);
@@ -466,7 +527,10 @@ async fn test_adversarial_rapid_lifecycle_churn_and_reconnect_matrix() {
 
         // Teardown
         fleet.teardown_node_session(&serial).await.unwrap();
-        assert_eq!(fleet.get_node(&serial).unwrap().state, WorkerNodeState::Disconnected);
+        assert_eq!(
+            fleet.get_node(&serial).unwrap().state,
+            WorkerNodeState::Disconnected
+        );
 
         // Teardown all (should be no-op for local)
         fleet.teardown_all_sessions().await.unwrap();
@@ -476,14 +540,19 @@ async fn test_adversarial_rapid_lifecycle_churn_and_reconnect_matrix() {
 
         // Re-register
         fleet.register_local_node_sync(Some(&serial), 8, "Revived CPU".to_string());
-        assert_eq!(fleet.get_node(&serial).unwrap().state, WorkerNodeState::Connected);
+        assert_eq!(
+            fleet.get_node(&serial).unwrap().state,
+            WorkerNodeState::Connected
+        );
         assert_eq!(fleet.get_node(&serial).unwrap().cpu_cores(), 8);
     }
 }
 
 #[tokio::test]
 async fn test_heterogeneous_concurrent_execution_with_health_audit_stress() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (guard1, _stream1) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -530,8 +599,15 @@ async fn test_heterogeneous_concurrent_execution_with_health_audit_stress() {
     assert_eq!(summary.chunk_details.len(), total_chunks);
 
     // Invariant: Non-zero completion by host local CPU
-    let host_chunks = summary.worker_chunk_counts.get("HOST_LOCAL_CPU").copied().unwrap_or(0);
-    assert!(host_chunks > 0, "Host local CPU must complete non-zero chunks: {host_chunks}");
+    let host_chunks = summary
+        .worker_chunk_counts
+        .get("HOST_LOCAL_CPU")
+        .copied()
+        .unwrap_or(0);
+    assert!(
+        host_chunks > 0,
+        "Host local CPU must complete non-zero chunks: {host_chunks}"
+    );
 }
 
 #[test]

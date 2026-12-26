@@ -1,8 +1,6 @@
 use pocketbridge_core::{
-    partition_workload, ChunkTransformParams,
-    CoProcessor, DataAnalyticsParams, ImageBatchParams,
-    ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID,
-    IMAGE_BATCH_ADAPTER_ID,
+    partition_workload, ChunkTransformParams, CoProcessor, DataAnalyticsParams, ImageBatchParams,
+    ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID, IMAGE_BATCH_ADAPTER_ID,
 };
 
 #[test]
@@ -58,7 +56,8 @@ fn test_data_analytics_partitioning() {
     })
     .unwrap();
 
-    let (host_val, worker_val) = partition_workload(DATA_ANALYTICS_ADAPTER_ID, &params, 0.7).unwrap();
+    let (host_val, worker_val) =
+        partition_workload(DATA_ANALYTICS_ADAPTER_ID, &params, 0.7).unwrap();
 
     let host_p: DataAnalyticsParams = serde_json::from_value(host_val).unwrap();
     let worker_p: DataAnalyticsParams = serde_json::from_value(worker_val).unwrap();
@@ -76,7 +75,8 @@ async fn test_hybrid_coprocessor_execution() {
         return;
     };
 
-    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+    let Some((_guard, mut stream)) = common::connect_phone_worker_or_skip(&serial, 9876).await
+    else {
         return;
     };
 
@@ -87,15 +87,9 @@ async fn test_hybrid_coprocessor_execution() {
     })
     .unwrap();
 
-    let result = CoProcessor::execute_hybrid(
-        &mut stream,
-        ADAPTER_ID,
-        &params,
-        0.5,
-        |_f, _m| {},
-    )
-    .await
-    .expect("hybrid execution succeeds");
+    let result = CoProcessor::execute_hybrid(&mut stream, ADAPTER_ID, &params, 0.5, |_f, _m| {})
+        .await
+        .expect("hybrid execution succeeds");
 
     assert_eq!(result.total_records, 10_000);
     assert_eq!(result.host_records, 5_000);
@@ -135,7 +129,8 @@ async fn test_dynamic_partition_allocation_profiles() {
         thermal_status: Some("none".into()),
     };
 
-    let (cfg_s25, rationale_s25) = PartitionConfig::from_device_profiles(&host_profile, &s25_ultra, 1.0);
+    let (cfg_s25, rationale_s25) =
+        PartitionConfig::from_device_profiles(&host_profile, &s25_ultra, 1.0);
     // On idle host, S25 Ultra gets ~50% of the workload
     assert!(cfg_s25.host_ratio >= 0.45 && cfg_s25.host_ratio <= 0.55);
     assert!(rationale_s25.contains("Dynamic partition calibrated"));
@@ -172,7 +167,8 @@ async fn test_dynamic_partition_allocation_profiles() {
         battery_charging: Some(false),
         ..s25_ultra.clone()
     };
-    let (cfg_low_bat, _) = PartitionConfig::from_device_profiles(&host_profile, &low_battery_phone, 1.0);
+    let (cfg_low_bat, _) =
+        PartitionConfig::from_device_profiles(&host_profile, &low_battery_phone, 1.0);
     assert!(cfg_low_bat.host_ratio >= 0.90);
 }
 
@@ -183,7 +179,8 @@ fn test_generic_dynamic_plugin_partitioning() {
         "operation": "custom_filter",
     });
 
-    let (host_val, worker_val) = partition_workload("custom_analytics_plugin", &params, 0.25).unwrap();
+    let (host_val, worker_val) =
+        partition_workload("custom_analytics_plugin", &params, 0.25).unwrap();
     assert_eq!(host_val["record_count"], 20_000);
     assert_eq!(worker_val["record_count"], 60_000);
     assert_eq!(host_val["operation"], "custom_filter");
@@ -193,8 +190,8 @@ fn test_generic_dynamic_plugin_partitioning() {
         "items": 100,
         "model": "quantized",
     });
-    let (h_items, w_items) = partition_workload("custom_items_plugin", &params_items, 0.70).unwrap();
+    let (h_items, w_items) =
+        partition_workload("custom_items_plugin", &params_items, 0.70).unwrap();
     assert_eq!(h_items["items"], 70);
     assert_eq!(w_items["items"], 30);
 }
-

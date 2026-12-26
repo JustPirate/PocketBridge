@@ -100,7 +100,10 @@ async fn test_mutual_pairing_auth_and_paired_token_reconnect() {
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&store_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "paired_devices.json must have 0600 permissions");
+        assert_eq!(
+            mode, 0o600,
+            "paired_devices.json must have 0600 permissions"
+        );
     }
 
     // 2. Subsequent reconnect without pairing_code using persisted paired_token
@@ -198,7 +201,9 @@ async fn test_auth_required_when_no_token_and_no_code_and_server_proof_tamper_re
     let srv = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
         let mut st = WorkerAuthState::new("worker-auth-req").with_code("555666");
-        let _ = st.authenticate_stream(&mut sock, "Test Phone", "1.0.0").await;
+        let _ = st
+            .authenticate_stream(&mut sock, "Test Phone", "1.0.0")
+            .await;
     });
 
     let transport = UnifiedTransport::new(port)
@@ -224,7 +229,14 @@ async fn test_auth_required_when_no_token_and_no_code_and_server_proof_tamper_re
         assert_eq!(hello.kind, MessageKind::Hello);
         write_envelope(
             &mut server_stream,
-            &Envelope::hello_with_ids("FakeWorker", "1.0", AgentRole::Worker, None, Some("w1".into()), true),
+            &Envelope::hello_with_ids(
+                "FakeWorker",
+                "1.0",
+                AgentRole::Worker,
+                None,
+                Some("w1".into()),
+                true,
+            ),
         )
         .await
         .unwrap();
@@ -321,7 +333,10 @@ async fn test_code_rotation_grace_window_and_test_only_require_auth_opt_out() {
         .connect_and_authenticate("host", "1.0", AgentRole::Host)
         .await
         .unwrap_err();
-    assert!(matches!(strict_err, PocketBridgeError::AuthenticationFailed(_)));
+    assert!(matches!(
+        strict_err,
+        PocketBridgeError::AuthenticationFailed(_)
+    ));
 
     // Explicit test-only require_auth = false succeeds
     let mock_transport = UnifiedTransport::new(port)
@@ -621,8 +636,7 @@ async fn test_local_rpc_tunnel_roundtrip_and_stream_mux_concurrency() {
                     }
                 }
                 MessageKind::RpcTunnelClose => {
-                    let close: RpcTunnelClosePayload =
-                        serde_json::from_value(env.payload).unwrap();
+                    let close: RpcTunnelClosePayload = serde_json::from_value(env.payload).unwrap();
                     tunnels.lock().await.remove(&close.tunnel_id);
                 }
                 _ => {}
@@ -674,7 +688,10 @@ async fn test_local_rpc_tunnel_roundtrip_and_stream_mux_concurrency() {
     let read_fut = async move {
         let mut got = vec![0u8; expected.len()];
         cr.read_exact(&mut got).await.unwrap();
-        assert_eq!(got, expected, "LocalRpcTunnel must preserve bytes bit-for-bit");
+        assert_eq!(
+            got, expected,
+            "LocalRpcTunnel must preserve bytes bit-for-bit"
+        );
     };
     let hb_fut = async {
         for i in 0..3 {
@@ -841,10 +858,12 @@ fn test_runtime_provisioner_tar_extract_and_plugin_assets() {
     RuntimeProvisioner::verify_sha256(&archive_path, &archive_sha).unwrap();
     assert!(RuntimeProvisioner::verify_sha256(&archive_path, &"0".repeat(64)).is_err());
 
-    let extracted =
-        RuntimeProvisioner::extract_tar_gz(&archive_path, &prov.bin_dir()).unwrap();
+    let extracted = RuntimeProvisioner::extract_tar_gz(&archive_path, &prov.bin_dir()).unwrap();
     assert_eq!(extracted.len(), 1);
-    assert_eq!(prov.resolve_llama_cli(), Some(prov.bin_dir().join("llama-cli")));
+    assert_eq!(
+        prov.resolve_llama_cli(),
+        Some(prov.bin_dir().join("llama-cli"))
+    );
 
     // 2. Test bundled plugin asset extraction
     let src_plugins = temp.path().join("bundled_plugins");

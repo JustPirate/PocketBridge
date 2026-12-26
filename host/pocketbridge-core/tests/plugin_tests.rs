@@ -12,20 +12,47 @@ fn test_plugin_catalog_discovery() {
     assert_eq!(catalog.len(), 7);
 
     let expected_plugins = [
-        ("image-batch", "image_batch.v1", CapabilityStatus::HardwareTested),
-        ("data-analytics", "data_analytics.v1", CapabilityStatus::HardwareTested),
-        ("llm-llama", "llm_pipeline.v1", CapabilityStatus::Implemented),
+        (
+            "image-batch",
+            "image_batch.v1",
+            CapabilityStatus::HardwareTested,
+        ),
+        (
+            "data-analytics",
+            "data_analytics.v1",
+            CapabilityStatus::HardwareTested,
+        ),
+        (
+            "llm-llama",
+            "llm_pipeline.v1",
+            CapabilityStatus::Implemented,
+        ),
         ("ai-whisper", "ai_whisper.v1", CapabilityStatus::Implemented),
-        ("browser-cdp", "browser_cdp.v1", CapabilityStatus::Implemented),
-        ("media-ffmpeg", "media_ffmpeg.v1", CapabilityStatus::Implemented),
-        ("phone-cluster", "phone_cluster.v1", CapabilityStatus::Implemented),
+        (
+            "browser-cdp",
+            "browser_cdp.v1",
+            CapabilityStatus::Implemented,
+        ),
+        (
+            "media-ffmpeg",
+            "media_ffmpeg.v1",
+            CapabilityStatus::Implemented,
+        ),
+        (
+            "phone-cluster",
+            "phone_cluster.v1",
+            CapabilityStatus::Implemented,
+        ),
     ];
 
     for (id, adapter_id, expected_status) in expected_plugins {
         let plugin = find_catalog_plugin(id).unwrap_or_else(|| panic!("Missing plugin {id}"));
         assert_eq!(plugin.adapter_id, adapter_id);
         assert_eq!(plugin.capability_status, expected_status);
-        assert!(plugin.size_bytes > 0, "Plugin {id} must have size_bytes > 0");
+        assert!(
+            plugin.size_bytes > 0,
+            "Plugin {id} must have size_bytes > 0"
+        );
         let sha = plugin
             .sha256
             .as_ref()
@@ -124,7 +151,10 @@ fn test_plugin_preflight_ram_and_storage_gates() {
     // 1. Host has too little RAM
     let res_host = manager.check_preflight(&manifest, 4096, Some(&low_worker));
     assert!(res_host.is_err());
-    assert!(res_host.unwrap_err().to_string().contains("Host has 4096 MB RAM"));
+    assert!(res_host
+        .unwrap_err()
+        .to_string()
+        .contains("Host has 4096 MB RAM"));
 
     // 2. Worker has too little RAM
     let res_worker_ram = manager.check_preflight(&manifest, 16384, Some(&low_worker));
@@ -159,12 +189,16 @@ fn test_plugin_install_lifecycle_and_dynamic_registry_execution() {
     assert!(!manager.is_installed("image-batch"));
 
     // Install image-batch and ai-whisper from catalog into our test directory
-    let installed = manager.install_from_catalog("image-batch", 16384, None).unwrap();
+    let installed = manager
+        .install_from_catalog("image-batch", 16384, None)
+        .unwrap();
     assert_eq!(installed.id, "image-batch");
     assert!(manager.is_installed("image-batch"));
     assert!(manager.is_installed("image_batch.v1"));
 
-    let whisper = manager.install_from_catalog("ai-whisper", 16384, None).unwrap();
+    let whisper = manager
+        .install_from_catalog("ai-whisper", 16384, None)
+        .unwrap();
     assert_eq!(whisper.id, "ai-whisper");
 
     // Verify AdapterRegistry with manager can execute both dynamically
@@ -319,20 +353,45 @@ fn test_plugin_path_traversal_and_injection_rejection() {
 
 #[test]
 fn test_plugin_manifest_boundary_validation() {
-    let empty_id = PluginManifest::new("", "Name", "1.0.0", "Desc", PluginKind::Native, "adapter.v1");
+    let empty_id = PluginManifest::new(
+        "",
+        "Name",
+        "1.0.0",
+        "Desc",
+        PluginKind::Native,
+        "adapter.v1",
+    );
     assert!(empty_id.validate().is_err());
 
-    let empty_name =
-        PluginManifest::new("valid-id", "", "1.0.0", "Desc", PluginKind::Native, "adapter.v1");
+    let empty_name = PluginManifest::new(
+        "valid-id",
+        "",
+        "1.0.0",
+        "Desc",
+        PluginKind::Native,
+        "adapter.v1",
+    );
     assert!(empty_name.validate().is_err());
 
-    let empty_version =
-        PluginManifest::new("valid-id", "Name", "", "Desc", PluginKind::Native, "adapter.v1");
+    let empty_version = PluginManifest::new(
+        "valid-id",
+        "Name",
+        "",
+        "Desc",
+        PluginKind::Native,
+        "adapter.v1",
+    );
     assert!(empty_version.validate().is_err());
 
     let long_id = "a".repeat(65);
-    let long_manifest =
-        PluginManifest::new(&long_id, "Name", "1.0.0", "Desc", PluginKind::Native, "adapter.v1");
+    let long_manifest = PluginManifest::new(
+        &long_id,
+        "Name",
+        "1.0.0",
+        "Desc",
+        PluginKind::Native,
+        "adapter.v1",
+    );
     assert!(long_manifest.validate().is_err());
 
     let valid_manifest = PluginManifest::new(

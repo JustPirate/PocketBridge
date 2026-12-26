@@ -1,9 +1,9 @@
 use pocketbridge_core::{
-    default_catalog, find_catalog_plugin, find_planned_plugin, planned_catalog,
-    format_summary_table, CapabilityStatus, DynamicPluginAdapter, JobExecutionResult,
-    JobState, PayloadSizeResult, PocketBridgeError, BenchmarkStats, TestType,
-    DeviceProfile, Scheduler, SchedulerConfig, CostModel, WorkloadAdapter,
-    GgufModel, DistributedLayerPlan, resolve_model_path,
+    default_catalog, find_catalog_plugin, find_planned_plugin, format_summary_table,
+    planned_catalog, resolve_model_path, BenchmarkStats, CapabilityStatus, CostModel,
+    DeviceProfile, DistributedLayerPlan, DynamicPluginAdapter, GgufModel, JobExecutionResult,
+    JobState, PayloadSizeResult, PocketBridgeError, Scheduler, SchedulerConfig, TestType,
+    WorkloadAdapter,
 };
 use serde_json::json;
 
@@ -16,7 +16,10 @@ fn test_unbacked_plugins_cannot_execute_in_production() {
             PocketBridgeError::UnsupportedOperation(msg) => {
                 assert!(msg.contains("Simulated execution has been removed"));
             }
-            other => panic!("Expected UnsupportedOperation for planned plugin '{}', got: {:?}", planned.id, other),
+            other => panic!(
+                "Expected UnsupportedOperation for planned plugin '{}', got: {:?}",
+                planned.id, other
+            ),
         }
     }
 }
@@ -35,9 +38,8 @@ fn test_production_catalog_all_seven_plugins_executable() {
         "phone-cluster",
     ];
     for id in expected_ids {
-        let plugin = find_catalog_plugin(id).unwrap_or_else(|| {
-            panic!("Expected production plugin '{id}' in default_catalog()")
-        });
+        let plugin = find_catalog_plugin(id)
+            .unwrap_or_else(|| panic!("Expected production plugin '{id}' in default_catalog()"));
         assert!(
             matches!(
                 plugin.capability_status,
@@ -52,7 +54,10 @@ fn test_production_catalog_all_seven_plugins_executable() {
     }
 
     let planned = planned_catalog();
-    assert!(planned.is_empty(), "All 7 plugins are now promoted; planned_catalog() must be empty");
+    assert!(
+        planned.is_empty(),
+        "All 7 plugins are now promoted; planned_catalog() must be empty"
+    );
     assert!(find_planned_plugin("ai-whisper").is_none());
 }
 
@@ -69,7 +74,10 @@ fn test_unknown_and_planned_plugin_cannot_be_installed() {
         PocketBridgeError::PluginError(msg) => {
             assert!(msg.contains("not found") || msg.contains("Unknown"));
         }
-        other => panic!("Expected PluginError for unknown plugin ID, got {:?}", other),
+        other => panic!(
+            "Expected PluginError for unknown plugin ID, got {:?}",
+            other
+        ),
     }
 
     // Any manifest marked CapabilityStatus::Planned is still rejected at install time
@@ -212,19 +220,22 @@ fn test_scheduler_decisions_reflect_actual_constraints() {
         thermal_status: Some("none".into()),
     };
 
-    let decision = scheduler.evaluate_task(100_000, 10, 800_000, 800_000, Some(&profile), Some(85.0));
+    let decision =
+        scheduler.evaluate_task(100_000, 10, 800_000, 800_000, Some(&profile), Some(85.0));
     // Must reject due to low battery
     assert!(!decision.approved_for_offload);
     assert!(!decision.constraints.battery_ok);
 
     // Now plug in charger
     profile.battery_charging = Some(true);
-    let decision2 = scheduler.evaluate_task(100_000, 10, 800_000, 800_000, Some(&profile), Some(85.0));
+    let decision2 =
+        scheduler.evaluate_task(100_000, 10, 800_000, 800_000, Some(&profile), Some(85.0));
     assert!(decision2.constraints.battery_ok);
 
     // Now set severe thermal
     profile.thermal_status = Some("severe".into());
-    let decision3 = scheduler.evaluate_task(100_000, 10, 800_000, 800_000, Some(&profile), Some(85.0));
+    let decision3 =
+        scheduler.evaluate_task(100_000, 10, 800_000, 800_000, Some(&profile), Some(85.0));
     assert!(!decision3.approved_for_offload);
     assert!(!decision3.constraints.thermal_ok);
 }
@@ -245,10 +256,11 @@ fn test_storage_guard_small_metadata_write_allowed() {
     // 2. Simulated evaluation: small write (1 MB) succeeds with 1.2 GB available
     let sim = StorageGuard::validate_write_destination_with_available(
         Path::new("/var/tmp/pocketbridge/config.json"),
-        1024 * 1024, // 1 MB
-        50,          // 50 MB reserve
+        1024 * 1024,   // 1 MB
+        50,            // 50 MB reserve
         1_200_000_000, // 1.2 GB available
-    ).unwrap();
+    )
+    .unwrap();
     assert_eq!(sim.requested_bytes, 1024 * 1024);
 }
 
@@ -263,7 +275,8 @@ fn test_storage_guard_low_space_rejection() {
         10 * 1024 * 1024, // 10 MB
         50,
         150 * 1024 * 1024, // 150 MB available
-    ).unwrap_err();
+    )
+    .unwrap_err();
 
     match err {
         PocketBridgeError::StorageError(msg) => {
@@ -285,7 +298,8 @@ fn test_storage_guard_large_model_on_constrained_destination_rejection() {
         4_372_812_000, // 4.1 GB model
         500,
         1_200_000_000, // 1.2 GB available
-    ).unwrap_err();
+    )
+    .unwrap_err();
 
     match err {
         PocketBridgeError::StorageError(msg) => {
@@ -303,11 +317,15 @@ fn test_storage_guard_large_model_on_constrained_destination_rejection() {
         4_372_812_000,
         500,
         4_800_000_000, // 4.8 GB available (< 5.0 GB)
-    ).unwrap_err();
+    )
+    .unwrap_err();
 
     match err_margin {
         PocketBridgeError::StorageError(msg) => {
-            assert!(msg.contains("rejected on constrained partition") || msg.contains("Insufficient storage"));
+            assert!(
+                msg.contains("rejected on constrained partition")
+                    || msg.contains("Insufficient storage")
+            );
             assert!(msg.contains("Actionable Guidance:"));
             assert!(msg.contains("sufficient capacity") || msg.contains("high-capacity storage"));
         }
@@ -326,7 +344,8 @@ fn test_storage_guard_normal_destination_success() {
         4_372_812_000,
         500,
         235_000_000_000, // 235 GB available
-    ).unwrap();
+    )
+    .unwrap();
 
     assert_eq!(res.requested_bytes, 4_372_812_000);
     assert!(!res.is_constrained);
@@ -344,15 +363,16 @@ fn test_storage_guard_no_blanket_restriction() {
         5 * 1024,
         50,
         1_100_000_000, // 1.1 GB available
-    ).unwrap();
+    )
+    .unwrap();
 
     assert_eq!(small_write.requested_bytes, 5 * 1024);
 }
 
 #[tokio::test]
 async fn test_save_benchmark_report_validates_destination() {
-    use pocketbridge_core::benchmark::types::BenchmarkReport;
     use pocketbridge_core::benchmark::reporter::save_benchmark_report;
+    use pocketbridge_core::benchmark::types::BenchmarkReport;
 
     let report = BenchmarkReport {
         timestamp: "2026-10-19 12:00:00".to_string(),

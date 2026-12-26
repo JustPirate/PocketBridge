@@ -5,18 +5,18 @@
 //! coupled to an async socket bridge providing 64KB chunking and hardware backpressure
 //! without stalling Tokio runtime threads.
 
+use rusb::{Device, DeviceHandle, UsbContext};
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use rusb::{Device, DeviceHandle, UsbContext};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tracing::{debug, error, warn};
 
-use crate::error::PocketBridgeError;
 use super::device::find_interface_0_endpoints;
 use super::AoaConfig;
+use crate::error::PocketBridgeError;
 
 pub const CHUNK_SIZE: usize = 64 * 1024; // 64 KB standard chunk buffer
 
@@ -80,7 +80,9 @@ impl AoaStream {
     ) -> Result<Self, PocketBridgeError> {
         // Drain any stale pending packets from previous sessions on Interface 0
         let mut drain_buf = [0u8; 4096];
-        while let Ok(n) = handle.read_bulk(in_ep, &mut drain_buf, std::time::Duration::from_millis(25)) {
+        while let Ok(n) =
+            handle.read_bulk(in_ep, &mut drain_buf, std::time::Duration::from_millis(25))
+        {
             if n == 0 {
                 break;
             }
@@ -93,8 +95,7 @@ impl AoaStream {
         client_std
             .set_nonblocking(true)
             .map_err(PocketBridgeError::Io)?;
-        let client =
-            tokio::net::UnixStream::from_std(client_std).map_err(PocketBridgeError::Io)?;
+        let client = tokio::net::UnixStream::from_std(client_std).map_err(PocketBridgeError::Io)?;
 
         let mut bridge_reader = bridge_sock.try_clone().map_err(PocketBridgeError::Io)?;
         let mut bridge_writer = bridge_sock;
@@ -171,7 +172,9 @@ impl AoaStream {
                 debug!("AOA bulk writer thread terminated");
             })
             .map_err(|e| {
-                PocketBridgeError::ConnectionFailed(format!("Failed to spawn AOA writer thread: {e}"))
+                PocketBridgeError::ConnectionFailed(format!(
+                    "Failed to spawn AOA writer thread: {e}"
+                ))
             })?;
 
         // 2. Reader Thread: reads bulk IN chunks from USB and writes to UnixStream bridge
@@ -216,7 +219,9 @@ impl AoaStream {
                 debug!("AOA bulk reader thread terminated");
             })
             .map_err(|e| {
-                PocketBridgeError::ConnectionFailed(format!("Failed to spawn AOA reader thread: {e}"))
+                PocketBridgeError::ConnectionFailed(format!(
+                    "Failed to spawn AOA reader thread: {e}"
+                ))
             })?;
 
         Ok(Self {
@@ -330,7 +335,10 @@ mod tests {
         // attempting to connect truthfully fails without mock emulation.
         if !transport.check_available() {
             let res = transport.connect().await;
-            assert!(res.is_err(), "Expected error when no physical USB device is connected");
+            assert!(
+                res.is_err(),
+                "Expected error when no physical USB device is connected"
+            );
             let err_msg = match res {
                 Err(e) => e.to_string(),
                 Ok(_) => unreachable!(),

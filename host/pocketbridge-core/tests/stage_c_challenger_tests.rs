@@ -1,12 +1,12 @@
 mod common;
 
+use pocketbridge_core::{
+    ChunkResult, ChunkState, ChunkTransformParams, CommitError, FleetCoordinator, FleetManager,
+    FleetWorkQueue, WorkChunk, ADAPTER_ID,
+};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sha2::{Digest, Sha256};
-use pocketbridge_core::{
-    ChunkResult, ChunkState, ChunkTransformParams, CommitError, FleetCoordinator,
-    FleetManager, FleetWorkQueue, WorkChunk, ADAPTER_ID,
-};
 use tokio::sync::Mutex;
 
 // ============================================================================
@@ -48,7 +48,11 @@ fn test_queue_immediate_cancellation_within_deadline() {
     );
 
     assert!(queue.is_cancelled());
-    assert_eq!(queue.in_flight_count(), 0, "All worker leases must be cleared");
+    assert_eq!(
+        queue.in_flight_count(),
+        0,
+        "All worker leases must be cleared"
+    );
     assert_eq!(queue.pending_count(), 0, "Pending queue must be cleared");
 
     for i in 0..100 {
@@ -64,8 +68,12 @@ fn test_queue_immediate_cancellation_within_deadline() {
 /// Measures whether FleetCoordinator::execute_distributed terminates within <= 500ms.
 #[tokio::test]
 async fn test_coordinator_mid_flight_cancellation_latency() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((guard, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((guard, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+        return;
+    };
     let port = guard.local_port;
 
     let mut fleet = FleetManager::new(9876);
@@ -93,11 +101,16 @@ async fn test_coordinator_mid_flight_cancellation_latency() {
     });
 
     let t_start = Instant::now();
-    let res = FleetCoordinator::execute_distributed(&mut fleet, Arc::clone(&queue), |_d, _t, _m| {}).await;
+    let res =
+        FleetCoordinator::execute_distributed(&mut fleet, Arc::clone(&queue), |_d, _t, _m| {})
+            .await;
     let elapsed = t_start.elapsed();
 
     println!("Coordinator mid-flight cancellation latency: {:?}", elapsed);
-    assert!(res.is_err(), "Distributed execution must return Err upon cancellation");
+    assert!(
+        res.is_err(),
+        "Distributed execution must return Err upon cancellation"
+    );
 
     // Check cancellation deadline target <= 500ms
     assert!(
@@ -159,7 +172,9 @@ fn test_queue_worker_disconnect_reassignment_within_100ms() {
 /// within <= 100ms and completed by surviving workers.
 #[tokio::test]
 async fn test_coordinator_mid_job_worker_disconnect_and_reassignment() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (guard_flaky, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -196,13 +211,9 @@ async fn test_coordinator_mid_job_worker_disconnect_and_reassignment() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed(
-        &mut fleet,
-        queue,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("execution must succeed despite mid-job disconnect");
+    let summary = FleetCoordinator::execute_distributed(&mut fleet, queue, |_d, _t, _m| {})
+        .await
+        .expect("execution must succeed despite mid-job disconnect");
 
     assert_eq!(summary.total_chunks, 3);
     assert_eq!(summary.total_records, 1500);
@@ -218,7 +229,10 @@ async fn test_coordinator_mid_job_worker_disconnect_and_reassignment() {
             Duration::ZERO
         };
 
-        println!("Mid-job worker disconnect reassignment latency: {:?}", reassignment_duration);
+        println!(
+            "Mid-job worker disconnect reassignment latency: {:?}",
+            reassignment_duration
+        );
         assert!(
             reassignment_duration <= Duration::from_millis(100),
             "Reassignment took {:?}, which exceeds <= 100ms deadline!",
@@ -310,7 +324,9 @@ fn test_duplicate_result_idempotency_sequential() {
 /// Assert no race condition causes duplicate entries in completed.
 #[tokio::test]
 async fn test_duplicate_result_idempotency_concurrent() {
-    let queue = Arc::new(Mutex::new(FleetWorkQueue::with_job_id("job-idempotency-concurrent")));
+    let queue = Arc::new(Mutex::new(FleetWorkQueue::with_job_id(
+        "job-idempotency-concurrent",
+    )));
     {
         let mut q = queue.lock().await;
         q.push_chunk(WorkChunk::new(
@@ -351,7 +367,10 @@ async fn test_duplicate_result_idempotency_concurrent() {
 
     for h in handles {
         let res = h.await.unwrap();
-        assert!(res.is_ok(), "Every concurrent duplicate commit must return Ok(())");
+        assert!(
+            res.is_ok(),
+            "Every concurrent duplicate commit must return Ok(())"
+        );
     }
 
     let q = queue.lock().await;
@@ -362,9 +381,15 @@ async fn test_duplicate_result_idempotency_concurrent() {
     );
 
     let summary = q.aggregate_results(20.0);
-    assert_eq!(summary.total_records, 2500, "Records count must be exactly 2500");
+    assert_eq!(
+        summary.total_records, 2500,
+        "Records count must be exactly 2500"
+    );
     assert_eq!(summary.total_chunks, 1, "Total chunks must be exactly 1");
-    assert_eq!(summary.worker_chunk_counts.get("worker_concurrent"), Some(&1));
+    assert_eq!(
+        summary.worker_chunk_counts.get("worker_concurrent"),
+        Some(&1)
+    );
 }
 
 /// 3C. Late and expired duplicate submissions:
@@ -405,7 +430,9 @@ fn test_late_duplicate_submission_from_superseded_attempt() {
         job_id: "job-late-dedup".to_string(),
         ..Default::default()
     };
-    queue.commit_chunk(0, 2, res_b).expect("Worker B commit succeeds");
+    queue
+        .commit_chunk(0, 2, res_b)
+        .expect("Worker B commit succeeds");
     assert_eq!(queue.completed_count(), 1);
 
     // Worker A submits late result for attempt 1
@@ -467,7 +494,9 @@ fn test_duplicate_submission_does_not_overwrite_committed_payload() {
         ..Default::default()
     };
 
-    queue.commit_chunk(0, att1, legit_result).expect("legit commit ok");
+    queue
+        .commit_chunk(0, att1, legit_result)
+        .expect("legit commit ok");
 
     // Tampered duplicate with bogus record count and bogus hash
     let tampered_result = ChunkResult {
@@ -502,7 +531,9 @@ fn test_duplicate_submission_does_not_overwrite_committed_payload() {
 /// without hanging.
 #[tokio::test]
 async fn test_coordinator_all_workers_disconnect_mid_job_fails_explicitly() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g1, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -529,7 +560,10 @@ async fn test_coordinator_all_workers_disconnect_mid_job_fails_explicitly() {
     let res = FleetCoordinator::execute_distributed(&mut fleet, queue, |_d, _t, _m| {}).await;
     let elapsed = t_start.elapsed();
 
-    println!("All workers disconnect mid-job termination time: {:?}", elapsed);
+    println!(
+        "All workers disconnect mid-job termination time: {:?}",
+        elapsed
+    );
     assert!(res.is_err(), "Must fail when all workers disconnect");
     let err_str = res.unwrap_err().to_string();
     assert!(
@@ -551,7 +585,9 @@ fn test_stalled_worker_late_commit_rejected_by_watchdog_state() {
     assert_eq!(att1, 1);
 
     // Watchdog expires lease
-    let expired = queue.expire_stale_leases(Instant::now() + Duration::from_secs(10)).unwrap();
+    let expired = queue
+        .expire_stale_leases(Instant::now() + Duration::from_secs(10))
+        .unwrap();
     assert_eq!(expired.len(), 1);
 
     // Fast worker steals attempt 2 and commits
@@ -568,7 +604,9 @@ fn test_stalled_worker_late_commit_rejected_by_watchdog_state() {
         job_id: "job-stalled-worker".to_string(),
         ..Default::default()
     };
-    queue.commit_chunk(0, att2, fast_res).expect("Fast worker commit must succeed");
+    queue
+        .commit_chunk(0, att2, fast_res)
+        .expect("Fast worker commit must succeed");
 
     // Stalled worker finally returns and attempts to commit attempt 1
     let stalled_res = ChunkResult {

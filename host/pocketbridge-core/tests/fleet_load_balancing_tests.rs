@@ -8,9 +8,9 @@ use pocketbridge_core::adapter::{
 };
 use pocketbridge_core::fleet::{
     aggregate_chunk_transform_results, aggregate_data_analytics_results,
-    aggregate_image_batch_results, partition_workload_chunks, ChunkResult,
-    FleetCoordinator, FleetManager, FleetWorkQueue, LoadBalancingConfig, PartitionError,
-    QueueConfig, WorkChunk, WorkerThroughputStats, DEFAULT_HOST_SERIAL, PRNG_MULTIPLIER,
+    aggregate_image_batch_results, partition_workload_chunks, ChunkResult, FleetCoordinator,
+    FleetManager, FleetWorkQueue, LoadBalancingConfig, PartitionError, QueueConfig, WorkChunk,
+    WorkerThroughputStats, DEFAULT_HOST_SERIAL, PRNG_MULTIPLIER,
 };
 use tokio::sync::Mutex;
 
@@ -274,8 +274,7 @@ async fn test_twenty_four_micro_chunks_stream_parity_all_adapters() {
         start_index: 0,
     };
     let da_val = serde_json::to_value(&da_global).unwrap();
-    let da_work_chunks =
-        partition_workload_chunks(DATA_ANALYTICS_ADAPTER_ID, &da_val, 24).unwrap();
+    let da_work_chunks = partition_workload_chunks(DATA_ANALYTICS_ADAPTER_ID, &da_val, 24).unwrap();
     assert_eq!(da_work_chunks.len(), 24);
 
     let mut da_results = Vec::new();
@@ -313,15 +312,19 @@ async fn test_twenty_four_micro_chunks_stream_parity_all_adapters() {
 
 #[tokio::test]
 async fn test_heterogeneous_completion_distribution_proportional_pull() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
-    let (guard_s25, _stream_s25) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
-        Some(g) => g,
-        None => return,
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
     };
-    let (guard_s20, _stream_s20) = match common::connect_phone_worker_or_skip(&devices[1], 9876).await {
-        Some(g) => g,
-        None => return,
-    };
+    let (guard_s25, _stream_s25) =
+        match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
+            Some(g) => g,
+            None => return,
+        };
+    let (guard_s20, _stream_s20) =
+        match common::connect_phone_worker_or_skip(&devices[1], 9876).await {
+            Some(g) => g,
+            None => return,
+        };
 
     let mut fleet = FleetManager::new(9876);
     fleet.add_local_node(DEFAULT_HOST_SERIAL);
@@ -344,15 +347,21 @@ async fn test_heterogeneous_completion_distribution_proportional_pull() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-        .await
-        .expect("Three-node distributed execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Three-node distributed execution must succeed");
 
-    println!("Worker completion counts: {:?}", summary.worker_chunk_counts);
+    println!(
+        "Worker completion counts: {:?}",
+        summary.worker_chunk_counts
+    );
 
     // All 3 nodes must participate
     assert!(
-        summary.worker_chunk_counts.contains_key(DEFAULT_HOST_SERIAL),
+        summary
+            .worker_chunk_counts
+            .contains_key(DEFAULT_HOST_SERIAL),
         "Host CPU must participate"
     );
     assert!(
@@ -407,7 +416,9 @@ async fn test_heterogeneous_completion_distribution_proportional_pull() {
 
 #[tokio::test]
 async fn test_straggler_mitigation_speculative_stealing() {
-    let Some(serial) = common::require_device().await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
     let (guard_s20, _stream_s20) = match common::connect_phone_worker_or_skip(&serial, 9876).await {
         Some(g) => g,
         None => return,
@@ -452,9 +463,10 @@ async fn test_straggler_mitigation_speculative_stealing() {
     }
 
     let start = Instant::now();
-    let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-        .await
-        .expect("Execution with straggler mitigation must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Execution with straggler mitigation must succeed");
     let elapsed = start.elapsed();
 
     println!(
@@ -536,9 +548,10 @@ async fn test_real_time_ema_metrics_in_fleet_summary() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-        .await
-        .expect("Host execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Host execution must succeed");
 
     assert!(
         summary.worker_stats.contains_key(DEFAULT_HOST_SERIAL),

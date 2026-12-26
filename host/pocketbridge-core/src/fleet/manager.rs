@@ -99,14 +99,8 @@ impl WorkerSession {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkerKind {
-    LocalCpu {
-        cpu_cores: usize,
-        cpu_model: String,
-    },
-    RemoteAdb {
-        adb_id: String,
-        forwarded_port: u16,
-    },
+    LocalCpu { cpu_cores: usize, cpu_model: String },
+    RemoteAdb { adb_id: String, forwarded_port: u16 },
 }
 
 impl WorkerKind {
@@ -216,9 +210,11 @@ impl WorkerNode {
     pub fn cpu_cores(&self) -> usize {
         match &self.kind {
             WorkerKind::LocalCpu { cpu_cores, .. } => *cpu_cores,
-            WorkerKind::RemoteAdb { .. } => {
-                self.profile.as_ref().map(|p| p.cpu_cores as usize).unwrap_or(1)
-            }
+            WorkerKind::RemoteAdb { .. } => self
+                .profile
+                .as_ref()
+                .map(|p| p.cpu_cores as usize)
+                .unwrap_or(1),
         }
     }
 }
@@ -878,7 +874,11 @@ impl FleetManager {
         self.broker.insert(worker_id.clone(), mux).await;
         self.node_transports.insert(worker_id.clone(), kind);
 
-        let port = if port_hint > 0 { port_hint } else { self.base_port };
+        let port = if port_hint > 0 {
+            port_hint
+        } else {
+            self.base_port
+        };
         if let Some(existing) = self.nodes.iter_mut().find(|n| n.serial == worker_id) {
             existing.port = port;
             existing.session = Some(WorkerSession::new(port));
@@ -888,10 +888,8 @@ impl FleetManager {
             existing.identity.quarantine_reason = None;
             existing.profile = Some(profile);
         } else {
-            let mut node = WorkerNode::with_identity(
-                NodeIdentity::new_online(worker_id.clone()),
-                port,
-            );
+            let mut node =
+                WorkerNode::with_identity(NodeIdentity::new_online(worker_id.clone()), port);
             node.profile = Some(profile);
             self.nodes.push(node);
         }
@@ -911,7 +909,11 @@ impl FleetManager {
         }
         if aoa_transport.aoa().check_available() {
             match aoa_transport
-                .connect_multiplexed("pocketbridge-fleet", env!("CARGO_PKG_VERSION"), AgentRole::Host)
+                .connect_multiplexed(
+                    "pocketbridge-fleet",
+                    env!("CARGO_PKG_VERSION"),
+                    AgentRole::Host,
+                )
                 .await
             {
                 Ok((mux, auth_info, kind)) => {
@@ -963,7 +965,11 @@ impl FleetManager {
                 lan_transport = lan_transport.with_pairing_code(code);
             }
             match lan_transport
-                .connect_multiplexed("pocketbridge-fleet", env!("CARGO_PKG_VERSION"), AgentRole::Host)
+                .connect_multiplexed(
+                    "pocketbridge-fleet",
+                    env!("CARGO_PKG_VERSION"),
+                    AgentRole::Host,
+                )
                 .await
             {
                 Ok((mux, auth_info, kind)) => {
@@ -1016,12 +1022,7 @@ impl FleetManager {
 
     /// Legacy ADB device discovery and port-forwarding fallback.
     pub async fn discover_and_setup_adb(&mut self) -> Result<usize, PocketBridgeError> {
-        let output = match Command::new("adb")
-            .arg("devices")
-            .arg("-l")
-            .output()
-            .await
-        {
+        let output = match Command::new("adb").arg("devices").arg("-l").output().await {
             Ok(o) => o,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 warn!("ADB binary not found on PATH; 0 worker devices discovered");
@@ -1275,4 +1276,3 @@ mod tests {
         assert!(port >= 9876);
     }
 }
-

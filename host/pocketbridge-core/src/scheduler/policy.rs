@@ -1,4 +1,6 @@
-use super::types::{ConstraintEvaluation, CostEstimate, ExecutionTarget, SchedulerConfig, SchedulingDecision};
+use super::types::{
+    ConstraintEvaluation, CostEstimate, ExecutionTarget, SchedulerConfig, SchedulingDecision,
+};
 
 /// Policy decision engine enforcing constraints and speedup margins.
 pub struct PolicyEngine;
@@ -63,7 +65,8 @@ impl PolicyEngine {
 
         if !constraints.memory_ok {
             let req_mb = constraints.memory_required_bytes as f64 / (1024.0 * 1024.0);
-            let avail_mb = constraints.memory_available_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
+            let avail_mb =
+                constraints.memory_available_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
             let reason = format!(
                 "Keep on local host: Task memory requirement ({:.1} MB) exceeds safe phone budget ({:.1} MB available)",
                 req_mb, avail_mb

@@ -17,12 +17,10 @@ use std::time::{Duration, Instant};
 
 use pocketbridge_core::adapter::{execute_analytics, execute_image_batch};
 use pocketbridge_core::{
-    execute_chunk_transform, generate_image_batch_manifest,
-    validate_image_batch_manifest, AdbTransport,
-    ChunkTransformParams, DataAnalyticsParams, FleetCoordinator, FleetManager,
-    FleetWorkQueue, ImageBatchParams, QueueConfig,
-    WorkChunk, WorkerNodeState, ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID,
-    DEFAULT_PORT, IMAGE_BATCH_ADAPTER_ID,
+    execute_chunk_transform, generate_image_batch_manifest, validate_image_batch_manifest,
+    AdbTransport, ChunkTransformParams, DataAnalyticsParams, FleetCoordinator, FleetManager,
+    FleetWorkQueue, ImageBatchParams, QueueConfig, WorkChunk, WorkerNodeState, ADAPTER_ID,
+    DATA_ANALYTICS_ADAPTER_ID, DEFAULT_PORT, IMAGE_BATCH_ADAPTER_ID,
 };
 use tokio::sync::Mutex;
 
@@ -39,7 +37,8 @@ use common::AdbForwardGuard;
 
 /// Connects to real hardware phone workers for multi-node fleet testing.
 /// Dynamically checks connected device count and cleanly skips if fewer than 2 physical phones are attached.
-async fn setup_two_phone_fleet_or_skip() -> Option<(FleetManager, AdbForwardGuard, AdbForwardGuard)> {
+async fn setup_two_phone_fleet_or_skip() -> Option<(FleetManager, AdbForwardGuard, AdbForwardGuard)>
+{
     let devices = common::require_device_fleet(2).await?;
     let (g1, _s1) = common::connect_phone_worker_or_skip(&devices[0], 9876).await?;
     let (g2, _s2) = common::connect_phone_worker_or_skip(&devices[1], 9876).await?;
@@ -58,7 +57,9 @@ async fn setup_two_phone_fleet_or_skip() -> Option<(FleetManager, AdbForwardGuar
 /// concurrently claim and complete chunks within a single session, with bit-for-bit SHA-256 stream parity.
 #[tokio::test]
 async fn test_tier1_three_node_concurrent_execution_chunk_transform() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let seed_base: u64 = 0x1337_CAFE_BABE_0001;
     let rounds: u32 = 10;
@@ -85,26 +86,43 @@ async fn test_tier1_three_node_concurrent_execution_chunk_transform() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Three-node concurrent execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Three-node concurrent execution must succeed");
 
     assert_eq!(summary.total_chunks, 12);
     assert_eq!(summary.total_records, total_records as u64);
 
     // Verify all 3 compute nodes participated and completed at least 1 chunk each
-    let host_count = summary.worker_chunk_counts.get("HOST_LOCAL_CPU").copied().unwrap_or(0);
-    let s25_count = summary.worker_chunk_counts.get("phone_s25_ultra").copied().unwrap_or(0);
-    let s20_count = summary.worker_chunk_counts.get("phone_s20_fe").copied().unwrap_or(0);
+    let host_count = summary
+        .worker_chunk_counts
+        .get("HOST_LOCAL_CPU")
+        .copied()
+        .unwrap_or(0);
+    let s25_count = summary
+        .worker_chunk_counts
+        .get("phone_s25_ultra")
+        .copied()
+        .unwrap_or(0);
+    let s20_count = summary
+        .worker_chunk_counts
+        .get("phone_s20_fe")
+        .copied()
+        .unwrap_or(0);
 
-    assert!(host_count > 0, "Host CPU must complete >= 1 chunk (got {host_count})");
-    assert!(s25_count > 0, "S25 Ultra must complete >= 1 chunk (got {s25_count})");
-    assert!(s20_count > 0, "S20 FE must complete >= 1 chunk (got {s20_count})");
+    assert!(
+        host_count > 0,
+        "Host CPU must complete >= 1 chunk (got {host_count})"
+    );
+    assert!(
+        s25_count > 0,
+        "S25 Ultra must complete >= 1 chunk (got {s25_count})"
+    );
+    assert!(
+        s20_count > 0,
+        "S20 FE must complete >= 1 chunk (got {s20_count})"
+    );
     assert_eq!(host_count + s25_count + s20_count, 12);
 
     // Bit-for-bit SHA-256 stream parity against single-worker reference execution
@@ -125,7 +143,9 @@ async fn test_tier1_three_node_concurrent_execution_chunk_transform() {
 /// than equal static partitioning.
 #[tokio::test]
 async fn test_tier1_three_node_dynamic_load_balancing_heterogeneous() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let seed_base: u64 = 0x9999_8888_7777_6666;
     let rounds: u32 = 8;
@@ -152,19 +172,27 @@ async fn test_tier1_three_node_dynamic_load_balancing_heterogeneous() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Heterogeneous dynamic load balancing execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Heterogeneous dynamic load balancing execution must succeed");
 
     assert_eq!(summary.total_chunks, 18);
-    let host_count = summary.worker_chunk_counts.get("HOST_LOCAL_CPU").copied().unwrap_or(0);
-    let s25_count = summary.worker_chunk_counts.get("phone_s25_ultra").copied().unwrap_or(0);
-    let s20_count = summary.worker_chunk_counts.get("phone_s20_fe").copied().unwrap_or(0);
+    let host_count = summary
+        .worker_chunk_counts
+        .get("HOST_LOCAL_CPU")
+        .copied()
+        .unwrap_or(0);
+    let s25_count = summary
+        .worker_chunk_counts
+        .get("phone_s25_ultra")
+        .copied()
+        .unwrap_or(0);
+    let s20_count = summary
+        .worker_chunk_counts
+        .get("phone_s20_fe")
+        .copied()
+        .unwrap_or(0);
 
     // Dynamic load balancer asserts:
     // 1. All nodes complete at least 1 chunk
@@ -190,7 +218,9 @@ async fn test_tier1_three_node_dynamic_load_balancing_heterogeneous() {
 /// with per-chunk deterministic verification and manifest validation.
 #[tokio::test]
 async fn test_tier1_three_node_image_batch_adapter() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let operations = ["grayscale_invert", "box_blur_3x3", "downscale_half"];
     let chunks_count = 6;
@@ -227,14 +257,10 @@ async fn test_tier1_three_node_image_batch_adapter() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Image batch three-node execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Image batch three-node execution must succeed");
 
     assert_eq!(summary.total_chunks, 6);
     assert_eq!(summary.total_records, 24); // 6 chunks * 4 images
@@ -260,7 +286,9 @@ async fn test_tier1_three_node_image_batch_adapter() {
 /// with per-chunk filtering and SHA-256 verification against independent reference.
 #[tokio::test]
 async fn test_tier1_three_node_data_analytics_adapter() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let chunks_count = 6;
     let records_per_chunk = 10_000u32;
@@ -290,14 +318,10 @@ async fn test_tier1_three_node_data_analytics_adapter() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Data analytics three-node execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Data analytics three-node execution must succeed");
 
     assert_eq!(summary.total_chunks, 6);
     assert_eq!(summary.total_records, 60_000);
@@ -324,7 +348,9 @@ async fn test_tier1_three_node_data_analytics_adapter() {
 /// and surviving nodes (Host CPU + S20 FE) complete 100% of the workload with reference parity.
 #[tokio::test]
 async fn test_tier1_three_node_resilient_failover_socket_drop() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
     let s25_comp = Arc::new(AtomicUsize::new(1));
 
     let seed_base: u64 = 0xF00D_BAAD_1111_2222;
@@ -352,18 +378,17 @@ async fn test_tier1_three_node_resilient_failover_socket_drop() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Execution must succeed despite mid-job phone disconnect");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Execution must succeed despite mid-job phone disconnect");
 
     assert_eq!(summary.total_chunks, 12);
     assert_eq!(summary.total_records, total_records as u64);
-    assert!(s25_comp.load(Ordering::SeqCst) >= 1, "S25 attempted/dropped chunk");
+    assert!(
+        s25_comp.load(Ordering::SeqCst) >= 1,
+        "S25 attempted/dropped chunk"
+    );
 
     // Assert S25 is marked Disconnected in fleet manager
     let s25_node = fleet.get_node("phone_s25_ultra").unwrap();
@@ -384,7 +409,9 @@ async fn test_tier1_three_node_resilient_failover_socket_drop() {
 /// re-claim and complete it.
 #[tokio::test]
 async fn test_tier1_three_node_watchdog_lease_timeout_recovery() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let seed_base: u64 = 0xAAAA_BBBB_CCCC_DDDD;
     let rounds: u32 = 8;
@@ -401,7 +428,10 @@ async fn test_tier1_three_node_watchdog_lease_timeout_recovery() {
         reassignment_deadline: Duration::from_millis(100),
     };
 
-    let queue = Arc::new(Mutex::new(FleetWorkQueue::with_config("job-watchdog-3node", config)));
+    let queue = Arc::new(Mutex::new(FleetWorkQueue::with_config(
+        "job-watchdog-3node",
+        config,
+    )));
     {
         let mut q = queue.lock().await;
         for i in 0..chunks_count {
@@ -420,14 +450,10 @@ async fn test_tier1_three_node_watchdog_lease_timeout_recovery() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Job must succeed via watchdog lease reclamation");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Job must succeed via watchdog lease reclamation");
 
     assert_eq!(summary.total_chunks, 6);
     assert_eq!(summary.total_records, total_records as u64);
@@ -450,7 +476,9 @@ async fn test_tier1_three_node_watchdog_lease_timeout_recovery() {
 /// Exactly one node claims it, other nodes remain cleanly idle without hanging, and job completes.
 #[tokio::test]
 async fn test_tier2_boundary_single_chunk_job() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let seed: u64 = 0x4242_4242_4242_4242;
     let rounds: u32 = 12;
@@ -472,14 +500,10 @@ async fn test_tier2_boundary_single_chunk_job() {
         ));
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Single-chunk job must complete cleanly");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Single-chunk job must complete cleanly");
 
     assert_eq!(summary.total_chunks, 1);
     assert_eq!(summary.total_records, records as u64);
@@ -497,7 +521,9 @@ async fn test_tier2_boundary_single_chunk_job() {
 /// Verifies work stealing balances odd chunks with no chunks dropped or duplicated.
 #[tokio::test]
 async fn test_tier2_boundary_prime_chunk_count_distribution() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let seed_base: u64 = 0x1111_3333_5555_7777;
     let rounds: u32 = 6;
@@ -524,14 +550,10 @@ async fn test_tier2_boundary_prime_chunk_count_distribution() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Prime chunk distribution must complete cleanly");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Prime chunk distribution must complete cleanly");
 
     assert_eq!(summary.total_chunks, 17);
     assert_eq!(summary.total_records, total_records as u64);
@@ -552,7 +574,9 @@ async fn test_tier2_boundary_prime_chunk_count_distribution() {
 /// payload framing and memory handling without buffer overflow.
 #[tokio::test]
 async fn test_tier2_boundary_large_chunk_stress() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let seed_base: u64 = 0xCAFE_BABE_BEEF_0001;
     let rounds: u32 = 10;
@@ -579,14 +603,10 @@ async fn test_tier2_boundary_large_chunk_stress() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Large chunk stress execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Large chunk stress execution must succeed");
 
     assert_eq!(summary.total_chunks, 3);
     assert_eq!(summary.total_records, 75_000);
@@ -604,7 +624,9 @@ async fn test_tier2_boundary_large_chunk_stress() {
 /// 0 records passed, and SHA-256 match of the empty digest across all 3 nodes.
 #[tokio::test]
 async fn test_tier2_boundary_data_analytics_zero_matches() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let chunks_count = 6;
     let records_per_chunk = 5_000u32;
@@ -632,14 +654,10 @@ async fn test_tier2_boundary_data_analytics_zero_matches() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Data analytics zero-matches must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Data analytics zero-matches must succeed");
 
     assert_eq!(summary.total_chunks, 6);
 
@@ -658,7 +676,9 @@ async fn test_tier2_boundary_data_analytics_zero_matches() {
 /// All records pass; stream reassembly verified bit-for-bit against reference.
 #[tokio::test]
 async fn test_tier2_boundary_data_analytics_all_matches() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let chunks_count = 6;
     let records_per_chunk = 5_000u32;
@@ -688,14 +708,10 @@ async fn test_tier2_boundary_data_analytics_all_matches() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Data analytics all-matches must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Data analytics all-matches must succeed");
 
     assert_eq!(summary.total_chunks, 6);
     for detail in &summary.chunk_details {
@@ -709,7 +725,9 @@ async fn test_tier2_boundary_data_analytics_all_matches() {
 /// Tests high-frequency steal/commit loop across 3 nodes.
 #[tokio::test]
 async fn test_tier2_boundary_image_batch_single_image_micro_chunks() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let chunks_count = 12;
     let mut expected_shas = Vec::new();
@@ -738,14 +756,10 @@ async fn test_tier2_boundary_image_batch_single_image_micro_chunks() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Image batch micro-chunk execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Image batch micro-chunk execution must succeed");
 
     assert_eq!(summary.total_chunks, 12);
     assert_eq!(summary.total_records, 12);
@@ -766,7 +780,9 @@ async fn test_tier2_boundary_image_batch_single_image_micro_chunks() {
 /// Surviving nodes (Host CPU + S20 FE) dynamically adapt and finish the entire workload.
 #[tokio::test]
 async fn test_tier3_failover_during_heterogeneous_load_balancing() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
     let s25_comp = Arc::new(AtomicUsize::new(1));
 
     let seed_base: u64 = 0x5555_6666_7777_8888;
@@ -794,22 +810,29 @@ async fn test_tier3_failover_during_heterogeneous_load_balancing() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Failover during dynamic load balancing must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Failover during dynamic load balancing must succeed");
 
     assert_eq!(summary.total_chunks, 25);
     assert_eq!(summary.total_records, total_records as u64);
     assert!(s25_comp.load(Ordering::SeqCst) >= 1);
 
-    let host_count = summary.worker_chunk_counts.get("HOST_LOCAL_CPU").copied().unwrap_or(0);
-    let s20_count = summary.worker_chunk_counts.get("phone_s20_fe").copied().unwrap_or(0);
-    assert!(host_count > s20_count, "Fast host must claim more remaining work");
+    let host_count = summary
+        .worker_chunk_counts
+        .get("HOST_LOCAL_CPU")
+        .copied()
+        .unwrap_or(0);
+    let s20_count = summary
+        .worker_chunk_counts
+        .get("phone_s20_fe")
+        .copied()
+        .unwrap_or(0);
+    assert!(
+        host_count > s20_count,
+        "Fast host must claim more remaining work"
+    );
 
     let reference = execute_chunk_transform(&ChunkTransformParams {
         record_count: total_records,
@@ -825,7 +848,9 @@ async fn test_tier3_failover_during_heterogeneous_load_balancing() {
 /// the remaining backlog solo to 100% completion.
 #[tokio::test]
 async fn test_tier3_dual_phone_failure_host_solo_recovery() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
     let s25_comp = Arc::new(AtomicUsize::new(0));
     let s20_comp = Arc::new(AtomicUsize::new(0));
 
@@ -854,14 +879,10 @@ async fn test_tier3_dual_phone_failure_host_solo_recovery() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Host CPU solo recovery must succeed after dual phone failure");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Host CPU solo recovery must succeed after dual phone failure");
 
     assert_eq!(summary.total_chunks, 30);
     assert_eq!(summary.total_records, total_records as u64);
@@ -869,8 +890,14 @@ async fn test_tier3_dual_phone_failure_host_solo_recovery() {
     assert!(s20_comp.load(Ordering::SeqCst) >= 1);
 
     // Both phones must be marked Disconnected
-    assert_eq!(fleet.get_node("phone_s25_ultra").unwrap().state, WorkerNodeState::Disconnected);
-    assert_eq!(fleet.get_node("phone_s20_fe").unwrap().state, WorkerNodeState::Disconnected);
+    assert_eq!(
+        fleet.get_node("phone_s25_ultra").unwrap().state,
+        WorkerNodeState::Disconnected
+    );
+    assert_eq!(
+        fleet.get_node("phone_s20_fe").unwrap().state,
+        WorkerNodeState::Disconnected
+    );
 
     let reference = execute_chunk_transform(&ChunkTransformParams {
         record_count: total_records,
@@ -885,7 +912,9 @@ async fn test_tier3_dual_phone_failure_host_solo_recovery() {
 /// All leases are freed, worker tasks abort, and cancellation finishes cleanly within <= 500ms target.
 #[tokio::test]
 async fn test_tier3_rapid_job_cancellation_under_three_node_concurrency() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let chunks_count = 30;
     let queue = Arc::new(Mutex::new(FleetWorkQueue::new()));
@@ -909,13 +938,8 @@ async fn test_tier3_rapid_job_cancellation_under_three_node_concurrency() {
     // Spawn execution in background
     let q_clone = Arc::clone(&queue);
     let exec_handle = tokio::spawn(async move {
-        FleetCoordinator::execute_distributed_with_host(
-            &mut fleet,
-            q_clone,
-            true,
-            |_d, _t, _m| {},
-        )
-        .await
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, q_clone, true, |_d, _t, _m| {})
+            .await
     });
 
     // Wait until chunks are in flight
@@ -932,7 +956,10 @@ async fn test_tier3_rapid_job_cancellation_under_three_node_concurrency() {
 
     assert!(res.is_err(), "Execution must report cancelled error");
     let err_str = res.err().unwrap().to_string();
-    assert!(err_str.contains("JobCancelled"), "Must report JobCancelled, got: {err_str}");
+    assert!(
+        err_str.contains("JobCancelled"),
+        "Must report JobCancelled, got: {err_str}"
+    );
 
     assert!(
         cancel_latency <= Duration::from_millis(500),
@@ -947,7 +974,9 @@ async fn test_tier3_rapid_job_cancellation_under_three_node_concurrency() {
 /// Verifies attempt counters, node sessions, and state isolation between distinct jobs.
 #[tokio::test]
 async fn test_tier3_sequential_multi_workload_queue_isolation() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     // 1. Job 1: chunk_transform
     let queue1 = Arc::new(Mutex::new(FleetWorkQueue::with_job_id("job-seq-1")));
@@ -968,14 +997,10 @@ async fn test_tier3_sequential_multi_workload_queue_isolation() {
         }
     }
 
-    let summary1 = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue1,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Job 1 must complete successfully");
+    let summary1 =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue1, true, |_d, _t, _m| {})
+            .await
+            .expect("Job 1 must complete successfully");
     assert_eq!(summary1.total_chunks, 6);
 
     // 2. Job 2: data_analytics
@@ -999,14 +1024,10 @@ async fn test_tier3_sequential_multi_workload_queue_isolation() {
         }
     }
 
-    let summary2 = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue2,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Job 2 must complete successfully");
+    let summary2 =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue2, true, |_d, _t, _m| {})
+            .await
+            .expect("Job 2 must complete successfully");
     assert_eq!(summary2.total_chunks, 6);
     assert_eq!(summary2.total_records, 12_000);
 }
@@ -1020,7 +1041,9 @@ async fn test_tier3_sequential_multi_workload_queue_isolation() {
 /// Measures wall-clock throughput (records/sec) and bit-for-bit SHA-256 stream parity against single-worker host baseline.
 #[tokio::test]
 async fn test_tier4_real_world_high_throughput_compute_scenario() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let seed_base: u64 = 0xFEED_FACE_CAFE_BEEF;
     let rounds: u32 = 10;
@@ -1047,14 +1070,10 @@ async fn test_tier4_real_world_high_throughput_compute_scenario() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("High-throughput compute execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("High-throughput compute execution must succeed");
 
     assert_eq!(summary.total_chunks, 24);
     assert_eq!(summary.total_records, 48_000);
@@ -1082,7 +1101,9 @@ async fn test_tier4_real_world_high_throughput_compute_scenario() {
 /// 3 nodes execute concurrently. Full manifest verified via `validate_image_batch_manifest`.
 #[tokio::test]
 async fn test_tier4_real_world_batch_image_pipeline() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let chunks_count = 6;
     let images_per_chunk = 4u32;
@@ -1115,14 +1136,10 @@ async fn test_tier4_real_world_batch_image_pipeline() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Batch image pipeline execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Batch image pipeline execution must succeed");
 
     assert_eq!(summary.total_chunks, 6);
     assert_eq!(summary.total_records, 24);
@@ -1138,7 +1155,9 @@ async fn test_tier4_real_world_batch_image_pipeline() {
 /// Evaluates multi-node statistical map-reduce aggregation against single-worker host reference.
 #[tokio::test]
 async fn test_tier4_real_world_large_tabular_analytics() {
-    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else { return; };
+    let Some((mut fleet, _guard_s25, _guard_s20)) = setup_two_phone_fleet_or_skip().await else {
+        return;
+    };
 
     let chunks_count = 6;
     let records_per_chunk = 20_000u32;
@@ -1168,14 +1187,10 @@ async fn test_tier4_real_world_large_tabular_analytics() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(
-        &mut fleet,
-        queue,
-        true,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Large tabular analytics execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Large tabular analytics execution must succeed");
 
     assert_eq!(summary.total_chunks, 6);
     assert_eq!(summary.total_records, total_records as u64);
@@ -1213,7 +1228,10 @@ async fn test_tier4_hardware_acceptance_gate_probe() {
     } else {
         println!("Status:             BLOCKED AT PHYSICAL GATE (Simulation Parity Active)");
         println!("Reason:             Requires 2 physical devices (S25 Ultra + S20 FE).");
-        println!("Attached Count:     {} physical phone(s)", adb_devices.len());
+        println!(
+            "Attached Count:     {} physical phone(s)",
+            adb_devices.len()
+        );
         println!("Integrity Note:     Physical multi-device tests are HONESTLY BLOCKED;");
         println!("                    Zero false passes claimed for absent physical hardware.");
         println!("Simulation Status:  100% PASS across automated 4-tier simulation suite.");

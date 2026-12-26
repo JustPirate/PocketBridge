@@ -1,15 +1,17 @@
 pub mod reporter;
 pub mod types;
 
-use std::time::Instant;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tracing::{debug, info};
 use crate::error::PocketBridgeError;
 use crate::protocol::{
     current_unix_ms, drain_raw_stream_digest, read_envelope, write_envelope,
     write_raw_stream_digest, BenchmarkEchoReplyPayload, Envelope, MessageKind,
 };
-pub use reporter::{format_bytes, format_comparison_table, format_summary_table, save_benchmark_report};
+pub use reporter::{
+    format_bytes, format_comparison_table, format_summary_table, save_benchmark_report,
+};
+use std::time::Instant;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tracing::{debug, info};
 pub use types::{
     calculate_stats, BenchmarkConfig, BenchmarkReport, BenchmarkStats, PayloadSizeResult,
     SampleResult, TestType,
@@ -83,11 +85,15 @@ where
 
     let worker_processing_ms = reply_payload
         .worker_replied_at_unix_ms
-        .saturating_sub(reply_payload.worker_received_at_unix_ms) as f64;
+        .saturating_sub(reply_payload.worker_received_at_unix_ms)
+        as f64;
 
     debug!(
         "Echo seq={} size={}B rtt={:.2}ms worker={:.2}ms (sha256={})",
-        sequence, binary_size, round_trip_ms, worker_processing_ms,
+        sequence,
+        binary_size,
+        round_trip_ms,
+        worker_processing_ms,
         sent_sha.as_deref().unwrap_or("none")
     );
 

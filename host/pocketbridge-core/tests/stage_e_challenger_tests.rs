@@ -9,13 +9,13 @@
 
 mod common;
 
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sha2::{Digest, Sha256};
 
 use pocketbridge_core::{
-    ChunkResult, ChunkState, CommitError, FleetCoordinator, FleetManager, FleetWorkQueue,
-    QueueConfig, WorkChunk, ADAPTER_ID, AdbTransport, DEFAULT_PORT,
+    AdbTransport, ChunkResult, ChunkState, CommitError, FleetCoordinator, FleetManager,
+    FleetWorkQueue, QueueConfig, WorkChunk, ADAPTER_ID, DEFAULT_PORT,
 };
 use tokio::sync::Mutex;
 
@@ -27,10 +27,14 @@ use tokio::sync::Mutex;
 /// and 24 active/queued chunks. Asserts cancellation latency is strictly <= 500ms.
 #[tokio::test]
 async fn test_adversarial_cancellation_latency_under_heavy_concurrency() {
-    let Some(devices) = common::require_device_fleet(4).await else { return; };
+    let Some(devices) = common::require_device_fleet(4).await else {
+        return;
+    };
     let mut fleet = FleetManager::new(9876);
     for device in &devices {
-        let Some((guard, _)) = common::connect_phone_worker_or_skip(device, 9876).await else { return; };
+        let Some((guard, _)) = common::connect_phone_worker_or_skip(device, 9876).await else {
+            return;
+        };
         fleet.add_node(device.clone(), guard.local_port);
     }
 
@@ -64,19 +68,30 @@ async fn test_adversarial_cancellation_latency_under_heavy_concurrency() {
         q.cancel_job("Adversarial cancellation under heavy concurrent load");
     });
 
-    let res = FleetCoordinator::execute_distributed(&mut fleet, Arc::clone(&queue), |_d, _t, _m| {}).await;
+    let res =
+        FleetCoordinator::execute_distributed(&mut fleet, Arc::clone(&queue), |_d, _t, _m| {})
+            .await;
 
-    let t_triggered = cancel_time_cell.lock().await.expect("cancellation must have triggered");
+    let t_triggered = cancel_time_cell
+        .lock()
+        .await
+        .expect("cancellation must have triggered");
     let latency = t_triggered.elapsed();
 
-    println!("[Challenger] Adversarial cancellation latency under load: {:?}", latency);
+    println!(
+        "[Challenger] Adversarial cancellation latency under load: {:?}",
+        latency
+    );
     assert!(
         latency <= Duration::from_millis(500),
         "Cancellation latency {:?} exceeded maximum allowed limit of 500ms!",
         latency
     );
 
-    assert!(res.is_err(), "execute_distributed must return Err on cancellation");
+    assert!(
+        res.is_err(),
+        "execute_distributed must return Err on cancellation"
+    );
     let err_str = res.unwrap_err().to_string();
     assert!(
         err_str.contains("JobCancelled"),
@@ -154,7 +169,10 @@ fn test_adversarial_watchdog_mass_lease_expiration_latency() {
         let (reassigned, att) = queue
             .steal_next(&format!("healthy_worker_{i}"))
             .expect("All expired chunks must be available for reassignment");
-        assert_eq!(att, 2, "Attempt generation must monotonically increment (2 > 1)");
+        assert_eq!(
+            att, 2,
+            "Attempt generation must monotonically increment (2 > 1)"
+        );
         reassigned_chunks.push(reassigned);
     }
 
@@ -198,7 +216,10 @@ async fn test_adversarial_retry_budget_exhaustion_boundary_conditions() {
         assert_eq!(att1, 1);
         queue.fail_and_requeue(0);
 
-        assert!(queue.is_failed(), "max_retries=0 must cause immediate failure on first error");
+        assert!(
+            queue.is_failed(),
+            "max_retries=0 must cause immediate failure on first error"
+        );
         assert!(queue.steal_next("worker_fallback").is_none());
     }
 
@@ -217,17 +238,27 @@ async fn test_adversarial_retry_budget_exhaustion_boundary_conditions() {
         let (_c, att1) = queue.steal_next("worker_1").unwrap();
         assert_eq!(att1, 1);
         queue.fail_and_requeue(0);
-        assert!(!queue.is_failed(), "Should not fail yet after 1 attempt when max_retries=1");
+        assert!(
+            !queue.is_failed(),
+            "Should not fail yet after 1 attempt when max_retries=1"
+        );
 
         let (_c, att2) = queue.steal_next("worker_2").unwrap();
         assert_eq!(att2, 2);
         queue.fail_and_requeue(0);
-        assert!(queue.is_failed(), "Must fail after retry budget 1 exhausted");
+        assert!(
+            queue.is_failed(),
+            "Must fail after retry budget 1 exhausted"
+        );
     }
 
     // Case 3: Coordinator level prompt termination under total worker rejection
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((guard, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((guard, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+        return;
+    };
     let port = guard.local_port;
 
     let mut fleet = FleetManager::new(9876);
@@ -257,7 +288,10 @@ async fn test_adversarial_retry_budget_exhaustion_boundary_conditions() {
     .expect("Coordinator must not hang or deadlock on retry budget exhaustion!");
 
     let elapsed = t_start.elapsed();
-    println!("[Challenger] Coordinator hostile rejection termination latency: {:?}", elapsed);
+    println!(
+        "[Challenger] Coordinator hostile rejection termination latency: {:?}",
+        elapsed
+    );
 
     assert!(res.is_err(), "Must return Err on retry exhaustion");
     assert!(
@@ -283,7 +317,10 @@ async fn test_adversarial_hardware_gate_comprehensive_matrix() {
     // Subcase B: 1 physical device (the exact testbed hardware RZCY10KPY2L)
     let one_dev = vec!["RZCY10KPY2L".to_string()];
     let res_one = assess_gate(&one_dev);
-    assert!(res_one.is_blocked(), "1 device must be blocked at physical gate");
+    assert!(
+        res_one.is_blocked(),
+        "1 device must be blocked at physical gate"
+    );
 
     // Subcase C: 2 physical devices -> ready
     let two_devs = vec!["RZCY10KPY2L".to_string(), "DEVICE_SECOND_PHONE".to_string()];
@@ -293,7 +330,10 @@ async fn test_adversarial_hardware_gate_comprehensive_matrix() {
     // Subcase D: Live environment assessment
     let adb = AdbTransport::new(DEFAULT_PORT);
     let live_devices = adb.list_devices().await.unwrap_or_default();
-    println!("[Challenger] Live ADB devices in test runner: {:?}", live_devices);
+    println!(
+        "[Challenger] Live ADB devices in test runner: {:?}",
+        live_devices
+    );
 
     let live_assessment = assess_gate(&live_devices);
     if live_devices.len() < 2 {
@@ -354,7 +394,10 @@ fn test_adversarial_duplicate_and_out_of_order_result_stress() {
     let make_res = |att: u64, serial: &str, tag: &str| ChunkResult {
         chunk_id: 0,
         worker_serial: serial.to_string(),
-        output_sha256: format!("{:x}", Sha256::digest(format!("res_{}_{}_{}", att, serial, tag).as_bytes())),
+        output_sha256: format!(
+            "{:x}",
+            Sha256::digest(format!("res_{}_{}_{}", att, serial, tag).as_bytes())
+        ),
         duration_ms: 10.0,
         records_processed: 500,
         attempt_id: att,
@@ -364,19 +407,43 @@ fn test_adversarial_duplicate_and_out_of_order_result_stress() {
 
     // Stale attempt 0
     let err_att0 = queue.commit_chunk(0, 0, make_res(0, "worker_rogue", "sha_0"));
-    assert_eq!(err_att0, Err(CommitError::SupersededAttempt { active: 2, received: 0 }));
+    assert_eq!(
+        err_att0,
+        Err(CommitError::SupersededAttempt {
+            active: 2,
+            received: 0
+        })
+    );
 
     // Stale attempt 1 (Worker 1 late result)
     let err_att1 = queue.commit_chunk(0, 1, make_res(1, "worker_1", "sha_1"));
-    assert_eq!(err_att1, Err(CommitError::SupersededAttempt { active: 2, received: 1 }));
+    assert_eq!(
+        err_att1,
+        Err(CommitError::SupersededAttempt {
+            active: 2,
+            received: 1
+        })
+    );
 
     // Unassigned future attempt 3
     let err_att3 = queue.commit_chunk(0, 3, make_res(3, "worker_future", "sha_3"));
-    assert_eq!(err_att3, Err(CommitError::SupersededAttempt { active: 2, received: 3 }));
+    assert_eq!(
+        err_att3,
+        Err(CommitError::SupersededAttempt {
+            active: 2,
+            received: 3
+        })
+    );
 
     // Unassigned future attempt u64::MAX
     let err_max = queue.commit_chunk(0, u64::MAX, make_res(u64::MAX, "worker_max", "sha_max"));
-    assert_eq!(err_max, Err(CommitError::SupersededAttempt { active: 2, received: u64::MAX }));
+    assert_eq!(
+        err_max,
+        Err(CommitError::SupersededAttempt {
+            active: 2,
+            received: u64::MAX
+        })
+    );
 
     // Assert nothing has been committed yet
     assert_eq!(queue.completed_count(), 0);
@@ -389,21 +456,34 @@ fn test_adversarial_duplicate_and_out_of_order_result_stress() {
     // Duplicate submission of attempt 2 (idempotent commit)
     for _ in 0..5 {
         let dup_commit = queue.commit_chunk(0, 2, make_res(2, "worker_2", "sha_valid"));
-        assert!(dup_commit.is_ok(), "Duplicate commit of active attempt must be idempotent Ok");
-        assert_eq!(queue.completed_count(), 1, "Completed count must not increase on duplicate commit");
+        assert!(
+            dup_commit.is_ok(),
+            "Duplicate commit of active attempt must be idempotent Ok"
+        );
+        assert_eq!(
+            queue.completed_count(),
+            1,
+            "Completed count must not increase on duplicate commit"
+        );
     }
 
     // Late submission of attempt 1 after chunk is already committed
     let late_post_commit = queue.commit_chunk(0, 1, make_res(1, "worker_1", "sha_stale"));
     assert_eq!(
         late_post_commit,
-        Err(CommitError::SupersededAttempt { active: 2, received: 1 }),
+        Err(CommitError::SupersededAttempt {
+            active: 2,
+            received: 1
+        }),
         "Late attempt after commit must be rejected without mutating state"
     );
     assert_eq!(queue.completed_count(), 1);
 
     let summary = queue.aggregate_results(10.0);
-    assert_eq!(summary.total_records, 500, "Duplicate commits must not inflate record count");
+    assert_eq!(
+        summary.total_records, 500,
+        "Duplicate commits must not inflate record count"
+    );
     assert_eq!(summary.worker_chunk_counts.get("worker_2"), Some(&1));
     assert_eq!(summary.worker_chunk_counts.get("worker_1"), None);
 }

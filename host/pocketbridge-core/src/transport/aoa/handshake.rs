@@ -1,13 +1,12 @@
-use std::time::Duration;
 use rusb::{Device, DeviceHandle, Direction, Recipient, RequestType, UsbContext};
+use std::time::Duration;
 use tracing::{debug, info};
 
-use crate::error::PocketBridgeError;
 use super::{
-    AoaConfig, AOA_REQ_GET_PROTOCOL, AOA_REQ_SEND_STRING, AOA_REQ_START,
-    AOA_STR_DESCRIPTION, AOA_STR_MANUFACTURER, AOA_STR_MODEL, AOA_STR_SERIAL, AOA_STR_URI,
-    AOA_STR_VERSION,
+    AoaConfig, AOA_REQ_GET_PROTOCOL, AOA_REQ_SEND_STRING, AOA_REQ_START, AOA_STR_DESCRIPTION,
+    AOA_STR_MANUFACTURER, AOA_STR_MODEL, AOA_STR_SERIAL, AOA_STR_URI, AOA_STR_VERSION,
 };
+use crate::error::PocketBridgeError;
 
 /// USB Default Control Endpoint 0 handshake engine for Android Open Accessory (AOA 2.0).
 pub struct AoaHandshake;
@@ -22,7 +21,9 @@ impl AoaHandshake {
         config: &AoaConfig,
     ) -> Result<(), PocketBridgeError> {
         let handle = device.open().map_err(|e| {
-            PocketBridgeError::ConnectionFailed(format!("Failed to open candidate Android USB device: {e}"))
+            PocketBridgeError::ConnectionFailed(format!(
+                "Failed to open candidate Android USB device: {e}"
+            ))
         })?;
 
         let timeout = Duration::from_millis(1500);
@@ -56,7 +57,9 @@ impl AoaHandshake {
         let n = handle
             .read_control(req_type, AOA_REQ_GET_PROTOCOL, 0, 0, &mut buf, timeout)
             .map_err(|e| {
-                PocketBridgeError::ConnectionFailed(format!("AOA GET_PROTOCOL (Req 51) failed: {e}"))
+                PocketBridgeError::ConnectionFailed(format!(
+                    "AOA GET_PROTOCOL (Req 51) failed: {e}"
+                ))
             })?;
 
         if n != 2 {
@@ -90,14 +93,7 @@ impl AoaHandshake {
             payload.push(0x00); // Trailing null byte mandatory per AOA specification
 
             handle
-                .write_control(
-                    req_type,
-                    AOA_REQ_SEND_STRING,
-                    0,
-                    index,
-                    &payload,
-                    timeout,
-                )
+                .write_control(req_type, AOA_REQ_SEND_STRING, 0, index, &payload, timeout)
                 .map_err(|e| {
                     PocketBridgeError::ConnectionFailed(format!(
                         "Failed to transmit AOA string index {index} ('{string_val}'): {e}"
@@ -123,11 +119,10 @@ impl AoaHandshake {
         debug!("Transmitting AOA START control request (Req 53)...");
 
         match handle.write_control(req_type, AOA_REQ_START, 0, 0, &[], timeout) {
-            Ok(_)
-            | Err(rusb::Error::NoDevice)
-            | Err(rusb::Error::Io)
-            | Err(rusb::Error::Pipe) => {
-                debug!("AOA START control request accepted; gadget controller disconnected for reboot");
+            Ok(_) | Err(rusb::Error::NoDevice) | Err(rusb::Error::Io) | Err(rusb::Error::Pipe) => {
+                debug!(
+                    "AOA START control request accepted; gadget controller disconnected for reboot"
+                );
             }
             Err(e) => {
                 return Err(PocketBridgeError::ConnectionFailed(format!(
@@ -165,7 +160,10 @@ mod tests {
         let cfg = AoaConfig::default();
         assert_eq!(cfg.manufacturer, "PocketBridge");
         assert_eq!(cfg.model, "PocketBridge Worker");
-        assert_eq!(cfg.description, "PocketBridge High-Throughput AOA 2.0 Transport");
+        assert_eq!(
+            cfg.description,
+            "PocketBridge High-Throughput AOA 2.0 Transport"
+        );
         assert_eq!(cfg.version, "1.0");
         assert_eq!(cfg.uri, "https://github.com/pocketbridge");
         assert_eq!(cfg.serial, "PB-0001");
@@ -186,7 +184,11 @@ mod tests {
         for &(idx, val) in string_table {
             let mut payload = val.as_bytes().to_vec();
             payload.push(0x00);
-            assert_eq!(*payload.last().unwrap(), 0x00, "String {idx} must end in null byte");
+            assert_eq!(
+                *payload.last().unwrap(),
+                0x00,
+                "String {idx} must end in null byte"
+            );
             assert_eq!(&payload[..payload.len() - 1], val.as_bytes());
         }
     }

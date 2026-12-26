@@ -12,9 +12,9 @@
 //! 3. Verify standalone aggregators return explicit `AggregationError::ChunkIntegrityViolation` when `output_sha256` is tampered.
 
 use pocketbridge_core::adapter::{
-    execute_analytics, execute_chunk_transform, execute_image_batch,
-    ChunkTransformParams, DataAnalyticsParams, ImageBatchParams,
-    ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID, IMAGE_BATCH_ADAPTER_ID,
+    execute_analytics, execute_chunk_transform, execute_image_batch, ChunkTransformParams,
+    DataAnalyticsParams, ImageBatchParams, ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID,
+    IMAGE_BATCH_ADAPTER_ID,
 };
 use pocketbridge_core::fleet::{
     aggregate_chunk_transform_results, aggregate_data_analytics_results,
@@ -44,12 +44,16 @@ fn test_adversarial_chunk_transform_corrupted_sha_cannot_pass_silently() {
     let p1 = ChunkTransformParams {
         record_count: 1000,
         rounds: p_global.rounds,
-        seed: p_global.seed.wrapping_add(1000u64.wrapping_mul(PRNG_MULTIPLIER)),
+        seed: p_global
+            .seed
+            .wrapping_add(1000u64.wrapping_mul(PRNG_MULTIPLIER)),
     };
     let p2 = ChunkTransformParams {
         record_count: 1000,
         rounds: p_global.rounds,
-        seed: p_global.seed.wrapping_add(2000u64.wrapping_mul(PRNG_MULTIPLIER)),
+        seed: p_global
+            .seed
+            .wrapping_add(2000u64.wrapping_mul(PRNG_MULTIPLIER)),
     };
 
     let out0 = execute_chunk_transform(&p0);
@@ -68,16 +72,58 @@ fn test_adversarial_chunk_transform_corrupted_sha_cannot_pass_silently() {
         q.push_chunk(wc2.clone());
 
         let (c0, a0) = q.steal_next("worker1").unwrap();
-        q.commit_chunk(c0.chunk_id, a0, ChunkResult::new("job-ct-baseline", 0, a0, "worker1", &out0.output_sha256, 5.0, 1000)).unwrap();
+        q.commit_chunk(
+            c0.chunk_id,
+            a0,
+            ChunkResult::new(
+                "job-ct-baseline",
+                0,
+                a0,
+                "worker1",
+                &out0.output_sha256,
+                5.0,
+                1000,
+            ),
+        )
+        .unwrap();
 
         let (c1, a1) = q.steal_next("worker2").unwrap();
-        q.commit_chunk(c1.chunk_id, a1, ChunkResult::new("job-ct-baseline", 1, a1, "worker2", &out1.output_sha256, 5.0, 1000)).unwrap();
+        q.commit_chunk(
+            c1.chunk_id,
+            a1,
+            ChunkResult::new(
+                "job-ct-baseline",
+                1,
+                a1,
+                "worker2",
+                &out1.output_sha256,
+                5.0,
+                1000,
+            ),
+        )
+        .unwrap();
 
         let (c2, a2) = q.steal_next("worker3").unwrap();
-        q.commit_chunk(c2.chunk_id, a2, ChunkResult::new("job-ct-baseline", 2, a2, "worker3", &out2.output_sha256, 5.0, 1000)).unwrap();
+        q.commit_chunk(
+            c2.chunk_id,
+            a2,
+            ChunkResult::new(
+                "job-ct-baseline",
+                2,
+                a2,
+                "worker3",
+                &out2.output_sha256,
+                5.0,
+                1000,
+            ),
+        )
+        .unwrap();
 
         let summary = q.aggregate_results(10.0);
-        assert_eq!(summary.combined_sha256, ref_summary.output_sha256, "Honest queue must produce bit-for-bit reference digest");
+        assert_eq!(
+            summary.combined_sha256, ref_summary.output_sha256,
+            "Honest queue must produce bit-for-bit reference digest"
+        );
     }
 
     // Adversarial: Test corruption at every chunk position (first, middle, last)
@@ -95,18 +141,45 @@ fn test_adversarial_chunk_transform_corrupted_sha_cannot_pass_silently() {
             q.push_chunk(wc1.clone());
             q.push_chunk(wc2.clone());
 
-            let sha0 = if corrupt_pos == 0 { bad_sha } else { &out0.output_sha256 };
-            let sha1 = if corrupt_pos == 1 { bad_sha } else { &out1.output_sha256 };
-            let sha2 = if corrupt_pos == 2 { bad_sha } else { &out2.output_sha256 };
+            let sha0 = if corrupt_pos == 0 {
+                bad_sha
+            } else {
+                &out0.output_sha256
+            };
+            let sha1 = if corrupt_pos == 1 {
+                bad_sha
+            } else {
+                &out1.output_sha256
+            };
+            let sha2 = if corrupt_pos == 2 {
+                bad_sha
+            } else {
+                &out2.output_sha256
+            };
 
             let (c0, a0) = q.steal_next("w1").unwrap();
-            q.commit_chunk(c0.chunk_id, a0, ChunkResult::new("job-ct-corrupt", 0, a0, "w1", sha0, 5.0, 1000)).unwrap();
+            q.commit_chunk(
+                c0.chunk_id,
+                a0,
+                ChunkResult::new("job-ct-corrupt", 0, a0, "w1", sha0, 5.0, 1000),
+            )
+            .unwrap();
 
             let (c1, a1) = q.steal_next("w2").unwrap();
-            q.commit_chunk(c1.chunk_id, a1, ChunkResult::new("job-ct-corrupt", 1, a1, "w2", sha1, 5.0, 1000)).unwrap();
+            q.commit_chunk(
+                c1.chunk_id,
+                a1,
+                ChunkResult::new("job-ct-corrupt", 1, a1, "w2", sha1, 5.0, 1000),
+            )
+            .unwrap();
 
             let (c2, a2) = q.steal_next("w3").unwrap();
-            q.commit_chunk(c2.chunk_id, a2, ChunkResult::new("job-ct-corrupt", 2, a2, "w3", sha2, 5.0, 1000)).unwrap();
+            q.commit_chunk(
+                c2.chunk_id,
+                a2,
+                ChunkResult::new("job-ct-corrupt", 2, a2, "w3", sha2, 5.0, 1000),
+            )
+            .unwrap();
 
             let summary = q.aggregate_results(10.0);
             assert_ne!(
@@ -129,17 +202,44 @@ fn test_adversarial_image_batch_corrupted_sha_cannot_pass_silently() {
     };
     let (ref_sha, _) = execute_image_batch(&p_global);
 
-    let p0 = ImageBatchParams { image_count: 2, start_image_index: 0, ..p_global.clone() };
-    let p1 = ImageBatchParams { image_count: 2, start_image_index: 2, ..p_global.clone() };
-    let p2 = ImageBatchParams { image_count: 2, start_image_index: 4, ..p_global.clone() };
+    let p0 = ImageBatchParams {
+        image_count: 2,
+        start_image_index: 0,
+        ..p_global.clone()
+    };
+    let p1 = ImageBatchParams {
+        image_count: 2,
+        start_image_index: 2,
+        ..p_global.clone()
+    };
+    let p2 = ImageBatchParams {
+        image_count: 2,
+        start_image_index: 4,
+        ..p_global.clone()
+    };
 
     let (sha0, _) = execute_image_batch(&p0);
     let (sha1, _) = execute_image_batch(&p1);
     let (sha2, _) = execute_image_batch(&p2);
 
-    let wc0 = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 2);
-    let wc1 = WorkChunk::new(1, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 2);
-    let wc2 = WorkChunk::new(2, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p2).unwrap(), 2);
+    let wc0 = WorkChunk::new(
+        0,
+        IMAGE_BATCH_ADAPTER_ID,
+        serde_json::to_value(&p0).unwrap(),
+        2,
+    );
+    let wc1 = WorkChunk::new(
+        1,
+        IMAGE_BATCH_ADAPTER_ID,
+        serde_json::to_value(&p1).unwrap(),
+        2,
+    );
+    let wc2 = WorkChunk::new(
+        2,
+        IMAGE_BATCH_ADAPTER_ID,
+        serde_json::to_value(&p2).unwrap(),
+        2,
+    );
 
     // Honest queue baseline
     {
@@ -149,14 +249,32 @@ fn test_adversarial_image_batch_corrupted_sha_cannot_pass_silently() {
         q.push_chunk(wc2.clone());
 
         let (c0, a0) = q.steal_next("w1").unwrap();
-        q.commit_chunk(c0.chunk_id, a0, ChunkResult::new("job-ib-honest", 0, a0, "w1", &sha0, 5.0, 2)).unwrap();
+        q.commit_chunk(
+            c0.chunk_id,
+            a0,
+            ChunkResult::new("job-ib-honest", 0, a0, "w1", &sha0, 5.0, 2),
+        )
+        .unwrap();
         let (c1, a1) = q.steal_next("w2").unwrap();
-        q.commit_chunk(c1.chunk_id, a1, ChunkResult::new("job-ib-honest", 1, a1, "w2", &sha1, 5.0, 2)).unwrap();
+        q.commit_chunk(
+            c1.chunk_id,
+            a1,
+            ChunkResult::new("job-ib-honest", 1, a1, "w2", &sha1, 5.0, 2),
+        )
+        .unwrap();
         let (c2, a2) = q.steal_next("w3").unwrap();
-        q.commit_chunk(c2.chunk_id, a2, ChunkResult::new("job-ib-honest", 2, a2, "w3", &sha2, 5.0, 2)).unwrap();
+        q.commit_chunk(
+            c2.chunk_id,
+            a2,
+            ChunkResult::new("job-ib-honest", 2, a2, "w3", &sha2, 5.0, 2),
+        )
+        .unwrap();
 
         let summary = q.aggregate_results(10.0);
-        assert_eq!(summary.combined_sha256, ref_sha, "Honest queue must match image batch reference digest");
+        assert_eq!(
+            summary.combined_sha256, ref_sha,
+            "Honest queue must match image batch reference digest"
+        );
     }
 
     // Adversarial: Tamper chunk 1 output_sha256
@@ -167,11 +285,34 @@ fn test_adversarial_image_batch_corrupted_sha_cannot_pass_silently() {
         q.push_chunk(wc2.clone());
 
         let (c0, a0) = q.steal_next("w1").unwrap();
-        q.commit_chunk(c0.chunk_id, a0, ChunkResult::new("job-ib-tampered", 0, a0, "w1", &sha0, 5.0, 2)).unwrap();
+        q.commit_chunk(
+            c0.chunk_id,
+            a0,
+            ChunkResult::new("job-ib-tampered", 0, a0, "w1", &sha0, 5.0, 2),
+        )
+        .unwrap();
         let (c1, a1) = q.steal_next("attacker").unwrap();
-        q.commit_chunk(c1.chunk_id, a1, ChunkResult::new("job-ib-tampered", 1, a1, "attacker", "forged_sha_value_image_batch", 5.0, 2)).unwrap();
+        q.commit_chunk(
+            c1.chunk_id,
+            a1,
+            ChunkResult::new(
+                "job-ib-tampered",
+                1,
+                a1,
+                "attacker",
+                "forged_sha_value_image_batch",
+                5.0,
+                2,
+            ),
+        )
+        .unwrap();
         let (c2, a2) = q.steal_next("w3").unwrap();
-        q.commit_chunk(c2.chunk_id, a2, ChunkResult::new("job-ib-tampered", 2, a2, "w3", &sha2, 5.0, 2)).unwrap();
+        q.commit_chunk(
+            c2.chunk_id,
+            a2,
+            ChunkResult::new("job-ib-tampered", 2, a2, "w3", &sha2, 5.0, 2),
+        )
+        .unwrap();
 
         let summary = q.aggregate_results(10.0);
         assert_ne!(
@@ -192,17 +333,44 @@ fn test_adversarial_data_analytics_corrupted_sha_cannot_pass_silently() {
     };
     let (ref_sha, _, _) = execute_analytics(&p_global);
 
-    let p0 = DataAnalyticsParams { record_count: 1000, start_index: 0, ..p_global.clone() };
-    let p1 = DataAnalyticsParams { record_count: 1000, start_index: 1000, ..p_global.clone() };
-    let p2 = DataAnalyticsParams { record_count: 1000, start_index: 2000, ..p_global.clone() };
+    let p0 = DataAnalyticsParams {
+        record_count: 1000,
+        start_index: 0,
+        ..p_global.clone()
+    };
+    let p1 = DataAnalyticsParams {
+        record_count: 1000,
+        start_index: 1000,
+        ..p_global.clone()
+    };
+    let p2 = DataAnalyticsParams {
+        record_count: 1000,
+        start_index: 2000,
+        ..p_global.clone()
+    };
 
     let (sha0, _, _) = execute_analytics(&p0);
     let (sha1, _, _) = execute_analytics(&p1);
     let (sha2, _, _) = execute_analytics(&p2);
 
-    let wc0 = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 1000);
-    let wc1 = WorkChunk::new(1, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 1000);
-    let wc2 = WorkChunk::new(2, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p2).unwrap(), 1000);
+    let wc0 = WorkChunk::new(
+        0,
+        DATA_ANALYTICS_ADAPTER_ID,
+        serde_json::to_value(&p0).unwrap(),
+        1000,
+    );
+    let wc1 = WorkChunk::new(
+        1,
+        DATA_ANALYTICS_ADAPTER_ID,
+        serde_json::to_value(&p1).unwrap(),
+        1000,
+    );
+    let wc2 = WorkChunk::new(
+        2,
+        DATA_ANALYTICS_ADAPTER_ID,
+        serde_json::to_value(&p2).unwrap(),
+        1000,
+    );
 
     // Honest queue baseline
     {
@@ -212,14 +380,32 @@ fn test_adversarial_data_analytics_corrupted_sha_cannot_pass_silently() {
         q.push_chunk(wc2.clone());
 
         let (c0, a0) = q.steal_next("w1").unwrap();
-        q.commit_chunk(c0.chunk_id, a0, ChunkResult::new("job-da-honest", 0, a0, "w1", &sha0, 5.0, 1000)).unwrap();
+        q.commit_chunk(
+            c0.chunk_id,
+            a0,
+            ChunkResult::new("job-da-honest", 0, a0, "w1", &sha0, 5.0, 1000),
+        )
+        .unwrap();
         let (c1, a1) = q.steal_next("w2").unwrap();
-        q.commit_chunk(c1.chunk_id, a1, ChunkResult::new("job-da-honest", 1, a1, "w2", &sha1, 5.0, 1000)).unwrap();
+        q.commit_chunk(
+            c1.chunk_id,
+            a1,
+            ChunkResult::new("job-da-honest", 1, a1, "w2", &sha1, 5.0, 1000),
+        )
+        .unwrap();
         let (c2, a2) = q.steal_next("w3").unwrap();
-        q.commit_chunk(c2.chunk_id, a2, ChunkResult::new("job-da-honest", 2, a2, "w3", &sha2, 5.0, 1000)).unwrap();
+        q.commit_chunk(
+            c2.chunk_id,
+            a2,
+            ChunkResult::new("job-da-honest", 2, a2, "w3", &sha2, 5.0, 1000),
+        )
+        .unwrap();
 
         let summary = q.aggregate_results(10.0);
-        assert_eq!(summary.combined_sha256, ref_sha, "Honest queue must match data analytics reference digest");
+        assert_eq!(
+            summary.combined_sha256, ref_sha,
+            "Honest queue must match data analytics reference digest"
+        );
     }
 
     // Adversarial: Tamper chunk 2 output_sha256
@@ -230,11 +416,34 @@ fn test_adversarial_data_analytics_corrupted_sha_cannot_pass_silently() {
         q.push_chunk(wc2.clone());
 
         let (c0, a0) = q.steal_next("w1").unwrap();
-        q.commit_chunk(c0.chunk_id, a0, ChunkResult::new("job-da-tampered", 0, a0, "w1", &sha0, 5.0, 1000)).unwrap();
+        q.commit_chunk(
+            c0.chunk_id,
+            a0,
+            ChunkResult::new("job-da-tampered", 0, a0, "w1", &sha0, 5.0, 1000),
+        )
+        .unwrap();
         let (c1, a1) = q.steal_next("w2").unwrap();
-        q.commit_chunk(c1.chunk_id, a1, ChunkResult::new("job-da-tampered", 1, a1, "w2", &sha1, 5.0, 1000)).unwrap();
+        q.commit_chunk(
+            c1.chunk_id,
+            a1,
+            ChunkResult::new("job-da-tampered", 1, a1, "w2", &sha1, 5.0, 1000),
+        )
+        .unwrap();
         let (c2, a2) = q.steal_next("attacker").unwrap();
-        q.commit_chunk(c2.chunk_id, a2, ChunkResult::new("job-da-tampered", 2, a2, "attacker", "corrupted_analytics_sha", 5.0, 1000)).unwrap();
+        q.commit_chunk(
+            c2.chunk_id,
+            a2,
+            ChunkResult::new(
+                "job-da-tampered",
+                2,
+                a2,
+                "attacker",
+                "corrupted_analytics_sha",
+                5.0,
+                1000,
+            ),
+        )
+        .unwrap();
 
         let summary = q.aggregate_results(10.0);
         assert_ne!(
@@ -257,13 +466,26 @@ fn test_adversarial_chunk_with_payload_data_sha_mismatch() {
         start_image_index: 0,
     };
     let (sha_honest, _) = execute_image_batch(&p);
-    let wc0 = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p).unwrap(), 2);
+    let wc0 = WorkChunk::new(
+        0,
+        IMAGE_BATCH_ADAPTER_ID,
+        serde_json::to_value(&p).unwrap(),
+        2,
+    );
 
     let mut q = FleetWorkQueue::with_job_id("job-payload-mismatch");
     q.push_chunk(wc0);
 
     let (c0, a0) = q.steal_next("w1").unwrap();
-    let mut res = ChunkResult::new("job-payload-mismatch", 0, a0, "w1", "forged_sha_but_honest_data", 5.0, 2);
+    let mut res = ChunkResult::new(
+        "job-payload-mismatch",
+        0,
+        a0,
+        "w1",
+        "forged_sha_but_honest_data",
+        5.0,
+        2,
+    );
     // Provide actual honest bytes, but dishonest output_sha256
     let mut buf = Vec::new();
     pocketbridge_core::adapter::process_single_image(&p, 0, &mut buf);
@@ -315,8 +537,14 @@ fn test_large_offset_multiplication_threshold_boundaries() {
 
             // execute_image_batch runs multi-threaded locally
             let (sha, bytes) = execute_image_batch(&params);
-            assert!(!sha.is_empty(), "Large offset {offset} (op: {op}) must produce non-empty digest");
-            assert!(bytes > 0, "Large offset {offset} (op: {op}) must process bytes");
+            assert!(
+                !sha.is_empty(),
+                "Large offset {offset} (op: {op}) must produce non-empty digest"
+            );
+            assert!(
+                bytes > 0,
+                "Large offset {offset} (op: {op}) must process bytes"
+            );
         }
     }
 }
@@ -335,7 +563,10 @@ fn test_large_offset_near_u32_max_wrapping() {
     };
 
     let (sha, bytes) = execute_image_batch(&params);
-    assert!(!sha.is_empty(), "Near u32::MAX wrapping must produce valid digest without panic");
+    assert!(
+        !sha.is_empty(),
+        "Near u32::MAX wrapping must produce valid digest without panic"
+    );
     assert_eq!(bytes, 10 * 16 * 16 * 3);
 }
 
@@ -368,8 +599,14 @@ fn test_image_batch_mathematical_period_256_consistency() {
     };
     let (sha_256, _) = execute_image_batch(&p_256);
 
-    assert_eq!(sha_zero, sha_12m, "Offset 0 and 12_000_000 (both multiples of 256) must be identical");
-    assert_eq!(sha_zero, sha_256, "Offset 0 and 256 must be identical due to mod 256 periodicity");
+    assert_eq!(
+        sha_zero, sha_12m,
+        "Offset 0 and 12_000_000 (both multiples of 256) must be identical"
+    );
+    assert_eq!(
+        sha_zero, sha_256,
+        "Offset 0 and 256 must be identical due to mod 256 periodicity"
+    );
 
     // Non-congruent offset (e.g., 12_000_001) MUST differ
     let p_12m_plus_1 = ImageBatchParams {
@@ -377,7 +614,10 @@ fn test_image_batch_mathematical_period_256_consistency() {
         ..p_zero.clone()
     };
     let (sha_diff, _) = execute_image_batch(&p_12m_plus_1);
-    assert_ne!(sha_zero, sha_diff, "Non-congruent offset must produce different digest");
+    assert_ne!(
+        sha_zero, sha_diff,
+        "Non-congruent offset must produce different digest"
+    );
 }
 
 // ============================================================================
@@ -396,21 +636,41 @@ fn test_standalone_aggregators_reject_corrupted_chunk_sha() {
             operation: "grayscale_invert".to_string(),
             start_image_index: 0,
         };
-        let p0 = ImageBatchParams { image_count: 2, start_image_index: 0, ..p_global.clone() };
-        let p1 = ImageBatchParams { image_count: 2, start_image_index: 2, ..p_global.clone() };
+        let p0 = ImageBatchParams {
+            image_count: 2,
+            start_image_index: 0,
+            ..p_global.clone()
+        };
+        let p1 = ImageBatchParams {
+            image_count: 2,
+            start_image_index: 2,
+            ..p_global.clone()
+        };
 
         let (sha0, _) = execute_image_batch(&p0);
         let (_sha1, _) = execute_image_batch(&p1);
 
-        let wc0 = WorkChunk::new(0, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 2);
-        let wc1 = WorkChunk::new(1, IMAGE_BATCH_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 2);
+        let wc0 = WorkChunk::new(
+            0,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            2,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            IMAGE_BATCH_ADAPTER_ID,
+            serde_json::to_value(&p1).unwrap(),
+            2,
+        );
 
         let cr0 = ChunkResult::new("j", 0, 1u64, "w1", &sha0, 5.0, 2);
         let cr1_corrupt = ChunkResult::new("j", 1, 1u64, "attacker", "corrupted_chunk_sha", 5.0, 2);
 
         let res = aggregate_image_batch_results(&[cr0, cr1_corrupt], &[wc0, wc1], &p_global);
         match res {
-            Err(AggregationError::ChunkIntegrityViolation { chunk_id, expected, .. }) => {
+            Err(AggregationError::ChunkIntegrityViolation {
+                chunk_id, expected, ..
+            }) => {
                 assert_eq!(chunk_id, 1);
                 assert_eq!(expected, "corrupted_chunk_sha");
             }
@@ -427,21 +687,42 @@ fn test_standalone_aggregators_reject_corrupted_chunk_sha() {
             filter_max: 500_000_000_000,
             start_index: 0,
         };
-        let p0 = DataAnalyticsParams { record_count: 1000, start_index: 0, ..p_global.clone() };
-        let p1 = DataAnalyticsParams { record_count: 1000, start_index: 1000, ..p_global.clone() };
+        let p0 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 0,
+            ..p_global.clone()
+        };
+        let p1 = DataAnalyticsParams {
+            record_count: 1000,
+            start_index: 1000,
+            ..p_global.clone()
+        };
 
         let (sha0, _, _) = execute_analytics(&p0);
         let (_sha1, _, _) = execute_analytics(&p1);
 
-        let wc0 = WorkChunk::new(0, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p0).unwrap(), 1000);
-        let wc1 = WorkChunk::new(1, DATA_ANALYTICS_ADAPTER_ID, serde_json::to_value(&p1).unwrap(), 1000);
+        let wc0 = WorkChunk::new(
+            0,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p0).unwrap(),
+            1000,
+        );
+        let wc1 = WorkChunk::new(
+            1,
+            DATA_ANALYTICS_ADAPTER_ID,
+            serde_json::to_value(&p1).unwrap(),
+            1000,
+        );
 
         let cr0 = ChunkResult::new("j", 0, 1u64, "w1", &sha0, 5.0, 1000);
-        let cr1_corrupt = ChunkResult::new("j", 1, 1u64, "attacker", "bad_analytics_sha", 5.0, 1000);
+        let cr1_corrupt =
+            ChunkResult::new("j", 1, 1u64, "attacker", "bad_analytics_sha", 5.0, 1000);
 
         let res = aggregate_data_analytics_results(&[cr0, cr1_corrupt], &[wc0, wc1], &p_global);
         match res {
-            Err(AggregationError::ChunkIntegrityViolation { chunk_id, expected, .. }) => {
+            Err(AggregationError::ChunkIntegrityViolation {
+                chunk_id, expected, ..
+            }) => {
                 assert_eq!(chunk_id, 1);
                 assert_eq!(expected, "bad_analytics_sha");
             }
@@ -451,8 +732,16 @@ fn test_standalone_aggregators_reject_corrupted_chunk_sha() {
 
     // 3. aggregate_chunk_transform_results
     {
-        let p_global = ChunkTransformParams { record_count: 2000, rounds: 4, seed: 0x1234 };
-        let p0 = ChunkTransformParams { record_count: 1000, rounds: 4, seed: 0x1234 };
+        let p_global = ChunkTransformParams {
+            record_count: 2000,
+            rounds: 4,
+            seed: 0x1234,
+        };
+        let p0 = ChunkTransformParams {
+            record_count: 1000,
+            rounds: 4,
+            seed: 0x1234,
+        };
         let p1 = ChunkTransformParams {
             record_count: 1000,
             rounds: 4,
@@ -470,7 +759,9 @@ fn test_standalone_aggregators_reject_corrupted_chunk_sha() {
 
         let res = aggregate_chunk_transform_results(&[cr0, cr1_corrupt], &[wc0, wc1], &p_global);
         match res {
-            Err(AggregationError::ChunkIntegrityViolation { chunk_id, expected, .. }) => {
+            Err(AggregationError::ChunkIntegrityViolation {
+                chunk_id, expected, ..
+            }) => {
                 assert_eq!(chunk_id, 1);
                 assert_eq!(expected, "bad_ct_sha");
             }

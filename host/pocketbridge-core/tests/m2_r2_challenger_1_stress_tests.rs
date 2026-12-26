@@ -49,8 +49,11 @@ fn test_concurrent_port_allocation_shared_fleet_zero_collision() {
                         .expect("Should allocate free port under concurrency");
 
                     // Immediately bind OS listener on the allocated port to hold it
-                    let listener = TcpListener::bind(("127.0.0.1", port))
-                        .unwrap_or_else(|e| panic!("Thread {t_idx} step {step}: failed to bind allocated port {port}: {e}"));
+                    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| {
+                        panic!(
+                            "Thread {t_idx} step {step}: failed to bind allocated port {port}: {e}"
+                        )
+                    });
 
                     let node_name = format!("WORKER_T{t_idx}_S{step}");
                     fl.add_node(node_name, port);
@@ -155,7 +158,10 @@ fn test_port_allocation_exhaustion_returns_error() {
     }
 
     let result = fleet.allocate_free_port_excluding(base_port, &excluded);
-    assert!(result.is_err(), "Should return error when all candidate ports are excluded");
+    assert!(
+        result.is_err(),
+        "Should return error when all candidate ports are excluded"
+    );
 
     match result {
         Err(PocketBridgeError::FleetError(msg)) => {
@@ -219,7 +225,10 @@ fn test_adversarial_meminfo_parsing_stress() {
     assert_eq!(parse_meminfo_content("   \n\t\n  \r\n"), (None, None));
 
     // Case 3: Missing value tokens
-    assert_eq!(parse_meminfo_content("MemAvailable:\nSwapFree:"), (None, None));
+    assert_eq!(
+        parse_meminfo_content("MemAvailable:\nSwapFree:"),
+        (None, None)
+    );
 
     // Case 4: Non-numeric and negative values
     assert_eq!(
@@ -363,22 +372,34 @@ fn test_select_target_device_zero_devices_all_configurations() {
     // No target, no env
     let r1 = AdbTransport::select_target_device(&empty, None, None);
     assert!(r1.is_err());
-    assert!(r1.unwrap_err().to_string().contains("No connected ADB devices found"));
+    assert!(r1
+        .unwrap_err()
+        .to_string()
+        .contains("No connected ADB devices found"));
 
     // Target provided, device missing
     let r2 = AdbTransport::select_target_device(&empty, Some("TARGET_1"), None);
     assert!(r2.is_err());
-    assert!(r2.unwrap_err().to_string().contains("Target ADB device 'TARGET_1' is disconnected"));
+    assert!(r2
+        .unwrap_err()
+        .to_string()
+        .contains("Target ADB device 'TARGET_1' is disconnected"));
 
     // Empty target provided
     let r3 = AdbTransport::select_target_device(&empty, Some(""), None);
     assert!(r3.is_err());
-    assert!(r3.unwrap_err().to_string().contains("Target ADB device '' is disconnected"));
+    assert!(r3
+        .unwrap_err()
+        .to_string()
+        .contains("Target ADB device '' is disconnected"));
 
     // Env provided, device missing
     let r4 = AdbTransport::select_target_device(&empty, None, Some("ENV_1"));
     assert!(r4.is_err());
-    assert!(r4.unwrap_err().to_string().contains("No connected ADB devices found"));
+    assert!(r4
+        .unwrap_err()
+        .to_string()
+        .contains("No connected ADB devices found"));
 }
 
 #[test]
@@ -396,7 +417,10 @@ fn test_select_target_device_single_device_variations() {
     // Explicit non-matching target
     let r3 = AdbTransport::select_target_device(&single, Some("PHONE_XYZ"), None);
     assert!(r3.is_err());
-    assert!(r3.unwrap_err().to_string().contains("Target ADB device 'PHONE_XYZ' is disconnected"));
+    assert!(r3
+        .unwrap_err()
+        .to_string()
+        .contains("Target ADB device 'PHONE_XYZ' is disconnected"));
 
     // Env matching
     let r4 = AdbTransport::select_target_device(&single, None, Some("PHONE_ABC"));
@@ -418,7 +442,10 @@ fn test_select_target_device_multiple_devices_variations() {
     // Ambiguous target without env or explicit target
     let r1 = AdbTransport::select_target_device(&multi, None, None);
     assert!(r1.is_err());
-    assert!(r1.unwrap_err().to_string().contains("Ambiguous ADB target: multiple devices connected"));
+    assert!(r1
+        .unwrap_err()
+        .to_string()
+        .contains("Ambiguous ADB target: multiple devices connected"));
 
     // Ambiguous target with empty env string
     let r2 = AdbTransport::select_target_device(&multi, None, Some(""));
@@ -441,7 +468,10 @@ fn test_select_target_device_multiple_devices_variations() {
     // Explicit target fails if not in list, even if env is valid
     let r6 = AdbTransport::select_target_device(&multi, Some("DEV_NONEXISTENT"), Some("DEV_ALPHA"));
     assert!(r6.is_err());
-    assert!(r6.unwrap_err().to_string().contains("Target ADB device 'DEV_NONEXISTENT' is disconnected"));
+    assert!(r6
+        .unwrap_err()
+        .to_string()
+        .contains("Target ADB device 'DEV_NONEXISTENT' is disconnected"));
 }
 
 #[test]

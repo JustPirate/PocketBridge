@@ -1,6 +1,4 @@
-use pocketbridge_core::{
-    discover_models, DistributedLayerPlan, GgufModel,
-};
+use pocketbridge_core::{discover_models, DistributedLayerPlan, GgufModel};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -38,7 +36,10 @@ fn test_corrupt_gguf_magic_fails_safely() {
     temp.flush().unwrap();
 
     let res = GgufModel::open(temp.path());
-    assert!(res.is_err(), "Corrupt file without GGUF magic must return Err");
+    assert!(
+        res.is_err(),
+        "Corrupt file without GGUF magic must return Err"
+    );
     let err_str = res.unwrap_err().to_string();
     assert!(
         err_str.contains("Invalid GGUF magic"),
@@ -164,7 +165,8 @@ fn test_tied_embeddings_accounted_on_worker() {
         "Embedding table size must be positive"
     );
     // Worker weights must exceed just the raw layer weights due to output projection
-    let raw_layer_weights = plan.total_model_weights_bytes - plan.embedding_bytes - plan.output_norm_bytes;
+    let raw_layer_weights =
+        plan.total_model_weights_bytes - plan.embedding_bytes - plan.output_norm_bytes;
     let expected_worker_half = raw_layer_weights / 2;
     assert!(
         plan.worker_weights_bytes >= expected_worker_half + plan.embedding_bytes,
@@ -183,8 +185,16 @@ fn test_kv_cache_scaling_with_context() {
     let kv_2048 = model.kv_cache_bytes(2048, 14);
     let kv_8192 = model.kv_cache_bytes(8192, 14);
 
-    assert_eq!(kv_2048, kv_512 * 4, "KV cache must scale linearly with context size");
-    assert_eq!(kv_8192, kv_2048 * 4, "KV cache must scale linearly with context size");
+    assert_eq!(
+        kv_2048,
+        kv_512 * 4,
+        "KV cache must scale linearly with context size"
+    );
+    assert_eq!(
+        kv_8192,
+        kv_2048 * 4,
+        "KV cache must scale linearly with context size"
+    );
 }
 
 #[test]
@@ -195,7 +205,8 @@ fn test_plan_with_context_accounts_for_kv_and_compute() {
     let model = GgufModel::open(&model_path).expect("3B model should parse");
 
     // Host 10.5 GB, Worker 2.8 GB, 2048 context size
-    let plan = DistributedLayerPlan::plan_with_context(&model, 10_500_000_000, 2_800_000_000, 2048, 350.0);
+    let plan =
+        DistributedLayerPlan::plan_with_context(&model, 10_500_000_000, 2_800_000_000, 2048, 350.0);
 
     assert_eq!(plan.total_layers, 28);
     assert_eq!(plan.host_layers_count, 14);
@@ -203,8 +214,14 @@ fn test_plan_with_context_accounts_for_kv_and_compute() {
     assert_eq!(plan.recommended_gpu_layers, 15);
     assert!(plan.host_kv_bytes > 0, "Host KV cache must be positive");
     assert!(plan.worker_kv_bytes > 0, "Worker KV cache must be positive");
-    assert!(plan.host_compute_bytes > 0, "Host compute buffer must be positive");
-    assert!(plan.worker_compute_bytes > 0, "Worker compute buffer must be positive");
+    assert!(
+        plan.host_compute_bytes > 0,
+        "Host compute buffer must be positive"
+    );
+    assert!(
+        plan.worker_compute_bytes > 0,
+        "Worker compute buffer must be positive"
+    );
     assert_eq!(
         plan.host_total_bytes,
         plan.host_weights_bytes + plan.host_kv_bytes + plan.host_compute_bytes,
@@ -230,16 +247,19 @@ fn test_plan_with_context_constrains_worker_allocation_safely() {
     // Worker only has 800 MB safe RAM.
     // 14 layers require ~1.23 GB (1065 weights + 104 KV + 66 compute).
     // The planner must reduce worker layers until it safely fits or reject.
-    let plan = DistributedLayerPlan::plan_with_context(&model, 10_500_000_000, 800_000_000, 2048, 350.0);
+    let plan =
+        DistributedLayerPlan::plan_with_context(&model, 10_500_000_000, 800_000_000, 2048, 350.0);
 
     if plan.can_execute_hybrid_distributed {
         assert!(
             plan.worker_total_bytes <= 800_000_000,
             "Worker total bytes must not exceed 800 MB safe limit"
         );
-        assert!(plan.worker_layers_count < 14, "Worker layers must be clamped to less than 14");
+        assert!(
+            plan.worker_layers_count < 14,
+            "Worker layers must be clamped to less than 14"
+        );
     } else {
         assert!(!plan.worker_ram_fits);
     }
 }
-

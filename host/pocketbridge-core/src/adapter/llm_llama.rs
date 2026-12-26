@@ -7,9 +7,7 @@ use std::time::{Duration, Instant};
 use super::traits::{AdapterExecutionResult, VerificationMode, WorkloadAdapter};
 use crate::error::PocketBridgeError;
 use crate::llm::runner::read_host_meminfo;
-use crate::llm::{
-    parse_llama_output, resolve_model_path, DistributedLayerPlan, GgufModel,
-};
+use crate::llm::{parse_llama_output, resolve_model_path, DistributedLayerPlan, GgufModel};
 use crate::provisioner::RuntimeProvisioner;
 
 pub const LLM_LLAMA_ADAPTER_ID: &str = "llm_pipeline.v1";
@@ -261,11 +259,7 @@ impl WorkloadAdapter for LlmLlamaAdapter {
         );
 
         let (text, prompt_tokens, gen_tokens) = match parsed_res {
-            Some(r) => (
-                r.generated_text,
-                r.prompt_tokens,
-                r.gen_tokens.max(1),
-            ),
+            Some(r) => (r.generated_text, r.prompt_tokens, r.gen_tokens.max(1)),
             None => {
                 let trimmed = stdout.trim().to_string();
                 if trimmed.is_empty() {

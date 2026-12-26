@@ -1,12 +1,11 @@
-use std::str::FromStr;
 use pocketbridge_core::adapter::rendering::{
-    generate_renderer_command, partition_frame_range, partition_frames,
-    slice_canvas_tiles, slice_tiles, stitch_tile_packets, stitch_tiles,
-    DeviceWorker, DistributedRenderingAdapter, FramePartition, PixelFormat,
-    RenderJob, RendererBackend, RenderingAdapter, RenderingAdapterImpl,
-    RenderingError, TileCoordinates, TilePacket, RENDERING_ADAPTER_ID,
+    generate_renderer_command, partition_frame_range, partition_frames, slice_canvas_tiles,
+    slice_tiles, stitch_tile_packets, stitch_tiles, DeviceWorker, DistributedRenderingAdapter,
+    FramePartition, PixelFormat, RenderJob, RendererBackend, RenderingAdapter,
+    RenderingAdapterImpl, RenderingError, TileCoordinates, TilePacket, RENDERING_ADAPTER_ID,
 };
 use pocketbridge_core::adapter::AdapterRegistry;
+use std::str::FromStr;
 
 // ============================================================================
 // GROUP 1: GRID SLICING BOUNDARY & ADVERSARIAL STRESS TESTS
@@ -193,32 +192,54 @@ fn challenge_grid_slicing_error_matrix() {
     // Zero canvas width
     assert!(matches!(
         slice_canvas_tiles(0, 100, 10, 10),
-        Err(RenderingError::InvalidCanvasDimensions { width: 0, height: 100 })
+        Err(RenderingError::InvalidCanvasDimensions {
+            width: 0,
+            height: 100
+        })
     ));
     // Zero canvas height
     assert!(matches!(
         slice_canvas_tiles(100, 0, 10, 10),
-        Err(RenderingError::InvalidCanvasDimensions { width: 100, height: 0 })
+        Err(RenderingError::InvalidCanvasDimensions {
+            width: 100,
+            height: 0
+        })
     ));
     // Zero tile width
     assert!(matches!(
         slice_canvas_tiles(100, 100, 0, 10),
-        Err(RenderingError::InvalidTileDimensions { tile_w: 0, tile_h: 10 })
+        Err(RenderingError::InvalidTileDimensions {
+            tile_w: 0,
+            tile_h: 10
+        })
     ));
     // Zero tile height
     assert!(matches!(
         slice_canvas_tiles(100, 100, 10, 0),
-        Err(RenderingError::InvalidTileDimensions { tile_w: 10, tile_h: 0 })
+        Err(RenderingError::InvalidTileDimensions {
+            tile_w: 10,
+            tile_h: 0
+        })
     ));
     // Tile width exceeds canvas
     assert!(matches!(
         slice_canvas_tiles(50, 100, 51, 10),
-        Err(RenderingError::TileLargerThanCanvas { tile_w: 51, tile_h: 10, width: 50, height: 100 })
+        Err(RenderingError::TileLargerThanCanvas {
+            tile_w: 51,
+            tile_h: 10,
+            width: 50,
+            height: 100
+        })
     ));
     // Tile height exceeds canvas
     assert!(matches!(
         slice_canvas_tiles(100, 50, 10, 51),
-        Err(RenderingError::TileLargerThanCanvas { tile_w: 10, tile_h: 51, width: 100, height: 50 })
+        Err(RenderingError::TileLargerThanCanvas {
+            tile_w: 10,
+            tile_h: 51,
+            width: 100,
+            height: 50
+        })
     ));
 }
 
@@ -232,8 +253,8 @@ fn challenge_frame_partitioning_100k_frames_prime_workers() {
     let end_f = 100_000u32;
     let worker_count = 7usize;
 
-    let parts = partition_frame_range(start_f, end_f, worker_count)
-        .expect("100k frames across 7 workers");
+    let parts =
+        partition_frame_range(start_f, end_f, worker_count).expect("100k frames across 7 workers");
     assert_eq!(parts.len(), 7);
 
     // 100,000 / 7 = 14285 rem 5 => workers 0..4 get 14286, workers 5..6 get 14285
@@ -543,10 +564,7 @@ fn challenge_tile_stitching_corrupted_buffer_lengths() {
 #[test]
 fn challenge_tile_stitching_out_of_bounds_detection() {
     // 1. X overflow (tile starts at x=3 with width=3 on canvas_w=5 -> right edge 6 > 5)
-    let oob_x = TilePacket::new(
-        TileCoordinates::new(3, 0, 3, 2, 0, 1),
-        vec![0u8; 3 * 2 * 3],
-    );
+    let oob_x = TilePacket::new(TileCoordinates::new(3, 0, 3, 2, 0, 1), vec![0u8; 3 * 2 * 3]);
     let err_x = stitch_tile_packets(&[oob_x], 5, 5, PixelFormat::Rgb8).unwrap_err();
     assert!(matches!(
         err_x,
@@ -561,10 +579,7 @@ fn challenge_tile_stitching_out_of_bounds_detection() {
     ));
 
     // 2. Y overflow (tile starts at y=4 with height=2 on canvas_h=5 -> bottom edge 6 > 5)
-    let oob_y = TilePacket::new(
-        TileCoordinates::new(0, 4, 2, 2, 0, 1),
-        vec![0u8; 2 * 2 * 3],
-    );
+    let oob_y = TilePacket::new(TileCoordinates::new(0, 4, 2, 2, 0, 1), vec![0u8; 2 * 2 * 3]);
     let err_y = stitch_tile_packets(&[oob_y], 5, 5, PixelFormat::Rgb8).unwrap_err();
     assert!(matches!(
         err_y,
@@ -612,7 +627,8 @@ fn challenge_tile_stitching_overlapping_tiles_rejection() {
         TileCoordinates::new(2, 0, 3, 2, 20, 2),
         vec![0u8; 3 * 2 * 3],
     );
-    let err_overlap = stitch_tile_packets(&[t_a.clone(), t_b], 5, 2, PixelFormat::Rgb8).unwrap_err();
+    let err_overlap =
+        stitch_tile_packets(&[t_a.clone(), t_b], 5, 2, PixelFormat::Rgb8).unwrap_err();
     assert_eq!(
         err_overlap,
         RenderingError::OverlappingTiles {
@@ -705,13 +721,8 @@ fn challenge_command_builder_ffmpeg_crop_and_seek_precision() {
 
     let tc = TileCoordinates::new(640, 360, 640, 360, 4, 9);
 
-    let cmd = generate_renderer_command(
-        RendererBackend::Ffmpeg,
-        &job,
-        Some(&tc),
-        Some((50, 150)),
-    )
-    .expect("FFmpeg command gen");
+    let cmd = generate_renderer_command(RendererBackend::Ffmpeg, &job, Some(&tc), Some((50, 150)))
+        .expect("FFmpeg command gen");
 
     assert_eq!(cmd[0], "ffmpeg");
     assert_eq!(cmd[1], "-y");
@@ -818,7 +829,8 @@ fn challenge_registry_and_workload_adapter_full_roundtrip() {
 
 #[test]
 fn challenge_rendering_adapter_trait_dispatch_and_aliases() {
-    let adapter: Box<dyn RenderingAdapter> = Box::new(DistributedRenderingAdapter::new(RendererBackend::Blender));
+    let adapter: Box<dyn RenderingAdapter> =
+        Box::new(DistributedRenderingAdapter::new(RendererBackend::Blender));
     assert_eq!(adapter.adapter_id(), RENDERING_ADAPTER_ID);
     assert_eq!(adapter.backend(), RendererBackend::Blender);
 
@@ -849,9 +861,18 @@ fn challenge_rendering_adapter_trait_dispatch_and_aliases() {
     assert_eq!(remote.serial.as_deref(), Some("SN123456"));
 
     // FromStr parsing
-    assert_eq!(RendererBackend::from_str("blender").unwrap(), RendererBackend::Blender);
-    assert_eq!(RendererBackend::from_str("ffmpeg").unwrap(), RendererBackend::Ffmpeg);
-    assert_eq!(RendererBackend::from_str("custom:luxcore").unwrap(), RendererBackend::Custom("luxcore".into()));
+    assert_eq!(
+        RendererBackend::from_str("blender").unwrap(),
+        RendererBackend::Blender
+    );
+    assert_eq!(
+        RendererBackend::from_str("ffmpeg").unwrap(),
+        RendererBackend::Ffmpeg
+    );
+    assert_eq!(
+        RendererBackend::from_str("custom:luxcore").unwrap(),
+        RendererBackend::Custom("luxcore".into())
+    );
 
     assert_eq!(PixelFormat::from_str("rgb8").unwrap(), PixelFormat::Rgb8);
     assert_eq!(PixelFormat::from_str("rgba8").unwrap(), PixelFormat::Rgba8);

@@ -1,9 +1,9 @@
-use serde::{Deserialize, Serialize};
 use crate::adapter::{
-    ChunkTransformParams, DataAnalyticsParams, ImageBatchParams,
-    ADAPTER_ID, DATA_ANALYTICS_ADAPTER_ID, IMAGE_BATCH_ADAPTER_ID,
+    ChunkTransformParams, DataAnalyticsParams, ImageBatchParams, ADAPTER_ID,
+    DATA_ANALYTICS_ADAPTER_ID, IMAGE_BATCH_ADAPTER_ID,
 };
 use crate::error::PocketBridgeError;
+use serde::{Deserialize, Serialize};
 
 /// Configuration for workload partitioning between Host (laptop) and Worker (phone).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -39,11 +39,14 @@ impl PartitionConfig {
 
         // 2. Calculate raw compute score for worker (Android phone)
         let worker_cores = (worker.cpu_cores as f64).max(1.0);
-        
+
         // Estimate ARM IPC / frequency based on SoC model
         let freq_ghz = if let Some(soc) = &worker.soc {
             let soc_lower = soc.to_lowercase();
-            if soc_lower.contains("8750") || soc_lower.contains("elite") || soc_lower.contains("8 gen 4") {
+            if soc_lower.contains("8750")
+                || soc_lower.contains("elite")
+                || soc_lower.contains("8 gen 4")
+            {
                 4.32 // Snapdragon 8 Elite Oryon custom cores
             } else if soc_lower.contains("8 gen 3") || soc_lower.contains("8 gen 2") {
                 3.36
@@ -115,8 +118,9 @@ pub fn partition_workload(
 
     match adapter_id {
         ADAPTER_ID => {
-            let p: ChunkTransformParams = serde_json::from_value(params.clone())
-                .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid ChunkTransformParams: {e}")))?;
+            let p: ChunkTransformParams = serde_json::from_value(params.clone()).map_err(|e| {
+                PocketBridgeError::AdapterError(format!("Invalid ChunkTransformParams: {e}"))
+            })?;
             let host_count = ((p.record_count as f64) * ratio).round() as u32;
             let worker_count = p.record_count.saturating_sub(host_count);
 
@@ -137,8 +141,9 @@ pub fn partition_workload(
             ))
         }
         IMAGE_BATCH_ADAPTER_ID => {
-            let p: ImageBatchParams = serde_json::from_value(params.clone())
-                .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid ImageBatchParams: {e}")))?;
+            let p: ImageBatchParams = serde_json::from_value(params.clone()).map_err(|e| {
+                PocketBridgeError::AdapterError(format!("Invalid ImageBatchParams: {e}"))
+            })?;
             let host_count = ((p.image_count as f64) * ratio).round() as u32;
             let worker_count = p.image_count.saturating_sub(host_count);
 
@@ -165,8 +170,9 @@ pub fn partition_workload(
             ))
         }
         DATA_ANALYTICS_ADAPTER_ID => {
-            let p: DataAnalyticsParams = serde_json::from_value(params.clone())
-                .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid DataAnalyticsParams: {e}")))?;
+            let p: DataAnalyticsParams = serde_json::from_value(params.clone()).map_err(|e| {
+                PocketBridgeError::AdapterError(format!("Invalid DataAnalyticsParams: {e}"))
+            })?;
             let host_count = ((p.record_count as f64) * ratio).round() as u32;
             let worker_count = p.record_count.saturating_sub(host_count);
 
@@ -191,7 +197,8 @@ pub fn partition_workload(
             ))
         }
         "ai_whisper.v1" => {
-            let total_samples = params.get("samples_count")
+            let total_samples = params
+                .get("samples_count")
                 .or_else(|| params.get("records"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(160_000);
@@ -204,12 +211,16 @@ pub fn partition_workload(
                 obj.insert("samples_count".to_string(), serde_json::json!(host_samples));
             }
             if let Some(obj) = worker_p.as_object_mut() {
-                obj.insert("samples_count".to_string(), serde_json::json!(worker_samples));
+                obj.insert(
+                    "samples_count".to_string(),
+                    serde_json::json!(worker_samples),
+                );
             }
             Ok((host_p, worker_p))
         }
         "browser_cdp.v1" => {
-            let total_tabs = params.get("total_tabs")
+            let total_tabs = params
+                .get("total_tabs")
                 .or_else(|| params.get("records"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(12);
@@ -229,7 +240,8 @@ pub fn partition_workload(
             Ok((host_p, worker_p))
         }
         "media_ffmpeg.v1" => {
-            let total_frames = params.get("frame_count")
+            let total_frames = params
+                .get("frame_count")
                 .or_else(|| params.get("records"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(600);
@@ -247,7 +259,8 @@ pub fn partition_workload(
             Ok((host_p, worker_p))
         }
         "phone_cluster.v1" => {
-            let total_records = params.get("records")
+            let total_records = params
+                .get("records")
                 .or_else(|| params.get("record_count"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(100_000);
@@ -265,10 +278,10 @@ pub fn partition_workload(
             Ok((host_p, worker_p))
         }
         "llm_pipeline.v1" => {
-            let total_layers = params.get("layers")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(32);
-            let host_layers = ((total_layers as f64) * ratio).round().clamp(1.0, (total_layers - 1) as f64) as u64;
+            let total_layers = params.get("layers").and_then(|v| v.as_u64()).unwrap_or(32);
+            let host_layers = ((total_layers as f64) * ratio)
+                .round()
+                .clamp(1.0, (total_layers - 1) as f64) as u64;
             let worker_layers = total_layers.saturating_sub(host_layers);
 
             let mut host_p = params.clone();
@@ -286,7 +299,12 @@ pub fn partition_workload(
             Ok((host_p, worker_p))
         }
         _ => {
-            if let Some(total) = params.get("record_count").or_else(|| params.get("records")).or_else(|| params.get("items")).and_then(|v| v.as_u64()) {
+            if let Some(total) = params
+                .get("record_count")
+                .or_else(|| params.get("records"))
+                .or_else(|| params.get("items"))
+                .and_then(|v| v.as_u64())
+            {
                 let host_count = ((total as f64) * ratio).round() as u64;
                 let worker_count = total.saturating_sub(host_count);
 

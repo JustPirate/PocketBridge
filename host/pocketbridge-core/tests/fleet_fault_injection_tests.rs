@@ -18,11 +18,10 @@ use std::time::{Duration, Instant};
 
 use pocketbridge_core::fleet::manager::NodeStatus;
 use pocketbridge_core::{
-    execute_chunk_transform, process_single_image, validate_image_batch_manifest,
-    AggregationError, ChunkResult, ChunkState, ChunkTransformParams, CommitError,
-    FleetCoordinator, FleetManager, FleetWorkQueue, ImageBatchManifest,
-    ImageBatchParams, ImageItemManifest, QueueConfig, StaleLeaseEvent,
-    WorkChunk, WorkerNodeState, ADAPTER_ID, AdbTransport, DEFAULT_PORT,
+    execute_chunk_transform, process_single_image, validate_image_batch_manifest, AdbTransport,
+    AggregationError, ChunkResult, ChunkState, ChunkTransformParams, CommitError, FleetCoordinator,
+    FleetManager, FleetWorkQueue, ImageBatchManifest, ImageBatchParams, ImageItemManifest,
+    QueueConfig, StaleLeaseEvent, WorkChunk, WorkerNodeState, ADAPTER_ID, DEFAULT_PORT,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
@@ -39,7 +38,9 @@ const PRNG_MULTIPLIER: u64 = 0x9E3779B97F4A7C15;
 /// and reassigned to surviving worker within <= 100ms; 100% of chunks successfully complete.
 #[tokio::test]
 async fn test_fault_simulated_socket_drop_mid_chunk() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (guard_flaky, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -76,17 +77,16 @@ async fn test_fault_simulated_socket_drop_mid_chunk() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed(
-        &mut fleet,
-        queue,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Distributed execution must succeed despite abrupt socket drop mid-chunk");
+    let summary = FleetCoordinator::execute_distributed(&mut fleet, queue, |_d, _t, _m| {})
+        .await
+        .expect("Distributed execution must succeed despite abrupt socket drop mid-chunk");
 
     // 1. Verify 100% of chunks successfully completed
     assert_eq!(summary.total_chunks, 4, "100% of chunks must be completed");
-    assert_eq!(summary.total_records, 2000, "All 2000 records must be processed");
+    assert_eq!(
+        summary.total_records, 2000,
+        "All 2000 records must be processed"
+    );
     assert_eq!(
         summary.worker_chunk_counts.get("stable_worker"),
         Some(&4),
@@ -185,7 +185,12 @@ fn test_fault_injected_delay_lease_timeout_watchdog() {
 
     // Verify chunk state transitioned back to Pending with 2 retries remaining
     assert!(
-        matches!(queue.get_state(0), Some(ChunkState::Pending { retries_remaining: 2 })),
+        matches!(
+            queue.get_state(0),
+            Some(ChunkState::Pending {
+                retries_remaining: 2
+            })
+        ),
         "Chunk must transition to Pending with 2 retries remaining"
     );
 
@@ -202,7 +207,10 @@ fn test_fault_injected_delay_lease_timeout_watchdog() {
         elapsed
     );
     assert_eq!(reassigned_chunk.chunk_id, 0);
-    assert_eq!(att2, 2, "Reassigned attempt must be monotonic increment (2 > 1)");
+    assert_eq!(
+        att2, 2,
+        "Reassigned attempt must be monotonic increment (2 > 1)"
+    );
 
     // Commit by healthy worker succeeds
     let healthy_sha = format!("{:x}", Sha256::digest(b"healthy_watchdog_payload"));
@@ -402,8 +410,12 @@ async fn test_fault_retry_budget_exhaustion_terminates_job() {
 
     // 2. Coordinator level verification:
     // Coordinator executing on a queue that fails must terminate cleanly with JobFailed rather than hanging
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((guard, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((guard, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+        return;
+    };
     let port = guard.local_port;
 
     let mut fleet = FleetManager::new(9876);
@@ -433,9 +445,15 @@ async fn test_fault_retry_budget_exhaustion_terminates_job() {
     .expect("Coordinator must not hang when retry budget is exhausted");
 
     let elapsed = t_start.elapsed();
-    println!("Coordinator retry budget exhaustion termination elapsed: {:?}", elapsed);
+    println!(
+        "Coordinator retry budget exhaustion termination elapsed: {:?}",
+        elapsed
+    );
 
-    assert!(result.is_err(), "Coordinator must return Err on retry budget exhaustion");
+    assert!(
+        result.is_err(),
+        "Coordinator must return Err on retry budget exhaustion"
+    );
     let err_msg = result.unwrap_err().to_string();
     assert!(
         err_msg.contains("JobFailed"),
@@ -453,7 +471,9 @@ async fn test_fault_retry_budget_exhaustion_terminates_job() {
 /// and all leases freed within <= 500ms.
 #[tokio::test]
 async fn test_fault_job_cancellation_under_500ms() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g1, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -498,9 +518,14 @@ async fn test_fault_job_cancellation_under_500ms() {
         q.cancel_job("User requested immediate mid-flight cancellation");
     });
 
-    let res = FleetCoordinator::execute_distributed(&mut fleet, Arc::clone(&queue), |_d, _t, _m| {}).await;
+    let res =
+        FleetCoordinator::execute_distributed(&mut fleet, Arc::clone(&queue), |_d, _t, _m| {})
+            .await;
 
-    let t_cancel_triggered = cancel_time_cell.lock().await.expect("cancellation triggered");
+    let t_cancel_triggered = cancel_time_cell
+        .lock()
+        .await
+        .expect("cancellation triggered");
     let cancellation_latency = t_cancel_triggered.elapsed();
 
     println!("Job cancellation latency: {:?}", cancellation_latency);
@@ -510,7 +535,10 @@ async fn test_fault_job_cancellation_under_500ms() {
         cancellation_latency
     );
 
-    assert!(res.is_err(), "Distributed execution must return Err upon cancellation");
+    assert!(
+        res.is_err(),
+        "Distributed execution must return Err upon cancellation"
+    );
     let err_msg = res.unwrap_err().to_string();
     assert!(
         err_msg.contains("JobCancelled"),
@@ -519,7 +547,11 @@ async fn test_fault_job_cancellation_under_500ms() {
 
     let q = queue.lock().await;
     assert!(q.is_cancelled(), "Queue state must be marked cancelled");
-    assert_eq!(q.in_flight_count(), 0, "All worker leases must be freed immediately");
+    assert_eq!(
+        q.in_flight_count(),
+        0,
+        "All worker leases must be freed immediately"
+    );
     assert_eq!(q.pending_count(), 0, "Pending queue must be cleared");
 
     for i in 0..10 {
@@ -550,7 +582,9 @@ async fn test_fault_deterministic_stream_parity_failover() {
     // Reference single-worker execution (the gold standard)
     let reference_output = execute_chunk_transform(&global_params);
 
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (guard_flaky, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -596,13 +630,9 @@ async fn test_fault_deterministic_stream_parity_failover() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed(
-        &mut fleet,
-        queue,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Distributed execution must succeed despite mid-run worker failure");
+    let summary = FleetCoordinator::execute_distributed(&mut fleet, queue, |_d, _t, _m| {})
+        .await
+        .expect("Distributed execution must succeed despite mid-run worker failure");
 
     // Assert complete chunk and record counts
     assert_eq!(summary.total_chunks, 3);
@@ -709,7 +739,8 @@ fn test_fault_image_batch_manifest_validation_e2e() {
 
     // 3. Injected Digest Corruption: Worker tampers with image 4's digest (bit flip)
     let mut corrupted_digest = clean_manifest.clone();
-    corrupted_digest.images[4].sha256 = "0000000000000000000000000000000000000000000000000000000000000000".to_string();
+    corrupted_digest.images[4].sha256 =
+        "0000000000000000000000000000000000000000000000000000000000000000".to_string();
     let res_digest = validate_image_batch_manifest(&corrupted_digest, &params);
     assert!(
         matches!(res_digest, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Per-image digest mismatch on image 4")),
@@ -757,7 +788,9 @@ fn test_fault_image_batch_manifest_validation_e2e() {
 /// (report records/sec and speedup).
 #[tokio::test]
 async fn test_fault_throughput_benchmark_vs_single_worker() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g1, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -795,13 +828,10 @@ async fn test_fault_throughput_benchmark_vs_single_worker() {
     }
 
     let t_single_start = Instant::now();
-    let summary_single = FleetCoordinator::execute_distributed(
-        &mut fleet_single,
-        queue_single,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Single worker baseline execution failed");
+    let summary_single =
+        FleetCoordinator::execute_distributed(&mut fleet_single, queue_single, |_d, _t, _m| {})
+            .await
+            .expect("Single worker baseline execution failed");
     let single_duration = t_single_start.elapsed();
     let throughput_single = (TOTAL_RECORDS as f64) / single_duration.as_secs_f64();
 
@@ -829,13 +859,10 @@ async fn test_fault_throughput_benchmark_vs_single_worker() {
     }
 
     let t_multi_start = Instant::now();
-    let summary_multi = FleetCoordinator::execute_distributed(
-        &mut fleet_multi,
-        queue_multi,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Multi-worker cluster execution failed");
+    let summary_multi =
+        FleetCoordinator::execute_distributed(&mut fleet_multi, queue_multi, |_d, _t, _m| {})
+            .await
+            .expect("Multi-worker cluster execution failed");
     let multi_duration = t_multi_start.elapsed();
     let throughput_multi = (TOTAL_RECORDS as f64) / multi_duration.as_secs_f64();
 
@@ -844,18 +871,33 @@ async fn test_fault_throughput_benchmark_vs_single_worker() {
     println!("\n========================================================");
     println!("     FLEET THROUGHPUT BENCHMARK (Stage E)");
     println!("========================================================");
-    println!("Total Workload: {} records across {} chunks", TOTAL_RECORDS, TOTAL_CHUNKS);
+    println!(
+        "Total Workload: {} records across {} chunks",
+        TOTAL_RECORDS, TOTAL_CHUNKS
+    );
     println!("Single-Worker Baseline Duration:   {:?}", single_duration);
-    println!("Single-Worker Baseline Throughput: {:.2} records/sec", throughput_single);
+    println!(
+        "Single-Worker Baseline Throughput: {:.2} records/sec",
+        throughput_single
+    );
     println!("Multi-Worker Cluster (4 Nodes):    {:?}", multi_duration);
-    println!("Multi-Worker Cluster Throughput:   {:.2} records/sec", throughput_multi);
+    println!(
+        "Multi-Worker Cluster Throughput:   {:.2} records/sec",
+        throughput_multi
+    );
     println!("Speedup Achieved:                  {:.2}x", speedup);
     println!("========================================================\n");
 
     assert_eq!(summary_single.total_chunks, TOTAL_CHUNKS);
     assert_eq!(summary_multi.total_chunks, TOTAL_CHUNKS);
-    assert!(throughput_single > 0.0, "Single-worker throughput must be positive");
-    assert!(throughput_multi > 0.0, "Multi-worker throughput must be positive");
+    assert!(
+        throughput_single > 0.0,
+        "Single-worker throughput must be positive"
+    );
+    assert!(
+        throughput_multi > 0.0,
+        "Multi-worker throughput must be positive"
+    );
     assert!(
         speedup > 1.0,
         "Multi-worker cluster must demonstrate measurable speedup over single-worker baseline (speedup was {:.2}x)",
@@ -957,7 +999,9 @@ async fn test_hardware_acceptance_gate_reporting() {
             println!("========================================================\n");
         }
         HardwareGateAssessment::PhysicalClusterReady { .. } => {
-            panic!("Single physical phone RZCY10KPY2L MUST NOT falsely report PhysicalClusterReady!");
+            panic!(
+                "Single physical phone RZCY10KPY2L MUST NOT falsely report PhysicalClusterReady!"
+            );
         }
     }
 
@@ -999,15 +1043,18 @@ async fn test_hardware_acceptance_gate_reporting() {
         }
     }
 
-    let sim_summary = FleetCoordinator::execute_distributed(
-        &mut fleet_sim,
-        queue_sim,
-        |_d, _t, _m| {},
-    )
-    .await
-    .expect("Automated simulation must pass 100%");
+    let sim_summary =
+        FleetCoordinator::execute_distributed(&mut fleet_sim, queue_sim, |_d, _t, _m| {})
+            .await
+            .expect("Automated simulation must pass 100%");
 
-    assert_eq!(sim_summary.total_chunks, 4, "Simulation: 100% chunks must complete");
-    assert_eq!(sim_summary.total_records, 2000, "Simulation: all records processed");
+    assert_eq!(
+        sim_summary.total_chunks, 4,
+        "Simulation: 100% chunks must complete"
+    );
+    assert_eq!(
+        sim_summary.total_records, 2000,
+        "Simulation: all records processed"
+    );
     println!("Automated simulation passed 100%. Physical multi-device cluster honestly documented as blocked at physical hardware gate.");
 }

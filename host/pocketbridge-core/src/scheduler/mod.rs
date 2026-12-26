@@ -11,8 +11,7 @@ pub use types::{
 use crate::profiler::DeviceProfile;
 
 /// High-level Explainable Scheduler coordinating analytical cost modeling and safety policies.
-#[derive(Debug, Clone)]
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Scheduler {
     pub config: SchedulerConfig,
     pub cost_model: CostModel,
@@ -54,7 +53,10 @@ impl Scheduler {
 
         let thermal_status = worker_profile.and_then(|p| p.thermal_status.clone());
         let thermal_ok = if self.config.reject_severe_thermal {
-            !matches!(thermal_status.as_deref(), Some("severe") | Some("critical") | Some("emergency") | Some("shutdown"))
+            !matches!(
+                thermal_status.as_deref(),
+                Some("severe") | Some("critical") | Some("emergency") | Some("shutdown")
+            )
         } else {
             true
         };
@@ -91,9 +93,13 @@ impl Scheduler {
     /// Format a formatted text summary card of the scheduling decision.
     pub fn format_decision_card(decision: &SchedulingDecision) -> String {
         let mut out = String::new();
-        out.push_str("==========================================================================\n");
+        out.push_str(
+            "==========================================================================\n",
+        );
         out.push_str("POCKETBRIDGE EXPLAINABLE SCHEDULER DECISION\n");
-        out.push_str("==========================================================================\n");
+        out.push_str(
+            "==========================================================================\n",
+        );
 
         let badge = match decision.target {
             ExecutionTarget::RemoteWorker => "[RECOMMENDATION: OFFLOAD TO ANDROID WORKER]",
@@ -101,37 +107,79 @@ impl Scheduler {
             ExecutionTarget::HybridSplit { .. } => "[RECOMMENDATION: HYBRID CO-PROCESSING SPLIT]",
         };
         out.push_str(&format!("Status:               {}\n", badge));
-        out.push_str(&format!("Rationale:            {}\n", decision.decision_reason));
-        out.push_str("--------------------------------------------------------------------------\n");
+        out.push_str(&format!(
+            "Rationale:            {}\n",
+            decision.decision_reason
+        ));
+        out.push_str(
+            "--------------------------------------------------------------------------\n",
+        );
         out.push_str("Analytical Cost Estimates:\n");
-        out.push_str(&format!("  Estimated Local Time:   {:.2} ms\n", decision.estimates.local_compute_ms));
-        out.push_str(&format!("  Estimated Transfer:     {:.2} ms (In: {:.2}ms, Out: {:.2}ms)\n",
+        out.push_str(&format!(
+            "  Estimated Local Time:   {:.2} ms\n",
+            decision.estimates.local_compute_ms
+        ));
+        out.push_str(&format!(
+            "  Estimated Transfer:     {:.2} ms (In: {:.2}ms, Out: {:.2}ms)\n",
             decision.estimates.transfer_in_ms + decision.estimates.transfer_out_ms,
             decision.estimates.transfer_in_ms,
             decision.estimates.transfer_out_ms
         ));
-        out.push_str(&format!("  Estimated Remote Comp:  {:.2} ms\n", decision.estimates.remote_compute_ms));
-        out.push_str(&format!("  Estimated Remote Total: {:.2} ms\n", decision.estimates.remote_total_ms));
-        out.push_str(&format!("  Predicted Speedup:      {:.2}x (Required Policy Margin: {:.2}x)\n",
+        out.push_str(&format!(
+            "  Estimated Remote Comp:  {:.2} ms\n",
+            decision.estimates.remote_compute_ms
+        ));
+        out.push_str(&format!(
+            "  Estimated Remote Total: {:.2} ms\n",
+            decision.estimates.remote_total_ms
+        ));
+        out.push_str(&format!(
+            "  Predicted Speedup:      {:.2}x (Required Policy Margin: {:.2}x)\n",
             decision.estimates.predicted_speedup, decision.speedup_margin
         ));
-        out.push_str("--------------------------------------------------------------------------\n");
+        out.push_str(
+            "--------------------------------------------------------------------------\n",
+        );
         out.push_str("Hardware Safety Constraint Evaluation:\n");
-        out.push_str(&format!("  Battery Constraint:     {} (Level: {:?}%, Charging: {:?})\n",
-            if decision.constraints.battery_ok { "PASSED" } else { "FAILED" },
+        out.push_str(&format!(
+            "  Battery Constraint:     {} (Level: {:?}%, Charging: {:?})\n",
+            if decision.constraints.battery_ok {
+                "PASSED"
+            } else {
+                "FAILED"
+            },
             decision.constraints.battery_percent.unwrap_or(0),
             decision.constraints.battery_charging.unwrap_or(false)
         ));
-        out.push_str(&format!("  Thermal Constraint:     {} (Status: {})\n",
-            if decision.constraints.thermal_ok { "PASSED" } else { "FAILED" },
-            decision.constraints.thermal_status.as_deref().unwrap_or("normal")
+        out.push_str(&format!(
+            "  Thermal Constraint:     {} (Status: {})\n",
+            if decision.constraints.thermal_ok {
+                "PASSED"
+            } else {
+                "FAILED"
+            },
+            decision
+                .constraints
+                .thermal_status
+                .as_deref()
+                .unwrap_or("normal")
         ));
-        out.push_str(&format!("  Memory Headroom:        {} (Req: {:.1} MB)\n",
-            if decision.constraints.memory_ok { "PASSED" } else { "FAILED" },
+        out.push_str(&format!(
+            "  Memory Headroom:        {} (Req: {:.1} MB)\n",
+            if decision.constraints.memory_ok {
+                "PASSED"
+            } else {
+                "FAILED"
+            },
             decision.constraints.memory_required_bytes as f64 / (1024.0 * 1024.0)
         ));
-        out.push_str(&format!("  Link Availability:      {} (RTT: {:.1} ms)\n",
-            if decision.constraints.link_ok { "PASSED" } else { "FAILED" },
+        out.push_str(&format!(
+            "  Link Availability:      {} (RTT: {:.1} ms)\n",
+            if decision.constraints.link_ok {
+                "PASSED"
+            } else {
+                "FAILED"
+            },
             decision.constraints.link_rtt_ms.unwrap_or(0.0)
         ));
         out.push_str("==========================================================================");

@@ -279,7 +279,9 @@ fn extract_tag_inner(html: &str, tag: &str) -> Option<String> {
     let content_start = start_idx + gt_rel + 1;
     let end_rel = lower[content_start..].find(&close_pat)?;
     let inner = &html[content_start..content_start + end_rel];
-    Some(normalize_whitespace(&decode_basic_entities(&strip_html_tags(inner))))
+    Some(normalize_whitespace(&decode_basic_entities(
+        &strip_html_tags(inner),
+    )))
 }
 
 fn strip_tag_blocks(html: &str, tags: &[&str]) -> String {
@@ -294,7 +296,10 @@ fn strip_tag_blocks(html: &str, tags: &[&str]) -> String {
             };
             // Ensure tag boundary (space, '>', or '/')
             let after = lower.as_bytes().get(start + open_pat.len()).copied();
-            if !matches!(after, Some(b'>') | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'/')) {
+            if !matches!(
+                after,
+                Some(b'>') | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'/')
+            ) {
                 break;
             }
             if let Some(end_rel) = lower[start..].find(&close_pat) {
@@ -356,7 +361,10 @@ fn normalize_whitespace(text: &str) -> String {
 }
 
 fn count_tag_occurrences(html: &str, selector: &str) -> usize {
-    let clean = selector.trim().trim_matches(|c| c == '\'' || c == '"').to_ascii_lowercase();
+    let clean = selector
+        .trim()
+        .trim_matches(|c| c == '\'' || c == '"')
+        .to_ascii_lowercase();
     if clean.is_empty() || !clean.chars().all(|c| c.is_ascii_alphanumeric()) {
         return 0;
     }
@@ -469,11 +477,17 @@ async fn execute_cdp_websocket(
     let mut ws = CdpWebSocket::connect(&host_port, &path).await?;
 
     let mut next_id = 1u64;
-    let _ = ws.call(&mut next_id, "Page.enable", serde_json::json!({})).await?;
+    let _ = ws
+        .call(&mut next_id, "Page.enable", serde_json::json!({}))
+        .await?;
 
     if let Some(u) = target_url.as_deref().filter(|u| !u.trim().is_empty()) {
         let _ = ws
-            .call(&mut next_id, "Page.navigate", serde_json::json!({ "url": u }))
+            .call(
+                &mut next_id,
+                "Page.navigate",
+                serde_json::json!({ "url": u }),
+            )
             .await?;
     }
 
@@ -481,10 +495,7 @@ async fn execute_cdp_websocket(
         let tree = ws
             .call(&mut next_id, "Page.getFrameTree", serde_json::json!({}))
             .await?;
-        if let Some(frame_id) = tree
-            .pointer("/frameTree/frame/id")
-            .and_then(|v| v.as_str())
-        {
+        if let Some(frame_id) = tree.pointer("/frameTree/frame/id").and_then(|v| v.as_str()) {
             let _ = ws
                 .call(
                     &mut next_id,
@@ -705,7 +716,10 @@ impl CdpWebSocket {
                                 "CDP error on {method}: {err}"
                             )));
                         }
-                        return Ok(msg.get("result").cloned().unwrap_or(serde_json::Value::Null));
+                        return Ok(msg
+                            .get("result")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null));
                     }
                     // Ignore async CDP event notifications while awaiting matching id
                 }

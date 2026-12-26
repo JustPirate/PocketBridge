@@ -8,7 +8,12 @@ use sha2::{Digest, Sha256};
 const PRNG_MULTIPLIER: u64 = 0x9E3779B97F4A7C15;
 
 /// Helper to generate transformed bytes for a range of records.
-fn compute_transformed_bytes(_start_idx: u64, count: u32, seed: u64, rounds: u32) -> (Vec<u8>, String) {
+fn compute_transformed_bytes(
+    _start_idx: u64,
+    count: u32,
+    seed: u64,
+    rounds: u32,
+) -> (Vec<u8>, String) {
     let mut bytes = Vec::with_capacity((count as usize) * 8);
     for i in 0..count {
         let val = transform_record(i as u64, seed, rounds);
@@ -357,11 +362,7 @@ fn test_corrupted_chunk_data_detection() {
     )
     .with_output_data(bytes);
 
-    let res = aggregate_chunk_transform_results(
-        &[corrupted_result],
-        &work_chunks,
-        &global_params,
-    );
+    let res = aggregate_chunk_transform_results(&[corrupted_result], &work_chunks, &global_params);
 
     assert!(
         matches!(
@@ -387,19 +388,13 @@ fn test_corrupted_chunk_data_detection() {
         2_000,
     );
 
-    let res_bogus = aggregate_chunk_transform_results(
-        &[bogus_hash_result],
-        &work_chunks,
-        &global_params,
-    );
+    let res_bogus =
+        aggregate_chunk_transform_results(&[bogus_hash_result], &work_chunks, &global_params);
 
     assert!(
         matches!(
             res_bogus,
-            Err(AggregationError::ChunkIntegrityViolation {
-                chunk_id: 0,
-                ..
-            })
+            Err(AggregationError::ChunkIntegrityViolation { chunk_id: 0, .. })
         ),
         "Bogus hash must trigger ChunkIntegrityViolation, got {:?}",
         res_bogus
@@ -437,16 +432,8 @@ fn test_reference_digest_mismatch_detection() {
 
         let (bytes, sha) = compute_transformed_bytes(start, 2_000, flawed_seed, 16);
         chunk_results.push(
-            ChunkResult::new(
-                "job-mismatch",
-                i,
-                1,
-                format!("w_{i}"),
-                sha,
-                10.0,
-                2_000,
-            )
-            .with_output_data(bytes),
+            ChunkResult::new("job-mismatch", i, 1, format!("w_{i}"), sha, 10.0, 2_000)
+                .with_output_data(bytes),
         );
     }
 
@@ -455,10 +442,7 @@ fn test_reference_digest_mismatch_detection() {
     let res = aggregate_chunk_transform_results(&chunk_results, &work_chunks, &global_params);
 
     assert!(
-        matches!(
-            res,
-            Err(AggregationError::ReferenceDigestMismatch { .. })
-        ),
+        matches!(res, Err(AggregationError::ReferenceDigestMismatch { .. })),
         "Workload with wrong seed formula must return ReferenceDigestMismatch, got {:?}",
         res
     );
@@ -517,7 +501,8 @@ fn test_image_batch_manifest_validation() {
 
     // 4. Error Case: Tampered per-image SHA-256
     let mut manifest_tamper = generate_image_batch_manifest(&valid_params);
-    manifest_tamper.images[1].sha256 = "0000000000000000000000000000000000000000000000000000000000000000".to_string();
+    manifest_tamper.images[1].sha256 =
+        "0000000000000000000000000000000000000000000000000000000000000000".to_string();
     let err_tamper = validate_image_batch_manifest(&manifest_tamper, &valid_params);
     assert!(
         matches!(err_tamper, Err(AggregationError::ManifestError(ref msg)) if msg.contains("Per-image digest mismatch")),

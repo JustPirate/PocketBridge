@@ -39,7 +39,9 @@ use tokio::sync::Mutex;
 
 #[tokio::test]
 async fn test_adversarial_straggler_delay_1000ms_does_not_stall_job() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (guard_s25, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -88,9 +90,10 @@ async fn test_adversarial_straggler_delay_1000ms_does_not_stall_job() {
     }
 
     let start = Instant::now();
-    let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-        .await
-        .expect("Execution with straggler mitigation must succeed despite 1000ms node delay");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Execution with straggler mitigation must succeed despite 1000ms node delay");
     let elapsed = start.elapsed();
 
     println!(
@@ -125,8 +128,12 @@ async fn test_adversarial_straggler_delay_1000ms_does_not_stall_job() {
 
 #[tokio::test]
 async fn test_adversarial_straggler_disabled_stalls_for_full_delay() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((guard_s20, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((guard_s20, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+        return;
+    };
 
     let mut fleet = FleetManager::new(9876);
     fleet.add_local_node(DEFAULT_HOST_SERIAL);
@@ -167,9 +174,10 @@ async fn test_adversarial_straggler_disabled_stalls_for_full_delay() {
     }
 
     let start = Instant::now();
-    let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-        .await
-        .expect("Execution must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Execution must succeed");
     let elapsed = start.elapsed();
 
     // Since mitigation is disabled, the fleet must wait for S20 FE to complete its chunk (>= 500ms)
@@ -310,11 +318,8 @@ fn test_adversarial_late_arrivals_superseded_attempts_discarded_idempotently() {
         straggler_scale_factor: 1.5,
         ema_alpha: 0.3,
     };
-    let mut queue = FleetWorkQueue::with_config_and_load_balancing(
-        "job-late-arrivals",
-        q_config,
-        lb_config,
-    );
+    let mut queue =
+        FleetWorkQueue::with_config_and_load_balancing("job-late-arrivals", q_config, lb_config);
     let chunk = WorkChunk::new(
         0,
         ADAPTER_ID,
@@ -431,7 +436,9 @@ fn test_adversarial_late_arrivals_superseded_attempts_discarded_idempotently() {
 
 #[tokio::test]
 async fn test_adversarial_twenty_four_micro_chunks_bit_for_bit_parity_all_three_adapters() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (guard_s25, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -467,13 +474,20 @@ async fn test_adversarial_twenty_four_micro_chunks_bit_for_bit_parity_all_three_
             }
         }
 
-        let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-            .await
-            .expect("3-node chunk_transform must succeed");
+        let summary = FleetCoordinator::execute_distributed_with_host(
+            &mut fleet,
+            queue,
+            true,
+            |_d, _t, _m| {},
+        )
+        .await
+        .expect("3-node chunk_transform must succeed");
 
         assert_eq!(summary.total_chunks, 24);
         let ref_out = execute_chunk_transform(&ct_global);
-        let agg_sha = aggregate_chunk_transform_results(&summary.chunk_details, &ct_chunks, &ct_global).unwrap();
+        let agg_sha =
+            aggregate_chunk_transform_results(&summary.chunk_details, &ct_chunks, &ct_global)
+                .unwrap();
         assert_eq!(
             agg_sha, ref_out.output_sha256,
             "chunk_transform.v1 24 micro-chunks SHA-256 must match single-worker reference bit-for-bit"
@@ -507,13 +521,20 @@ async fn test_adversarial_twenty_four_micro_chunks_bit_for_bit_parity_all_three_
             }
         }
 
-        let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-            .await
-            .expect("3-node image_batch must succeed");
+        let summary = FleetCoordinator::execute_distributed_with_host(
+            &mut fleet,
+            queue,
+            true,
+            |_d, _t, _m| {},
+        )
+        .await
+        .expect("3-node image_batch must succeed");
 
         assert_eq!(summary.total_chunks, 24);
         let (ref_sha, _ref_count) = execute_image_batch(&img_global);
-        let agg_sha = aggregate_image_batch_results(&summary.chunk_details, &img_chunks, &img_global).unwrap();
+        let agg_sha =
+            aggregate_image_batch_results(&summary.chunk_details, &img_chunks, &img_global)
+                .unwrap();
         assert_eq!(
             agg_sha, ref_sha,
             "image_batch.v1 24 micro-chunks SHA-256 must match single-worker reference bit-for-bit"
@@ -546,15 +567,24 @@ async fn test_adversarial_twenty_four_micro_chunks_bit_for_bit_parity_all_three_
             }
         }
 
-        let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-            .await
-            .expect("3-node data_analytics must succeed");
+        let summary = FleetCoordinator::execute_distributed_with_host(
+            &mut fleet,
+            queue,
+            true,
+            |_d, _t, _m| {},
+        )
+        .await
+        .expect("3-node data_analytics must succeed");
 
         assert_eq!(summary.total_chunks, 24);
         let (ref_sha, ref_passed, ref_xor) = execute_analytics(&da_global);
         let (agg_sha, agg_passed, agg_xor) =
-            aggregate_data_analytics_results(&summary.chunk_details, &da_chunks, &da_global).unwrap();
-        assert_eq!(agg_passed, ref_passed, "Passed records count must match reference");
+            aggregate_data_analytics_results(&summary.chunk_details, &da_chunks, &da_global)
+                .unwrap();
+        assert_eq!(
+            agg_passed, ref_passed,
+            "Passed records count must match reference"
+        );
         assert_eq!(agg_xor, ref_xor, "XOR reduction must match reference");
         assert_eq!(
             agg_sha, ref_sha,
@@ -601,11 +631,15 @@ fn test_adversarial_prime_remainder_partitioning_24_micro_chunks() {
     let mut ct_results = Vec::new();
     for wc in &ct_chunks {
         let p: ChunkTransformParams = serde_json::from_value(wc.parameters.clone()).unwrap();
-        let expected_seed = ct_params.seed.wrapping_add(current_offset.wrapping_mul(PRNG_MULTIPLIER));
+        let expected_seed = ct_params
+            .seed
+            .wrapping_add(current_offset.wrapping_mul(PRNG_MULTIPLIER));
         assert_eq!(p.seed, expected_seed);
         assert_eq!(p.record_count as u64, wc.records_count);
 
-        let out = registry.execute_local(&wc.adapter_id, &wc.parameters).unwrap();
+        let out = registry
+            .execute_local(&wc.adapter_id, &wc.parameters)
+            .unwrap();
         ct_results.push(ChunkResult {
             chunk_id: wc.chunk_id,
             worker_serial: "local".to_string(),
@@ -636,8 +670,12 @@ fn test_adversarial_prime_remainder_partitioning_24_micro_chunks() {
 
 #[tokio::test]
 async fn test_adversarial_single_chunk_job_straggler_mitigation() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((guard_s20, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((guard_s20, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+        return;
+    };
 
     let mut fleet = FleetManager::new(9876);
     fleet.add_local_node(DEFAULT_HOST_SERIAL);
@@ -678,9 +716,10 @@ async fn test_adversarial_single_chunk_job_straggler_mitigation() {
     }
 
     let start = Instant::now();
-    let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-        .await
-        .expect("Single-chunk execution with straggler mitigation must succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Single-chunk execution with straggler mitigation must succeed");
     let elapsed = start.elapsed();
 
     println!(

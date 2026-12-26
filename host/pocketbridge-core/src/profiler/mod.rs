@@ -1,8 +1,8 @@
 pub mod types;
 
+use crate::error::PocketBridgeError;
 use std::collections::HashMap;
 use tokio::fs;
-use crate::error::PocketBridgeError;
 pub use types::DeviceProfile;
 
 /// Collect host device profile from Arch Linux system files.
@@ -36,7 +36,9 @@ pub async fn collect_host_profile() -> Result<DeviceProfile, PocketBridgeError> 
 
     let os_name = detect_host_os_name().await;
     let (host_bat, host_charging) = detect_host_battery().await;
-    let host_thermal = detect_host_temperature().await.map(|deg| format!("{:.1} °C", deg));
+    let host_thermal = detect_host_temperature()
+        .await
+        .map(|deg| format!("{:.1} °C", deg));
 
     Ok(DeviceProfile {
         role: "host".into(),
@@ -295,7 +297,10 @@ mod tests {
         let profile = build_worker_profile_from_props(&props);
         assert_eq!(profile.device_model.as_deref(), Some("Google Pixel 8"));
         assert_eq!(profile.ram_total_bytes, 8 * 1024 * 1024 * 1024);
-        assert_eq!(DeviceProfile::format_ram(profile.ram_total_bytes), "8.00 GB");
+        assert_eq!(
+            DeviceProfile::format_ram(profile.ram_total_bytes),
+            "8.00 GB"
+        );
         assert_eq!(
             profile.storage_available_bytes,
             Some(64 * 1024 * 1024 * 1024)

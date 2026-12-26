@@ -26,7 +26,11 @@ pub struct UniversalPartitioner;
 
 impl UniversalPartitioner {
     /// Plan partitioning across total units using capability-calibrated host ratio.
-    pub fn plan(strategy: PartitionStrategy, total_units: usize, host_ratio: f64) -> UniversalPartitionPlan {
+    pub fn plan(
+        strategy: PartitionStrategy,
+        total_units: usize,
+        host_ratio: f64,
+    ) -> UniversalPartitionPlan {
         let ratio = host_ratio.clamp(0.01, 0.99);
         let host_units = ((total_units as f64) * ratio).round() as usize;
         let worker_units = total_units.saturating_sub(host_units);

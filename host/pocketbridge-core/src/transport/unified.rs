@@ -313,9 +313,12 @@ impl UnifiedTransport {
         // Try mDNS discovery for `_pocketbridge._tcp.local.`
         if let Ok(found) = LanTransport::discover(self.lan_discovery_timeout).await {
             if let Some(first) = found.into_iter().next() {
-                let tcp =
-                    LanTransport::connect_host_port(&first.host, first.port, Duration::from_secs(4))
-                        .await?;
+                let tcp = LanTransport::connect_host_port(
+                    &first.host,
+                    first.port,
+                    Duration::from_secs(4),
+                )
+                .await?;
                 return Ok((
                     TransportStream::Lan(tcp),
                     Some(first.host),
@@ -546,9 +549,7 @@ impl UnifiedTransport {
     }
 
     /// Discover LAN workers via mDNS.
-    pub async fn discover_lan(
-        &self,
-    ) -> Result<Vec<LanDiscoveredDevice>, PocketBridgeError> {
+    pub async fn discover_lan(&self) -> Result<Vec<LanDiscoveredDevice>, PocketBridgeError> {
         LanTransport::discover(self.lan_discovery_timeout).await
     }
 
@@ -953,10 +954,7 @@ pub struct LocalRpcTunnel {
 }
 
 impl LocalRpcTunnel {
-    pub async fn start(
-        mux: Arc<StreamMux>,
-        remote_port: u16,
-    ) -> Result<Self, PocketBridgeError> {
+    pub async fn start(mux: Arc<StreamMux>, remote_port: u16) -> Result<Self, PocketBridgeError> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let local_port = listener.local_addr()?.port();
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();

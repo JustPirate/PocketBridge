@@ -24,7 +24,6 @@ use pocketbridge_core::transport::aoa::{
 };
 use sha2::{Digest, Sha256};
 
-
 // ============================================================================
 // Virtual Device for AOA Protocol Handshake Stress Testing
 // ============================================================================
@@ -187,7 +186,8 @@ fn challenge_string_index_bounds_and_null_termination() {
         assert_eq!(payload.len(), val.len() + 1);
 
         // Transmit to virtual gadget
-        dev.handle_send_string(idx, &payload).expect("Send string must succeed");
+        dev.handle_send_string(idx, &payload)
+            .expect("Send string must succeed");
     }
 
     assert_eq!(dev.received_strings.len(), 6);
@@ -195,12 +195,18 @@ fn challenge_string_index_bounds_and_null_termination() {
     // Test out of bounds indices: 6, 7, 255, 65535
     for &bad_idx in &[6u16, 7, 10, 255, 65535] {
         let err = dev.handle_send_string(bad_idx, b"test\0");
-        assert!(err.is_err(), "Index {bad_idx} must be rejected as out of bounds");
+        assert!(
+            err.is_err(),
+            "Index {bad_idx} must be rejected as out of bounds"
+        );
     }
 
     // Test missing null terminator
     let err_no_null = dev.handle_send_string(0, b"PocketBridge");
-    assert!(err_no_null.is_err(), "Missing null terminator must be rejected");
+    assert!(
+        err_no_null.is_err(),
+        "Missing null terminator must be rejected"
+    );
 
     // Test completely empty slice
     let err_empty = dev.handle_send_string(0, b"");
@@ -208,7 +214,10 @@ fn challenge_string_index_bounds_and_null_termination() {
 
     // Test empty string with null terminator (valid in C string representation)
     let ok_empty_string = dev.handle_send_string(0, b"\0");
-    assert!(ok_empty_string.is_ok(), "Empty C string with null terminator is valid");
+    assert!(
+        ok_empty_string.is_ok(),
+        "Empty C string with null terminator is valid"
+    );
 
     // Test multi-byte UTF-8 string
     let utf8_str = "PocketBridge 🚀 2026";
@@ -286,7 +295,10 @@ async fn challenge_packet_boundary_64kb_and_off_by_one() {
         h.update(&received);
         let received_digest = format!("{:x}", h.finalize());
 
-        assert_eq!(expected_digest, received_digest, "Digest mismatch at size {size}");
+        assert_eq!(
+            expected_digest, received_digest,
+            "Digest mismatch at size {size}"
+        );
     }
 }
 
@@ -304,7 +316,10 @@ async fn challenge_multi_chunk_boundary_streaming_with_digest() {
         .await
         .expect("Drain raw stream");
 
-    assert_eq!(host_digest, worker_digest, "SHA-256 must match over multi-chunk 256KB stream");
+    assert_eq!(
+        host_digest, worker_digest,
+        "SHA-256 must match over multi-chunk 256KB stream"
+    );
 }
 
 // ============================================================================
@@ -315,7 +330,9 @@ async fn challenge_multi_chunk_boundary_streaming_with_digest() {
 async fn challenge_1byte_fragmentation_single_envelope() {
     let env = Envelope::hello("adversarial-challenger", "1.0", AgentRole::Host);
     let mut buffer = Vec::new();
-    write_envelope(&mut buffer, &env).await.expect("Write envelope");
+    write_envelope(&mut buffer, &env)
+        .await
+        .expect("Write envelope");
 
     let mut cursor = Cursor::new(buffer);
     let received = read_envelope(&mut cursor).await.expect("Read envelope");
@@ -364,7 +381,10 @@ async fn challenge_truncated_header_unexpected_eof() {
         let mut cursor = Cursor::new(buf);
 
         let res = read_envelope(&mut cursor).await;
-        assert!(res.is_err(), "Truncated {header_bytes}-byte header must error");
+        assert!(
+            res.is_err(),
+            "Truncated {header_bytes}-byte header must error"
+        );
         match res.unwrap_err() {
             PocketBridgeError::Io(e) => {
                 assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
@@ -400,7 +420,10 @@ async fn challenge_envelope_zero_length_payload_rejection() {
 
     let mut cursor = Cursor::new(buf);
     let res = read_envelope(&mut cursor).await;
-    assert!(res.is_err(), "0-byte payload cannot deserialize into Envelope");
+    assert!(
+        res.is_err(),
+        "0-byte payload cannot deserialize into Envelope"
+    );
     match res.unwrap_err() {
         PocketBridgeError::Json(_) => {
             // Expected serde error on empty byte slice
@@ -417,7 +440,10 @@ async fn challenge_envelope_oversized_payload_rejection() {
 
     let mut cursor = Cursor::new(buf);
     let res = read_envelope(&mut cursor).await;
-    assert!(res.is_err(), "Oversized length must be rejected before reading payload");
+    assert!(
+        res.is_err(),
+        "Oversized length must be rejected before reading payload"
+    );
     match res.unwrap_err() {
         PocketBridgeError::MessageTooLarge { size, max } => {
             assert_eq!(size, MAX_ENVELOPE_SIZE + 1);

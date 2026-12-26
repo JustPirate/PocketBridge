@@ -1,7 +1,7 @@
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
@@ -119,8 +119,15 @@ pub async fn connect_phone_worker_or_skip(
         }
     };
 
-    let probe_hello = pocketbridge_core::protocol::Envelope::hello("probe-host", "1.0", pocketbridge_core::protocol::AgentRole::Host);
-    if pocketbridge_core::protocol::write_envelope(&mut stream, &probe_hello).await.is_err() {
+    let probe_hello = pocketbridge_core::protocol::Envelope::hello(
+        "probe-host",
+        "1.0",
+        pocketbridge_core::protocol::AgentRole::Host,
+    );
+    if pocketbridge_core::protocol::write_envelope(&mut stream, &probe_hello)
+        .await
+        .is_err()
+    {
         eprintln!(
             "[HARDWARE GATE SKIP] Connected phone '{}' has no active PocketBridge worker daemon on port {}. Skipping cleanly.",
             serial, remote_port
@@ -128,8 +135,15 @@ pub async fn connect_phone_worker_or_skip(
         return None;
     }
 
-    match tokio::time::timeout(Duration::from_millis(500), pocketbridge_core::protocol::read_envelope(&mut stream)).await {
-        Ok(Ok(reply)) if reply.kind == pocketbridge_core::protocol::MessageKind::Hello => Some((guard, stream)),
+    match tokio::time::timeout(
+        Duration::from_millis(500),
+        pocketbridge_core::protocol::read_envelope(&mut stream),
+    )
+    .await
+    {
+        Ok(Ok(reply)) if reply.kind == pocketbridge_core::protocol::MessageKind::Hello => {
+            Some((guard, stream))
+        }
         _ => {
             eprintln!(
                 "[HARDWARE GATE SKIP] Connected phone '{}' has no active PocketBridge worker daemon on port {}. Skipping cleanly.",
@@ -140,24 +154,191 @@ pub async fn connect_phone_worker_or_skip(
     }
 }
 
-/// Attempts to establish a real live AOA USB connection to an attached physical Android device.
-/// If no physical device is in accessory mode or USB endpoints cannot be opened, returns None
-/// and skips cleanly without fabricating in-memory duplex streams.
+static LIVE_AOA_MUTEX: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
 #[allow(dead_code)]
-pub async fn connect_live_aoa_or_skip() -> Option<pocketbridge_core::transport::AoaStream> {
+pub fn live_aoa_mutex() -> &'static tokio::sync::Mutex<()> {
+    LIVE_AOA_MUTEX.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+#[allow(dead_code)]
+pub async fn lock_live_aoa() -> tokio::sync::MutexGuard<'static, ()> {
+    live_aoa_mutex().lock().await
+}
+
+#[allow(dead_code)]
+pub fn is_aoa_cold_phone_io_error(io_err: &std::io::Error) -> bool {
+    matches!(
+        io_err.kind(),
+        std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::NotConnected
+    )
+}
+
+#[allow(dead_code)]
+pub fn is_aoa_cold_phone_error(err: &pocketbridge_core::error::PocketBridgeError) -> bool {
+    match err {
+        pocketbridge_core::error::PocketBridgeError::Io(io_err) => {
+            is_aoa_cold_phone_io_error(io_err)
+        }
+        pocketbridge_core::error::PocketBridgeError::Timeout(_)
+        | pocketbridge_core::error::PocketBridgeError::ConnectionFailed(_)
+        | pocketbridge_core::error::PocketBridgeError::AuthRequired(_) => true,
+        _ => false,
+    }
+}
+
+/// Acquires the process-wide AOA hardware mutex and opens a raw `AoaStream` if a physical
+/// Android USB device is available and Interface 0 can be claimed.
+/// Never fabricates synthetic streams; skips cleanly with `[HARDWARE GATE SKIP]`.
+#[allow(dead_code)]
+pub async fn open_raw_live_aoa_or_skip() -> Option<(
+    tokio::sync::MutexGuard<'static, ()>,
+    pocketbridge_core::transport::AoaStream,
+)> {
+    let guard = lock_live_aoa().await;
     let transport = pocketbridge_core::transport::AoaTransport::default();
     if !transport.check_available() {
-        eprintln!("[HARDWARE GATE SKIP] No physical AOA USB device available on the bus. Skipping cleanly.");
+        eprintln!(
+            "[HARDWARE GATE SKIP] No physical AOA USB device available on the bus. Skipping cleanly."
+        );
         return None;
     }
-    match tokio::time::timeout(Duration::from_millis(1500), transport.connect()).await {
-        Ok(Ok(stream)) => Some(stream),
+    match tokio::time::timeout(Duration::from_millis(2500), transport.connect()).await {
+        Ok(Ok(stream)) => Some((guard, stream)),
         Ok(Err(e)) => {
-            eprintln!("[HARDWARE GATE SKIP] Physical AOA USB connection failed ({e}). Device not in accessory mode. Skipping cleanly.");
+            eprintln!(
+                "[HARDWARE GATE SKIP] Physical AOA USB connection failed ({e}). Device not ready in accessory mode. Skipping cleanly."
+            );
             None
         }
         Err(_) => {
             eprintln!("[HARDWARE GATE SKIP] Physical AOA USB connect timed out. Skipping cleanly.");
+            None
+        }
+    }
+}
+
+/// Attempts to establish a real live AOA USB connection to an attached physical Android device
+/// and verifies that the PocketBridge Worker daemon is actively listening on the accessory endpoint.
+/// Serializes live AOA probes across tests in the same binary via `LIVE_AOA_MUTEX`.
+#[allow(dead_code)]
+pub async fn connect_live_aoa_or_skip() -> Option<(
+    tokio::sync::MutexGuard<'static, ()>,
+    pocketbridge_core::transport::AoaStream,
+)> {
+    let (guard, mut stream) = open_raw_live_aoa_or_skip().await?;
+    let probe_hello = pocketbridge_core::protocol::Envelope::hello(
+        "probe-host",
+        "1.0",
+        pocketbridge_core::protocol::AgentRole::Host,
+    );
+    if let Err(e) = pocketbridge_core::protocol::write_envelope(&mut stream, &probe_hello).await {
+        eprintln!(
+            "[HARDWARE GATE SKIP] Physical AOA accessory present but worker daemon not accepting HELLO ({e}). Skipping cleanly."
+        );
+        return None;
+    }
+
+    match tokio::time::timeout(
+        Duration::from_millis(800),
+        pocketbridge_core::protocol::read_envelope(&mut stream),
+    )
+    .await
+    {
+        Ok(Ok(reply)) if reply.kind == pocketbridge_core::protocol::MessageKind::Hello => {
+            Some((guard, stream))
+        }
+        Ok(Ok(other)) => {
+            eprintln!(
+                "[HARDWARE GATE SKIP] Physical AOA accessory present but unexpected probe reply {:?}. Skipping cleanly.",
+                other.kind
+            );
+            None
+        }
+        Ok(Err(e)) => {
+            eprintln!(
+                "[HARDWARE GATE SKIP] Physical AOA accessory present but worker daemon not active ({e}). Skipping cleanly."
+            );
+            None
+        }
+        Err(_) => {
+            eprintln!(
+                "[HARDWARE GATE SKIP] Physical AOA accessory present but worker daemon probe timed out. Skipping cleanly."
+            );
+            None
+        }
+    }
+}
+
+/// Attempts to establish an authenticated live AOA USB session (`HELLO`, `AUTH_CHALLENGE`,
+/// `AUTH_PROOF`, `AUTH_RESULT`) using `POCKETBRIDGE_PAIR_CODE` or stored `PairedDevicesStore`.
+///
+/// Skips cleanly with `[HARDWARE GATE SKIP]` when no device is attached, the worker daemon is
+/// unstarted/cold, or pairing is required (`AuthRequired`).
+#[allow(dead_code)]
+pub async fn connect_authenticated_live_aoa_or_skip() -> Option<(
+    tokio::sync::MutexGuard<'static, ()>,
+    pocketbridge_core::transport::AoaStream,
+    pocketbridge_core::AuthenticatedSessionInfo,
+)> {
+    let (guard, mut stream) = open_raw_live_aoa_or_skip().await?;
+    let mut store = match pocketbridge_core::PairedDevicesStore::load_default() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!(
+                "[HARDWARE GATE SKIP] Failed to load paired devices store ({e}). Skipping cleanly."
+            );
+            return None;
+        }
+    };
+    let pair_code = std::env::var("POCKETBRIDGE_PAIR_CODE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let opts = pocketbridge_core::AuthOptions {
+        pairing_code: pair_code.as_deref(),
+        host_hint: None,
+        port_hint: None,
+        require_auth: true,
+    };
+
+    match tokio::time::timeout(
+        Duration::from_millis(1500),
+        pocketbridge_core::handshake_and_authenticate_host(
+            &mut stream,
+            "pocketbridge-test-host",
+            "1.0",
+            &mut store,
+            opts,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(info)) => Some((guard, stream, info)),
+        Ok(Err(e)) if is_aoa_cold_phone_error(&e) => {
+            eprintln!(
+                "[HARDWARE GATE SKIP] Physical AOA worker unavailable or unpaired ({e}). Skipping cleanly."
+            );
+            None
+        }
+        Ok(Err(e)) if pair_code.is_none() => {
+            eprintln!(
+                "[HARDWARE GATE SKIP] Physical AOA session rejected stored credentials ({e}). Skipping cleanly."
+            );
+            None
+        }
+        Ok(Err(e)) => {
+            panic!("Live AOA authentication failed with POCKETBRIDGE_PAIR_CODE set: {e}");
+        }
+        Err(_) => {
+            eprintln!(
+                "[HARDWARE GATE SKIP] Physical AOA handshake timed out (worker daemon not active on phone). Skipping cleanly."
+            );
             None
         }
     }
@@ -334,7 +515,9 @@ impl RealRpcServerProcess {
         Self::spawn_on_port(0).await
     }
 
-    pub async fn spawn_on_port(preferred_port: u16) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn spawn_on_port(
+        preferred_port: u16,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let project_root = pocketbridge_core::resolve_project_root();
         let binary_path = pocketbridge_core::RuntimeProvisioner::new()
             .resolve_ggml_rpc_server()

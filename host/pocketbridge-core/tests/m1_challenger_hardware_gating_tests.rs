@@ -11,8 +11,8 @@ use tokio::process::Command;
 
 mod common;
 use common::{
-    connect_phone_worker_or_skip, get_fleet_devices_or_skip,
-    list_authorized_adb_devices, require_device_fleet, require_s25_ultra, AdbForwardGuard,
+    connect_phone_worker_or_skip, get_fleet_devices_or_skip, list_authorized_adb_devices,
+    require_device_fleet, require_s25_ultra, AdbForwardGuard,
 };
 
 #[tokio::test]
@@ -135,7 +135,9 @@ async fn test_adversarial_live_hardware_telemetry_ground_truth_parity() {
         .output()
         .await
         .expect("Direct adb command failed");
-    let cli_model = String::from_utf8_lossy(&cli_model_out.stdout).trim().to_string();
+    let cli_model = String::from_utf8_lossy(&cli_model_out.stdout)
+        .trim()
+        .to_string();
 
     let props = adb.query_getprop().await.expect("query_getprop failed");
     let lib_model = props.get("ro.product.model").cloned().unwrap_or_default();
@@ -150,9 +152,14 @@ async fn test_adversarial_live_hardware_telemetry_ground_truth_parity() {
         .output()
         .await
         .expect("Direct adb command failed");
-    let cli_mfg = String::from_utf8_lossy(&cli_mfg_out.stdout).trim().to_string();
+    let cli_mfg = String::from_utf8_lossy(&cli_mfg_out.stdout)
+        .trim()
+        .to_string();
 
-    let lib_mfg = props.get("ro.product.manufacturer").cloned().unwrap_or_default();
+    let lib_mfg = props
+        .get("ro.product.manufacturer")
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(
         lib_mfg, cli_mfg,
         "AdbTransport manufacturer must match direct adb CLI ground truth"
@@ -164,7 +171,9 @@ async fn test_adversarial_live_hardware_telemetry_ground_truth_parity() {
         .output()
         .await
         .expect("Direct adb command failed");
-    let cli_soc = String::from_utf8_lossy(&cli_soc_out.stdout).trim().to_string();
+    let cli_soc = String::from_utf8_lossy(&cli_soc_out.stdout)
+        .trim()
+        .to_string();
 
     let lib_soc = props.get("ro.soc.model").cloned().unwrap_or_default();
     assert_eq!(

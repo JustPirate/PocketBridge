@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use pocketbridge_core::fleet::DEFAULT_HOST_SERIAL;
 use pocketbridge_core::{
-    execute_chunk_transform, ChunkTransformParams, FleetCoordinator, FleetManager,
-    FleetWorkQueue, WorkChunk, ADAPTER_ID,
+    execute_chunk_transform, ChunkTransformParams, FleetCoordinator, FleetManager, FleetWorkQueue,
+    WorkChunk, ADAPTER_ID,
 };
 use tokio::sync::Mutex;
 
@@ -40,8 +40,6 @@ fn get_proc_status() -> (usize, usize) {
     }
     (threads, rss_kb)
 }
-
-
 
 // ============================================================================
 // 1. CLI ARGUMENT PARSING & EXECUTION EMPIRICAL VERIFICATION
@@ -81,10 +79,21 @@ fn test_cli_parsing_default_and_non_default_parameters() {
 
     // B. Verify execution with --include-host and default parameters (chunk_transform)
     let def_out = Command::new(&binary_path)
-        .args(["fleet", "--include-host", "--records", "1000", "--chunks", "4"])
+        .args([
+            "fleet",
+            "--include-host",
+            "--records",
+            "1000",
+            "--chunks",
+            "4",
+        ])
         .output()
         .expect("default fleet execution failed");
-    assert!(def_out.status.success(), "Stderr: {}", String::from_utf8_lossy(&def_out.stderr));
+    assert!(
+        def_out.status.success(),
+        "Stderr: {}",
+        String::from_utf8_lossy(&def_out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&def_out.stdout);
     assert!(stdout.contains("Integrity Verification: MATCH (Bit-for-bit identical to host) ✅"));
     assert!(stdout.contains("HOST_LOCAL_CPU"));
@@ -94,10 +103,14 @@ fn test_cli_parsing_default_and_non_default_parameters() {
         .args([
             "fleet",
             "--include-host",
-            "--adapter", "image_batch",
-            "--records", "12",
-            "--chunks", "3",
-            "--base-port", "9890",
+            "--adapter",
+            "image_batch",
+            "--records",
+            "12",
+            "--chunks",
+            "3",
+            "--base-port",
+            "9890",
         ])
         .output()
         .expect("image_batch fleet execution failed");
@@ -111,10 +124,14 @@ fn test_cli_parsing_default_and_non_default_parameters() {
         .args([
             "fleet",
             "--include-host",
-            "--adapter", "data_analytics",
-            "--records", "2000",
-            "--chunks", "4",
-            "--seed", "987654321",
+            "--adapter",
+            "data_analytics",
+            "--records",
+            "2000",
+            "--chunks",
+            "4",
+            "--seed",
+            "987654321",
         ])
         .output()
         .expect("data_analytics fleet execution failed");
@@ -128,10 +145,14 @@ fn test_cli_parsing_default_and_non_default_parameters() {
         .args([
             "fleet",
             "--include-host",
-            "--adapter", "image_batch",
-            "--records", "100",
-            "--chunks", "50",
-            "--cancel-after-ms", "10",
+            "--adapter",
+            "image_batch",
+            "--records",
+            "100",
+            "--chunks",
+            "50",
+            "--cancel-after-ms",
+            "10",
         ])
         .output()
         .expect("cancel fleet execution failed");
@@ -148,14 +169,21 @@ fn test_cli_parsing_default_and_non_default_parameters() {
     assert!(!fail_out.status.success());
     let fail_err = String::from_utf8_lossy(&fail_out.stderr);
     assert!(
-        fail_err.contains("No online ADB worker devices discovered")
+        fail_err.contains("No authenticated worker devices discovered over AOA USB or LAN")
+            || fail_err.contains("No online ADB worker devices discovered")
             || fail_err.contains("all active workers failed or disconnected")
-            || fail_err.contains("Fleet error")
+            || fail_err.contains("Fleet error"),
+        "Unexpected fleet CLI failure stderr: {fail_err}"
     );
 
     // G. Negative Test: unknown adapter name bails cleanly
     let bad_adapter = Command::new(&binary_path)
-        .args(["fleet", "--include-host", "--adapter", "nonexistent_adapter"])
+        .args([
+            "fleet",
+            "--include-host",
+            "--adapter",
+            "nonexistent_adapter",
+        ])
         .output()
         .expect("fleet with bad adapter failed");
     assert!(!bad_adapter.status.success());
@@ -218,7 +246,11 @@ async fn test_adversarial_high_chunk_volume_local_cpu_standalone_50_chunks() {
     assert_eq!(summary.total_chunks, 50);
     assert_eq!(summary.total_records, 50_000);
     assert_eq!(
-        summary.worker_chunk_counts.get(DEFAULT_HOST_SERIAL).copied().unwrap_or(0),
+        summary
+            .worker_chunk_counts
+            .get(DEFAULT_HOST_SERIAL)
+            .copied()
+            .unwrap_or(0),
         50,
         "HOST_LOCAL_CPU must complete 100% of the 50 chunks"
     );
@@ -283,7 +315,11 @@ async fn test_adversarial_high_chunk_volume_local_cpu_standalone_100_chunks() {
     assert_eq!(summary.total_chunks, 100);
     assert_eq!(summary.total_records, 100_000);
     assert_eq!(
-        summary.worker_chunk_counts.get(DEFAULT_HOST_SERIAL).copied().unwrap_or(0),
+        summary
+            .worker_chunk_counts
+            .get(DEFAULT_HOST_SERIAL)
+            .copied()
+            .unwrap_or(0),
         100,
         "HOST_LOCAL_CPU must complete 100% of the 100 chunks"
     );
@@ -299,7 +335,9 @@ async fn test_adversarial_high_chunk_volume_local_cpu_standalone_100_chunks() {
 
 #[tokio::test]
 async fn test_adversarial_high_chunk_volume_three_node_fleet_100_chunks() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (guard1, _stream1) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -361,9 +399,21 @@ async fn test_adversarial_high_chunk_volume_three_node_fleet_100_chunks() {
     assert_eq!(summary.total_records, 100_000);
 
     // Verify all 3 nodes actively participated
-    let host_chunks = summary.worker_chunk_counts.get(DEFAULT_HOST_SERIAL).copied().unwrap_or(0);
-    let s25_chunks = summary.worker_chunk_counts.get("phone_s25_ultra").copied().unwrap_or(0);
-    let s20_chunks = summary.worker_chunk_counts.get("phone_s20_fe").copied().unwrap_or(0);
+    let host_chunks = summary
+        .worker_chunk_counts
+        .get(DEFAULT_HOST_SERIAL)
+        .copied()
+        .unwrap_or(0);
+    let s25_chunks = summary
+        .worker_chunk_counts
+        .get("phone_s25_ultra")
+        .copied()
+        .unwrap_or(0);
+    let s20_chunks = summary
+        .worker_chunk_counts
+        .get("phone_s20_fe")
+        .copied()
+        .unwrap_or(0);
 
     assert!(host_chunks > 0, "HOST_LOCAL_CPU completed 0 chunks!");
     assert!(s25_chunks > 0, "phone_s25_ultra completed 0 chunks!");
@@ -440,9 +490,16 @@ async fn test_adversarial_sudden_cancellation_latency_under_active_spawn_blockin
     let completion_instant = Instant::now();
     assert!(res.is_err(), "Execution must fail with JobCancelled error");
     let err_str = res.err().unwrap().to_string();
-    assert!(err_str.contains("JobCancelled"), "Error must be JobCancelled: {}", err_str);
+    assert!(
+        err_str.contains("JobCancelled"),
+        "Error must be JobCancelled: {}",
+        err_str
+    );
 
-    let cancel_instant = cancel_signal_time.lock().await.expect("Canceller never triggered");
+    let cancel_instant = cancel_signal_time
+        .lock()
+        .await
+        .expect("Canceller never triggered");
     let cancellation_latency = completion_instant.duration_since(cancel_instant);
 
     println!(
@@ -460,8 +517,16 @@ async fn test_adversarial_sudden_cancellation_latency_under_active_spawn_blockin
     // Verify queue invariants after cancellation
     let q = queue.lock().await;
     assert!(q.is_cancelled());
-    assert_eq!(q.pending_count(), 0, "Pending queue must be completely cleared");
-    assert_eq!(q.in_flight_count(), 0, "All in-flight leases must be cancelled");
+    assert_eq!(
+        q.pending_count(),
+        0,
+        "Pending queue must be completely cleared"
+    );
+    assert_eq!(
+        q.in_flight_count(),
+        0,
+        "All in-flight leases must be cancelled"
+    );
 }
 
 // ============================================================================
@@ -492,12 +557,7 @@ async fn test_adversarial_zero_thread_and_memory_leak_under_repeated_cancellatio
                     seed: 0x1111_2222_3333_4444 + i as u64,
                 })
                 .unwrap();
-                q.push_chunk(WorkChunk::new(
-                    i as u32,
-                    ADAPTER_ID,
-                    params,
-                    50_000,
-                ));
+                q.push_chunk(WorkChunk::new(i as u32, ADAPTER_ID, params, 50_000));
             }
         }
 
@@ -570,14 +630,11 @@ async fn test_late_commit_after_cancellation_rejected_without_state_corruption()
     })
     .unwrap();
 
-    queue.push_chunk(WorkChunk::new(
-        0,
-        ADAPTER_ID,
-        params,
-        1000,
-    ));
+    queue.push_chunk(WorkChunk::new(0, ADAPTER_ID, params, 1000));
 
-    let (chunk, attempt_id) = queue.steal_next("HOST_LOCAL_CPU").expect("Failed to steal chunk");
+    let (chunk, attempt_id) = queue
+        .steal_next("HOST_LOCAL_CPU")
+        .expect("Failed to steal chunk");
     assert_eq!(chunk.chunk_id, 0);
     assert_eq!(attempt_id, 1);
     assert_eq!(queue.in_flight_count(), 1);
@@ -611,5 +668,9 @@ async fn test_late_commit_after_cancellation_rejected_without_state_corruption()
         commit_res.err().unwrap(),
         pocketbridge_core::CommitError::Cancelled(0)
     ));
-    assert_eq!(queue.completed_count(), 0, "No chunks can be committed after cancellation");
+    assert_eq!(
+        queue.completed_count(),
+        0,
+        "No chunks can be committed after cancellation"
+    );
 }

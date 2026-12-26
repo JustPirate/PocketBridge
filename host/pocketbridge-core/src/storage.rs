@@ -34,7 +34,9 @@ impl StorageGuard {
         let mut curr = if path.is_absolute() {
             path.to_path_buf()
         } else {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(path)
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(path)
         };
 
         while !curr.exists() {
@@ -50,8 +52,9 @@ impl StorageGuard {
     /// Query available free space (in bytes) on the filesystem backing `path`.
     pub fn get_available_bytes(path: &Path) -> Result<u64, PocketBridgeError> {
         let ancestor = Self::find_existing_ancestor(path);
-        let c_path = CString::new(ancestor.as_os_str().as_bytes())
-            .map_err(|e| PocketBridgeError::StorageError(format!("Invalid path for statvfs: {e}")))?;
+        let c_path = CString::new(ancestor.as_os_str().as_bytes()).map_err(|e| {
+            PocketBridgeError::StorageError(format!("Invalid path for statvfs: {e}"))
+        })?;
 
         let mut stat = MaybeUninit::<libc::statvfs>::uninit();
         let ret = unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) };
@@ -79,7 +82,8 @@ impl StorageGuard {
 
         // Case A: Small metadata / config / log writes (<= 50 MB)
         if estimated_bytes <= SMALL_WRITE_THRESHOLD_BYTES {
-            let required_reserve = MIN_METADATA_OS_RESERVE_BYTES.max(min_reserve_mb.saturating_mul(1024 * 1024));
+            let required_reserve =
+                MIN_METADATA_OS_RESERVE_BYTES.max(min_reserve_mb.saturating_mul(1024 * 1024));
             if available_bytes < estimated_bytes.saturating_add(required_reserve) {
                 let avail_mb = available_bytes / (1024 * 1024);
                 let req_mb = estimated_bytes / (1024 * 1024);
@@ -101,7 +105,8 @@ impl StorageGuard {
         }
 
         // Case B: Large writes (> 50 MB)
-        let safety_margin_bytes = (min_reserve_mb.saturating_mul(1024 * 1024)).max(500 * 1024 * 1024); // at least 500 MB reserve
+        let safety_margin_bytes =
+            (min_reserve_mb.saturating_mul(1024 * 1024)).max(500 * 1024 * 1024); // at least 500 MB reserve
         let needed_total = estimated_bytes.saturating_add(safety_margin_bytes);
 
         if available_bytes < needed_total {
@@ -145,6 +150,11 @@ impl StorageGuard {
         min_reserve_mb: u64,
     ) -> Result<StoragePreflight, PocketBridgeError> {
         let available = Self::get_available_bytes(target_path)?;
-        Self::validate_write_destination_with_available(target_path, estimated_bytes, min_reserve_mb, available)
+        Self::validate_write_destination_with_available(
+            target_path,
+            estimated_bytes,
+            min_reserve_mb,
+            available,
+        )
     }
 }

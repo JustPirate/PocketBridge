@@ -74,7 +74,10 @@ fn test_ai_whisper_deterministic_wav_and_pcm_spectrogram() {
     assert_eq!(res.status, "succeeded");
     let meta = res.metadata.as_ref().unwrap();
     let frames = meta["frames_processed"].as_u64().unwrap();
-    assert!(frames > 40, "Expected >40 frames for 8000 samples, got {frames}");
+    assert!(
+        frames > 40,
+        "Expected >40 frames for 8000 samples, got {frames}"
+    );
     assert_eq!(meta["mel_bands"].as_u64().unwrap(), 80);
     assert_eq!(meta["language"].as_str().unwrap(), "en");
     let feat_sha = meta["feature_sha256"].as_str().unwrap();
@@ -172,7 +175,10 @@ fn test_browser_cdp_local_html_dom_and_tab_routing() {
     let res = reg.execute_local(BROWSER_CDP_ADAPTER_ID, &params).unwrap();
     assert_eq!(res.status, "succeeded");
     let meta = res.metadata.as_ref().unwrap();
-    assert_eq!(meta["title"].as_str().unwrap(), "PocketBridge & Edge Compute");
+    assert_eq!(
+        meta["title"].as_str().unwrap(),
+        "PocketBridge & Edge Compute"
+    );
     assert!(meta["dom_text_len"].as_u64().unwrap() > 10);
     assert_eq!(meta["dom_sha256"].as_str().unwrap(), res.output_sha256);
     assert_eq!(meta["eval_result"].as_str().unwrap(), "2");
@@ -263,10 +269,11 @@ async fn test_browser_cdp_rfc6455_websocket_client() {
         "height": 720,
     });
 
-    let res = tokio::task::spawn_blocking(move || reg.execute_local(BROWSER_CDP_ADAPTER_ID, &params))
-        .await
-        .unwrap()
-        .unwrap();
+    let res =
+        tokio::task::spawn_blocking(move || reg.execute_local(BROWSER_CDP_ADAPTER_ID, &params))
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(res.status, "succeeded");
     let meta = res.metadata.as_ref().unwrap();
     assert_eq!(meta["cdp_mode"].as_str().unwrap(), "cdp_websocket");
@@ -367,7 +374,9 @@ async fn test_phone_cluster_local_and_multi_worker_work_stealing() {
                     .unwrap();
 
                 let reg = AdapterRegistry::with_all_standard();
-                let out = reg.execute_local(&job.adapter_id, &job.input_parameters).unwrap();
+                let out = reg
+                    .execute_local(&job.adapter_id, &job.input_parameters)
+                    .unwrap();
                 let rec = job.input_parameters["record_count"].as_u64().unwrap_or(1);
 
                 write_envelope(
@@ -723,7 +732,9 @@ async fn test_remote_job_semantic_structural_verification_for_all_roadmap_adapte
                 "container_format": "annexb",
                 "bitstream_sha256": ""
             }),
-            vec![0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1e, 0x00, 0x00, 0x00, 0x01],
+            vec![
+                0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1e, 0x00, 0x00, 0x00, 0x01,
+            ],
         ),
         (
             PHONE_CLUSTER_ADAPTER_ID,
@@ -878,10 +889,9 @@ fn test_all_catalog_manifests_match_workspace_plugins_dir() {
     for cat in default_catalog() {
         let pdir = plugins_dir.join(&cat.id);
         assert!(pdir.is_dir(), "Missing plugins/{}/ directory", cat.id);
-        let disk_manifest: PluginManifest = serde_json::from_str(
-            &std::fs::read_to_string(pdir.join("manifest.json")).unwrap(),
-        )
-        .unwrap();
+        let disk_manifest: PluginManifest =
+            serde_json::from_str(&std::fs::read_to_string(pdir.join("manifest.json")).unwrap())
+                .unwrap();
         assert_eq!(disk_manifest.id, cat.id);
         assert_eq!(disk_manifest.adapter_id, cat.adapter_id);
         assert_eq!(disk_manifest.sha256, cat.sha256);
@@ -951,9 +961,7 @@ fn write_minimal_gguf_v3(path: &std::path::Path, arch: &str, blocks: u32, embd: 
     std::fs::write(path, buf).unwrap();
 }
 
-async fn read_ws_server_frame(
-    sock: &mut tokio::net::TcpStream,
-) -> std::io::Result<(u8, Vec<u8>)> {
+async fn read_ws_server_frame(sock: &mut tokio::net::TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
     let mut hdr = [0u8; 2];
     sock.read_exact(&mut hdr).await?;
     let opcode = hdr[0] & 0x0F;

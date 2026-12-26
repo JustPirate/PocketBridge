@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
 use crate::error::PocketBridgeError;
+use serde::{Deserialize, Serialize};
 
 /// Hardware and runtime requirements for a plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,10 +141,14 @@ impl PluginManifest {
         Self::validate_id(&self.id)?;
         Self::validate_adapter_id(&self.adapter_id)?;
         if self.name.trim().is_empty() {
-            return Err(PocketBridgeError::PluginError("Plugin name cannot be empty".to_string()));
+            return Err(PocketBridgeError::PluginError(
+                "Plugin name cannot be empty".to_string(),
+            ));
         }
         if self.version.trim().is_empty() {
-            return Err(PocketBridgeError::PluginError("Plugin version cannot be empty".to_string()));
+            return Err(PocketBridgeError::PluginError(
+                "Plugin version cannot be empty".to_string(),
+            ));
         }
         Ok(())
     }

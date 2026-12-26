@@ -1,14 +1,14 @@
 mod common;
 
+use pocketbridge_core::{
+    ChunkResult, ChunkState, ChunkTransformParams, CommitError, FleetCoordinator, FleetManager,
+    FleetWorkQueue, QueueConfig, StaleLeaseEvent, WorkChunk, ADAPTER_ID,
+};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sha2::{Digest, Sha256};
-use pocketbridge_core::{
-    ChunkResult, ChunkState, ChunkTransformParams, CommitError, FleetCoordinator,
-    FleetManager, FleetWorkQueue, QueueConfig, StaleLeaseEvent, WorkChunk, ADAPTER_ID,
-};
 use tokio::sync::Mutex;
 
 // ============================================================================
@@ -174,7 +174,13 @@ async fn test_adversarial_concurrent_churn_monotonic_generations() {
                             let res = ChunkResult {
                                 chunk_id: chunk.chunk_id,
                                 worker_serial: serial.clone(),
-                                output_sha256: format!("{:x}", Sha256::digest(format!("churn_{}_{}", chunk.chunk_id, attempt_id).as_bytes())),
+                                output_sha256: format!(
+                                    "{:x}",
+                                    Sha256::digest(
+                                        format!("churn_{}_{}", chunk.chunk_id, attempt_id)
+                                            .as_bytes()
+                                    )
+                                ),
                                 duration_ms: 10.0,
                                 records_processed: 50,
                                 attempt_id,
@@ -189,7 +195,10 @@ async fn test_adversarial_concurrent_churn_monotonic_generations() {
                             let res = ChunkResult {
                                 chunk_id: chunk.chunk_id,
                                 worker_serial: serial.clone(),
-                                output_sha256: format!("{:x}", Sha256::digest(format!("late_{}", chunk.chunk_id).as_bytes())),
+                                output_sha256: format!(
+                                    "{:x}",
+                                    Sha256::digest(format!("late_{}", chunk.chunk_id).as_bytes())
+                                ),
                                 duration_ms: 60.0,
                                 records_processed: 50,
                                 attempt_id,
@@ -298,8 +307,14 @@ async fn test_adversarial_concurrent_fencing_exclusion() {
     });
 
     let (res_fenced, res_healthy) = tokio::join!(h1, h2);
-    assert!(res_fenced.unwrap().is_none(), "Fenced worker must be strictly denied steals");
-    assert!(res_healthy.unwrap().is_some(), "Healthy worker must be granted steal");
+    assert!(
+        res_fenced.unwrap().is_none(),
+        "Fenced worker must be strictly denied steals"
+    );
+    assert!(
+        res_healthy.unwrap().is_some(),
+        "Healthy worker must be granted steal"
+    );
 }
 
 // ============================================================================
@@ -341,7 +356,10 @@ fn test_adversarial_late_result_across_all_states() {
     let expire_time = Instant::now() + Duration::from_millis(100);
     let events = queue.expire_stale_leases(expire_time).expect("expire 1");
     assert_eq!(events.len(), 1);
-    assert!(matches!(queue.get_state(42), Some(ChunkState::Pending { .. })));
+    assert!(matches!(
+        queue.get_state(42),
+        Some(ChunkState::Pending { .. })
+    ));
 
     let slow_result = ChunkResult {
         chunk_id: 42,
@@ -357,7 +375,14 @@ fn test_adversarial_late_result_across_all_states() {
     // 3. Slow worker submits while state is Pending: must be rejected as ExpiredAttempt
     let err_pending = queue.commit_chunk(42, 1, slow_result.clone());
     assert!(
-        matches!(err_pending, Err(CommitError::ExpiredAttempt { chunk_id: 42, received: 1, .. })),
+        matches!(
+            err_pending,
+            Err(CommitError::ExpiredAttempt {
+                chunk_id: 42,
+                received: 1,
+                ..
+            })
+        ),
         "Submitting on Pending chunk must return ExpiredAttempt, got {:?}",
         err_pending
     );
@@ -412,8 +437,15 @@ fn test_adversarial_late_result_across_all_states() {
 
     // 8. Duplicate submission of winning Attempt 2 is accepted idempotently
     let dup_res = queue.commit_chunk(42, 2, fast_result);
-    assert!(dup_res.is_ok(), "Duplicate commit of active attempt must be accepted idempotently");
-    assert_eq!(queue.completed_count(), 1, "Duplicate commit must not create extra records");
+    assert!(
+        dup_res.is_ok(),
+        "Duplicate commit of active attempt must be accepted idempotently"
+    );
+    assert_eq!(
+        queue.completed_count(),
+        1,
+        "Duplicate commit must not create extra records"
+    );
 }
 
 /// 2.2 End-to-End Coordinator Late Result Arrival Stress Test:
@@ -428,7 +460,9 @@ fn test_adversarial_late_result_across_all_states() {
 /// - The workload completes successfully with 100% data processed by Worker B.
 #[tokio::test]
 async fn test_adversarial_coordinator_late_result_rejection_over_tcp() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g_slow, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -471,13 +505,10 @@ async fn test_adversarial_coordinator_late_result_rejection_over_tcp() {
         ));
     }
 
-    let summary = FleetCoordinator::execute_distributed(
-        &mut fleet,
-        queue,
-        |_done, _total, _msg| {},
-    )
-    .await
-    .expect("execution must succeed despite slow worker timeout");
+    let summary =
+        FleetCoordinator::execute_distributed(&mut fleet, queue, |_done, _total, _msg| {})
+            .await
+            .expect("execution must succeed despite slow worker timeout");
 
     assert_eq!(summary.total_chunks, 1);
     assert_eq!(summary.total_records, 300);
@@ -558,7 +589,11 @@ fn test_adversarial_retry_exhaustion_exact_bounded_iterations() {
     // State invariants after failure
     assert!(queue.is_failed(), "Queue must be marked as failed");
     assert!(!queue.is_complete());
-    assert_eq!(queue.steal_next("any_worker"), None, "No more steals permitted once failed");
+    assert_eq!(
+        queue.steal_next("any_worker"),
+        None,
+        "No more steals permitted once failed"
+    );
 }
 
 /// 3.2 Coordinator Test: Repeated worker failures terminate explicitly without hanging.
@@ -566,7 +601,9 @@ fn test_adversarial_retry_exhaustion_exact_bounded_iterations() {
 /// Asserts coordinator terminates cleanly with JobFailed within < 2 seconds.
 #[tokio::test]
 async fn test_adversarial_coordinator_repeated_failures_bounded_termination() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g1, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -606,9 +643,15 @@ async fn test_adversarial_coordinator_repeated_failures_bounded_termination() {
     )
     .await;
 
-    assert!(result.is_ok(), "Coordinator must not hang, must finish within timeout");
+    assert!(
+        result.is_ok(),
+        "Coordinator must not hang, must finish within timeout"
+    );
     let exec_res = result.unwrap();
-    assert!(exec_res.is_err(), "Execution must fail when all attempts fail");
+    assert!(
+        exec_res.is_err(),
+        "Execution must fail when all attempts fail"
+    );
 
     let err_msg = exec_res.unwrap_err().to_string();
     assert!(
@@ -629,8 +672,12 @@ async fn test_adversarial_coordinator_repeated_failures_bounded_termination() {
 /// Verifies confirmed disconnect fencing vs retry exhaustion.
 #[tokio::test]
 async fn test_adversarial_abrupt_disconnect_loop_exhaustion() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((guard, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((guard, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+        return;
+    };
     let port = guard.local_port;
 
     let mut fleet = FleetManager::new(9876);
@@ -661,7 +708,10 @@ async fn test_adversarial_abrupt_disconnect_loop_exhaustion() {
 
     assert!(result.is_ok(), "Must not hang on abrupt disconnects");
     let exec_res = result.unwrap();
-    assert!(exec_res.is_err(), "Must report failure when worker disconnects and no healthy workers remain");
+    assert!(
+        exec_res.is_err(),
+        "Must report failure when worker disconnects and no healthy workers remain"
+    );
 }
 
 /// 3.4 Adversarial Test: Hung TCP Worker (simulating phone hardware stall/freeze)
@@ -674,7 +724,9 @@ async fn test_adversarial_abrupt_disconnect_loop_exhaustion() {
 /// - Coordinator does NOT hang waiting for hung worker handle to exit.
 #[tokio::test]
 async fn test_adversarial_hung_worker_with_surviving_worker() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (g_hung, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -739,8 +791,12 @@ async fn test_adversarial_hung_worker_with_surviving_worker() {
 /// When the only available worker hangs on TCP socket read, does the coordinator detect it or hang indefinitely?
 #[tokio::test]
 async fn test_adversarial_single_hung_worker_hangs_forever() {
-    let Some(serial) = common::require_device().await else { return; };
-    let Some((guard, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else { return; };
+    let Some(serial) = common::require_device().await else {
+        return;
+    };
+    let Some((guard, _)) = common::connect_phone_worker_or_skip(&serial, 9876).await else {
+        return;
+    };
     let port_hung = guard.local_port;
 
     let mut fleet = FleetManager::new(9876);
@@ -785,18 +841,30 @@ fn test_adversarial_lease_renewal_edge_cases() {
     let now = Instant::now();
 
     // 1. Non-existent chunk
-    assert!(!queue.renew_lease(999, 1, now), "Non-existent chunk cannot be renewed");
+    assert!(
+        !queue.renew_lease(999, 1, now),
+        "Non-existent chunk cannot be renewed"
+    );
 
     // 2. Pending chunk (not yet leased)
-    assert!(!queue.renew_lease(0, 1, now), "Pending chunk cannot be renewed");
+    assert!(
+        !queue.renew_lease(0, 1, now),
+        "Pending chunk cannot be renewed"
+    );
 
     // 3. Active lease renewal with correct attempt
     let (_c, att1) = queue.steal_next("worker_1").unwrap();
     assert_eq!(att1, 1);
-    assert!(queue.renew_lease(0, att1, now), "Active lease must be renewable");
+    assert!(
+        queue.renew_lease(0, att1, now),
+        "Active lease must be renewable"
+    );
 
     // 4. Active lease renewal with stale/wrong attempt
-    assert!(!queue.renew_lease(0, att1 + 99, now), "Stale attempt ID cannot renew lease");
+    assert!(
+        !queue.renew_lease(0, att1 + 99, now),
+        "Stale attempt ID cannot renew lease"
+    );
 
     // 5. Committed chunk renewal
     let res = ChunkResult {
@@ -810,7 +878,10 @@ fn test_adversarial_lease_renewal_edge_cases() {
         ..Default::default()
     };
     queue.commit_chunk(0, att1, res).unwrap();
-    assert!(!queue.renew_lease(0, att1, now), "Committed chunk cannot be renewed");
+    assert!(
+        !queue.renew_lease(0, att1, now),
+        "Committed chunk cannot be renewed"
+    );
 }
 
 /// 3.7 Adversarial Test: Zero-Retry Budget Immediate Failure
@@ -833,11 +904,11 @@ fn test_adversarial_zero_retry_budget_immediate_failure() {
 
     // Expire Attempt 1: with max_retries = 0, must fail immediately without requeue
     let res = queue.expire_stale_leases(Instant::now() + Duration::from_millis(50));
-    assert!(res.is_err(), "Zero-retry queue must fail immediately on first expiration");
+    assert!(
+        res.is_err(),
+        "Zero-retry queue must fail immediately on first expiration"
+    );
     assert!(queue.is_failed());
     assert_eq!(queue.pending_count(), 0);
     assert_eq!(queue.steal_next("worker_2"), None);
 }
-
-
-

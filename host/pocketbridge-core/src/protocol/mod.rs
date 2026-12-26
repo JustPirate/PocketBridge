@@ -13,8 +13,7 @@ pub use messages::{
     JobAcceptedPayload, JobCancelledPayload, JobErrorPayload, JobLimits, JobProgressPayload,
     JobRejectedPayload, JobRequirements, JobStartedPayload, PluginRemovePayload,
     PluginSyncAckPayload, PluginSyncBeginPayload, PluginSyncChunkPayload,
-    PluginSyncCompletePayload, ResultChunkPayload, ResultManifestPayload,
-    RpcControlRequestPayload, RpcControlResponsePayload, RpcTunnelClosePayload,
-    RpcTunnelDataPayload, RpcTunnelOpenRequestPayload, RpcTunnelOpenResponsePayload,
-    SubmitJobPayload,
+    PluginSyncCompletePayload, ResultChunkPayload, ResultManifestPayload, RpcControlRequestPayload,
+    RpcControlResponsePayload, RpcTunnelClosePayload, RpcTunnelDataPayload,
+    RpcTunnelOpenRequestPayload, RpcTunnelOpenResponsePayload, SubmitJobPayload,
 };

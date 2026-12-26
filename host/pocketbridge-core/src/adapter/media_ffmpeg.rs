@@ -64,7 +64,11 @@ impl Default for MediaFfmpegParams {
 
 impl MediaFfmpegParams {
     pub fn effective_dimensions(&self) -> (u32, u32) {
-        let (raw_w, raw_h) = match self.resolution.as_deref().map(str::to_ascii_lowercase).as_deref()
+        let (raw_w, raw_h) = match self
+            .resolution
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
         {
             Some("1080p") => (1920, 1080),
             Some("720p") => (1280, 720),
@@ -86,7 +90,9 @@ impl MediaFfmpegParams {
         self.frame_count.clamp(1, 3600)
     }
 
-    pub fn normalized_codec(&self) -> Result<(&'static str, &'static str, &'static str), PocketBridgeError> {
+    pub fn normalized_codec(
+        &self,
+    ) -> Result<(&'static str, &'static str, &'static str), PocketBridgeError> {
         match self.codec.trim().to_ascii_lowercase().as_str() {
             "h264" | "avc" | "libx264" => Ok(("h264", "libx264", "h264")),
             "hevc" | "h265" | "libx265" => Ok(("hevc", "libx265", "hevc")),
@@ -279,9 +285,9 @@ fn run_ffmpeg_file_input(
 
     cmd.arg("-f").arg(container_fmt).arg(out_file);
 
-    let out = cmd.output().map_err(|e| {
-        PocketBridgeError::AdapterError(format!("Failed to execute ffmpeg: {e}"))
-    })?;
+    let out = cmd
+        .output()
+        .map_err(|e| PocketBridgeError::AdapterError(format!("Failed to execute ffmpeg: {e}")))?;
     if !out.status.success() {
         return Err(PocketBridgeError::AdapterError(format!(
             "ffmpeg transcode failed ({}): {}",
@@ -329,9 +335,9 @@ fn run_ffmpeg_y4m_pipe(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|e| {
-        PocketBridgeError::AdapterError(format!("Failed to spawn ffmpeg: {e}"))
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| PocketBridgeError::AdapterError(format!("Failed to spawn ffmpeg: {e}")))?;
 
     if let Some(mut stdin) = child.stdin.take() {
         let header = format!("YUV4MPEG2 W{width} H{height} F30:1 Ip A0:0 C420jpeg\n");

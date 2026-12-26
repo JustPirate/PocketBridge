@@ -1,10 +1,10 @@
+use crate::error::PocketBridgeError;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Once;
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tracing::{debug, info, warn};
-use crate::error::PocketBridgeError;
 
 pub const DEFAULT_PORT: u16 = 9876;
 
@@ -104,22 +104,24 @@ impl AdbTransport {
     /// Check if ADB is installed and return list of attached devices.
     /// Check if ADB is installed and return list of attached devices.
     pub async fn list_devices(&self) -> Result<Vec<String>, PocketBridgeError> {
-        let output = match Command::new("adb")
-            .args(["devices", "-l"])
-            .output()
-            .await
-        {
+        let output = match Command::new("adb").args(["devices", "-l"]).output().await {
             Ok(o) => o,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 warn!("ADB binary not found on PATH; 0 devices discovered");
                 return Ok(Vec::new());
             }
-            Err(e) => return Err(PocketBridgeError::AdbError(format!("Failed to execute adb: {e}"))),
+            Err(e) => {
+                return Err(PocketBridgeError::AdbError(format!(
+                    "Failed to execute adb: {e}"
+                )))
+            }
         };
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(PocketBridgeError::AdbError(format!("adb devices failed: {stderr}")));
+            return Err(PocketBridgeError::AdbError(format!(
+                "adb devices failed: {stderr}"
+            )));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -211,7 +213,10 @@ impl AdbTransport {
     /// Run `adb -s <serial> forward tcp:<port> tcp:<port>`
     pub async fn setup_forwarding(&self) -> Result<(), PocketBridgeError> {
         let serial = self.resolve_target_device().await?;
-        debug!("Configuring ADB port forwarding on port {} for device {}", self.port, serial);
+        debug!(
+            "Configuring ADB port forwarding on port {} for device {}",
+            self.port, serial
+        );
         let output = Command::new("adb")
             .args([
                 "-s",
@@ -222,7 +227,9 @@ impl AdbTransport {
             ])
             .output()
             .await
-            .map_err(|e| PocketBridgeError::AdbError(format!("Failed to execute adb forward: {e}")))?;
+            .map_err(|e| {
+                PocketBridgeError::AdbError(format!("Failed to execute adb forward: {e}"))
+            })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -230,7 +237,10 @@ impl AdbTransport {
                 "adb forward failed for device {serial}: {stderr}"
             )));
         }
-        info!("ADB forwarding established: 127.0.0.1:{} -> device[{}]:{}", self.port, serial, self.port);
+        info!(
+            "ADB forwarding established: 127.0.0.1:{} -> device[{}]:{}",
+            self.port, serial, self.port
+        );
         Ok(())
     }
 
@@ -242,10 +252,9 @@ impl AdbTransport {
         }
         cmd.args(["forward", "--remove", &format!("tcp:{}", self.port)]);
 
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| PocketBridgeError::AdbError(format!("Failed to remove adb forward: {e}")))?;
+        let output = cmd.output().await.map_err(|e| {
+            PocketBridgeError::AdbError(format!("Failed to remove adb forward: {e}"))
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -272,7 +281,9 @@ impl AdbTransport {
             .args(["-s", &serial, "shell", "getprop"])
             .output()
             .await
-            .map_err(|e| PocketBridgeError::AdbError(format!("adb -s {serial} shell getprop failed: {e}")))?;
+            .map_err(|e| {
+                PocketBridgeError::AdbError(format!("adb -s {serial} shell getprop failed: {e}"))
+            })?;
 
         let mut props = HashMap::new();
         if output.status.success() {
@@ -343,11 +354,17 @@ impl AdbTransport {
             .args(["-s", &serial, "shell", "cat /proc/meminfo"])
             .output()
             .await
-            .map_err(|e| PocketBridgeError::AdbError(format!("Failed to query /proc/meminfo for device {serial}: {e}")))?;
+            .map_err(|e| {
+                PocketBridgeError::AdbError(format!(
+                    "Failed to query /proc/meminfo for device {serial}: {e}"
+                ))
+            })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(PocketBridgeError::AdbError(format!("cat /proc/meminfo failed for device {serial}: {stderr}")));
+            return Err(PocketBridgeError::AdbError(format!(
+                "cat /proc/meminfo failed for device {serial}: {stderr}"
+            )));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -386,11 +403,17 @@ impl AdbTransport {
             .args(["-s", &serial, "shell", "dumpsys battery"])
             .output()
             .await
-            .map_err(|e| PocketBridgeError::AdbError(format!("Failed to query dumpsys battery for device {serial}: {e}")))?;
+            .map_err(|e| {
+                PocketBridgeError::AdbError(format!(
+                    "Failed to query dumpsys battery for device {serial}: {e}"
+                ))
+            })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(PocketBridgeError::AdbError(format!("dumpsys battery failed for device {serial}: {stderr}")));
+            return Err(PocketBridgeError::AdbError(format!(
+                "dumpsys battery failed for device {serial}: {stderr}"
+            )));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -476,7 +499,10 @@ mod tests {
         let devs: Vec<String> = vec![];
         let res = AdbTransport::select_target_device(&devs, None, None);
         assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("No connected ADB devices found"));
+        assert!(res
+            .unwrap_err()
+            .to_string()
+            .contains("No connected ADB devices found"));
     }
 
     #[test]
@@ -491,7 +517,10 @@ mod tests {
         let devs = vec!["DEV_A".to_string(), "DEV_B".to_string()];
         let res = AdbTransport::select_target_device(&devs, None, None);
         assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("Ambiguous ADB target"));
+        assert!(res
+            .unwrap_err()
+            .to_string()
+            .contains("Ambiguous ADB target"));
     }
 
     #[test]
@@ -513,18 +542,27 @@ mod tests {
         let devs = vec!["DEV_A".to_string()];
         let res = AdbTransport::select_target_device(&devs, Some("UNKNOWN_DEV"), None);
         assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("Target ADB device 'UNKNOWN_DEV' is disconnected"));
+        assert!(res
+            .unwrap_err()
+            .to_string()
+            .contains("Target ADB device 'UNKNOWN_DEV' is disconnected"));
     }
 
     #[tokio::test]
     async fn test_real_adb_list_devices_truthful_offline() {
         let transport = AdbTransport::default();
         let devices = transport.list_devices().await;
-        assert!(devices.is_ok(), "list_devices should succeed or return empty list when adb is not running");
+        assert!(
+            devices.is_ok(),
+            "list_devices should succeed or return empty list when adb is not running"
+        );
         if devices.unwrap().is_empty() {
             let res = transport.resolve_target_device().await;
             assert!(res.is_err());
-            assert!(res.unwrap_err().to_string().contains("No connected ADB devices found"));
+            assert!(res
+                .unwrap_err()
+                .to_string()
+                .contains("No connected ADB devices found"));
         }
     }
 

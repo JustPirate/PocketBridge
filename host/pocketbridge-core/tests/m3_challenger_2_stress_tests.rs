@@ -21,9 +21,9 @@
 
 mod common;
 
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sha2::{Digest, Sha256};
 
 use pocketbridge_core::adapter::{
     execute_analytics, execute_chunk_transform, execute_image_batch, AdapterRegistry,
@@ -33,8 +33,8 @@ use pocketbridge_core::adapter::{
 use pocketbridge_core::fleet::{
     aggregate_chunk_transform_results, aggregate_data_analytics_results,
     aggregate_image_batch_results, partition_workload_chunks, ChunkResult, CommitError,
-    FleetCoordinator, FleetManager, FleetWorkQueue, PartitionError,
-    WorkChunk, WorkerThroughputStats, DEFAULT_HOST_SERIAL, PRNG_MULTIPLIER,
+    FleetCoordinator, FleetManager, FleetWorkQueue, PartitionError, WorkChunk,
+    WorkerThroughputStats, DEFAULT_HOST_SERIAL, PRNG_MULTIPLIER,
 };
 use tokio::sync::Mutex;
 
@@ -62,7 +62,9 @@ fn challenge_partition_edge_k1_n1_all_adapters() {
     assert_eq!(p0.seed, 0xABCD_1234);
     assert_eq!(p0.rounds, 8);
 
-    let out = registry.execute_local(ADAPTER_ID, &chunks[0].parameters).unwrap();
+    let out = registry
+        .execute_local(ADAPTER_ID, &chunks[0].parameters)
+        .unwrap();
     let res = ChunkResult {
         chunk_id: 0,
         worker_serial: "worker1".to_string(),
@@ -95,7 +97,9 @@ fn challenge_partition_edge_k1_n1_all_adapters() {
     assert_eq!(ip0.start_image_index, 0);
     assert_eq!(ip0.image_count, 1);
 
-    let out = registry.execute_local(IMAGE_BATCH_ADAPTER_ID, &chunks[0].parameters).unwrap();
+    let out = registry
+        .execute_local(IMAGE_BATCH_ADAPTER_ID, &chunks[0].parameters)
+        .unwrap();
     let res = ChunkResult {
         chunk_id: 0,
         worker_serial: "worker1".to_string(),
@@ -116,7 +120,12 @@ fn challenge_partition_edge_k1_n1_all_adapters() {
         start_image_index: 42,
         ..img_params.clone()
     };
-    let chunks_nz = partition_workload_chunks(IMAGE_BATCH_ADAPTER_ID, &serde_json::to_value(&img_nonzero).unwrap(), 1).unwrap();
+    let chunks_nz = partition_workload_chunks(
+        IMAGE_BATCH_ADAPTER_ID,
+        &serde_json::to_value(&img_nonzero).unwrap(),
+        1,
+    )
+    .unwrap();
     let ip_nz: ImageBatchParams = serde_json::from_value(chunks_nz[0].parameters.clone()).unwrap();
     assert_eq!(ip_nz.start_image_index, 42);
 
@@ -136,7 +145,9 @@ fn challenge_partition_edge_k1_n1_all_adapters() {
     assert_eq!(dp0.start_index, 0);
     assert_eq!(dp0.record_count, 1);
 
-    let out = registry.execute_local(DATA_ANALYTICS_ADAPTER_ID, &chunks[0].parameters).unwrap();
+    let out = registry
+        .execute_local(DATA_ANALYTICS_ADAPTER_ID, &chunks[0].parameters)
+        .unwrap();
     let res = ChunkResult {
         chunk_id: 0,
         worker_serial: "worker1".to_string(),
@@ -159,8 +170,14 @@ fn challenge_partition_edge_k1_n1_all_adapters() {
         start_index: 999,
         ..da_params.clone()
     };
-    let da_chunks_nz = partition_workload_chunks(DATA_ANALYTICS_ADAPTER_ID, &serde_json::to_value(&da_nonzero).unwrap(), 1).unwrap();
-    let dp_nz: DataAnalyticsParams = serde_json::from_value(da_chunks_nz[0].parameters.clone()).unwrap();
+    let da_chunks_nz = partition_workload_chunks(
+        DATA_ANALYTICS_ADAPTER_ID,
+        &serde_json::to_value(&da_nonzero).unwrap(),
+        1,
+    )
+    .unwrap();
+    let dp_nz: DataAnalyticsParams =
+        serde_json::from_value(da_chunks_nz[0].parameters.clone()).unwrap();
     assert_eq!(dp_nz.start_index, 999);
 }
 
@@ -213,13 +230,9 @@ fn challenge_partition_prime_and_composite_k_invariants() {
     // Prime K: 7, 11, 13, 23, 29, 31; Composite: 24
     let k_values = [7, 11, 13, 23, 24, 29, 31];
     let n_values = [
-        37u64,     // prime N
-        100,
-        101,       // prime N
-        240,
-        1_000,
-        1_001,
-        10_007,    // prime N
+        37u64, // prime N
+        100, 101, // prime N
+        240, 1_000, 1_001, 10_007, // prime N
         50_000,
     ];
 
@@ -262,7 +275,8 @@ fn challenge_partition_prime_and_composite_k_invariants() {
 
                 let p: ChunkTransformParams = serde_json::from_value(c.parameters.clone()).unwrap();
                 assert_eq!(p.record_count, expected_size as u32);
-                let expected_seed = 0x9876_5432u64.wrapping_add(running_offset.wrapping_mul(PRNG_MULTIPLIER));
+                let expected_seed =
+                    0x9876_5432u64.wrapping_add(running_offset.wrapping_mul(PRNG_MULTIPLIER));
                 assert_eq!(p.seed, expected_seed);
 
                 running_offset += c.records_count;
@@ -287,7 +301,9 @@ fn challenge_partition_prime_k_full_roundtrip_parity_all_adapters() {
     assert_eq!(chunks.len(), 13);
     let mut results = Vec::new();
     for c in &chunks {
-        let out = registry.execute_local(&c.adapter_id, &c.parameters).unwrap();
+        let out = registry
+            .execute_local(&c.adapter_id, &c.parameters)
+            .unwrap();
         results.push(ChunkResult {
             chunk_id: c.chunk_id,
             worker_serial: "w1".to_string(),
@@ -302,7 +318,10 @@ fn challenge_partition_prime_k_full_roundtrip_parity_all_adapters() {
     }
     let agg_sha = aggregate_chunk_transform_results(&results, &chunks, &ct_global).unwrap();
     let ref_out = execute_chunk_transform(&ct_global);
-    assert_eq!(agg_sha, ref_out.output_sha256, "chunk_transform prime K=13 bit-for-bit parity mismatch");
+    assert_eq!(
+        agg_sha, ref_out.output_sha256,
+        "chunk_transform prime K=13 bit-for-bit parity mismatch"
+    );
 
     // 2. image_batch.v1 with prime K=7, N=35
     let img_global = ImageBatchParams {
@@ -318,7 +337,9 @@ fn challenge_partition_prime_k_full_roundtrip_parity_all_adapters() {
     assert_eq!(chunks.len(), 7);
     let mut results = Vec::new();
     for c in &chunks {
-        let out = registry.execute_local(&c.adapter_id, &c.parameters).unwrap();
+        let out = registry
+            .execute_local(&c.adapter_id, &c.parameters)
+            .unwrap();
         results.push(ChunkResult {
             chunk_id: c.chunk_id,
             worker_serial: "w1".to_string(),
@@ -333,7 +354,10 @@ fn challenge_partition_prime_k_full_roundtrip_parity_all_adapters() {
     }
     let agg_sha = aggregate_image_batch_results(&results, &chunks, &img_global).unwrap();
     let (ref_sha, _) = execute_image_batch(&img_global);
-    assert_eq!(agg_sha, ref_sha, "image_batch prime K=7 bit-for-bit parity mismatch");
+    assert_eq!(
+        agg_sha, ref_sha,
+        "image_batch prime K=7 bit-for-bit parity mismatch"
+    );
 
     // 3. data_analytics.v1 with prime K=11, N=550
     let da_global = DataAnalyticsParams {
@@ -348,7 +372,9 @@ fn challenge_partition_prime_k_full_roundtrip_parity_all_adapters() {
     assert_eq!(chunks.len(), 11);
     let mut results = Vec::new();
     for c in &chunks {
-        let out = registry.execute_local(&c.adapter_id, &c.parameters).unwrap();
+        let out = registry
+            .execute_local(&c.adapter_id, &c.parameters)
+            .unwrap();
         results.push(ChunkResult {
             chunk_id: c.chunk_id,
             worker_serial: "w1".to_string(),
@@ -361,11 +387,15 @@ fn challenge_partition_prime_k_full_roundtrip_parity_all_adapters() {
             metadata: out.metadata,
         });
     }
-    let (agg_sha, passed, xor) = aggregate_data_analytics_results(&results, &chunks, &da_global).unwrap();
+    let (agg_sha, passed, xor) =
+        aggregate_data_analytics_results(&results, &chunks, &da_global).unwrap();
     let (ref_sha, ref_p, ref_x) = execute_analytics(&da_global);
     assert_eq!(passed, ref_p);
     assert_eq!(xor, ref_x);
-    assert_eq!(agg_sha, ref_sha, "data_analytics prime K=11 bit-for-bit parity mismatch");
+    assert_eq!(
+        agg_sha, ref_sha,
+        "data_analytics prime K=11 bit-for-bit parity mismatch"
+    );
 }
 
 #[test]
@@ -422,7 +452,12 @@ fn challenge_partition_error_handling_matrix() {
             available: 10
         }
     );
-    let k100_n1 = partition_workload_chunks(ADAPTER_ID, &serde_json::json!({"record_count": 1, "rounds": 1, "seed": 1}), 100).unwrap_err();
+    let k100_n1 = partition_workload_chunks(
+        ADAPTER_ID,
+        &serde_json::json!({"record_count": 1, "rounds": 1, "seed": 1}),
+        100,
+    )
+    .unwrap_err();
     assert_eq!(
         k100_n1,
         PartitionError::ChunkCountExceedsWorkload {
@@ -432,7 +467,13 @@ fn challenge_partition_error_handling_matrix() {
     );
 
     // 4. Unknown adapter strings
-    for bad_adapter in &["", "unknown", "chunk_transform.v2", "image_batch.v0", "llm_split"] {
+    for bad_adapter in &[
+        "",
+        "unknown",
+        "chunk_transform.v2",
+        "image_batch.v0",
+        "llm_split",
+    ] {
         assert_eq!(
             partition_workload_chunks(bad_adapter, &valid_ct, 2).unwrap_err(),
             PartitionError::UnknownAdapter(bad_adapter.to_string())
@@ -460,7 +501,8 @@ fn challenge_partition_error_handling_matrix() {
 
     // Serde positional sequence: [1, 2, 3] parses as record_count=1, rounds=2, seed=3.
     // Partitioning with K=2 then fails with ChunkCountExceedsWorkload(requested=2, available=1).
-    let tuple_err = partition_workload_chunks(ADAPTER_ID, &serde_json::json!([1, 2, 3]), 2).unwrap_err();
+    let tuple_err =
+        partition_workload_chunks(ADAPTER_ID, &serde_json::json!([1, 2, 3]), 2).unwrap_err();
     assert_eq!(
         tuple_err,
         PartitionError::ChunkCountExceedsWorkload {
@@ -626,7 +668,9 @@ fn challenge_ema_zero_and_extreme_duration_resilience() {
 
 #[tokio::test]
 async fn challenge_fleet_three_node_real_time_ema_proportionality() {
-    let Some(devices) = common::require_device_fleet(2).await else { return; };
+    let Some(devices) = common::require_device_fleet(2).await else {
+        return;
+    };
     let (guard_s25, _) = match common::connect_phone_worker_or_skip(&devices[0], 9876).await {
         Some(g) => g,
         None => return,
@@ -657,9 +701,10 @@ async fn challenge_fleet_three_node_real_time_ema_proportionality() {
         }
     }
 
-    let summary = FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
-        .await
-        .expect("Distributed execution should succeed");
+    let summary =
+        FleetCoordinator::execute_distributed_with_host(&mut fleet, queue, true, |_d, _t, _m| {})
+            .await
+            .expect("Distributed execution should succeed");
 
     // All three nodes must be present in worker_stats
     assert!(summary.worker_stats.contains_key(DEFAULT_HOST_SERIAL));
@@ -679,19 +724,23 @@ async fn challenge_fleet_three_node_real_time_ema_proportionality() {
     assert!(
         host_stats.ema_chunks_per_sec > s25_stats.ema_chunks_per_sec,
         "Host CPU throughput ({:.2}) must exceed S25 Ultra ({:.2})",
-        host_stats.ema_chunks_per_sec, s25_stats.ema_chunks_per_sec
+        host_stats.ema_chunks_per_sec,
+        s25_stats.ema_chunks_per_sec
     );
 
     // S25 Ultra (8ms delay) must have higher completion rate than S20 FE (35ms delay)
     assert!(
         s25_stats.ema_chunks_per_sec > s20_stats.ema_chunks_per_sec,
         "S25 Ultra throughput ({:.2}) must exceed S20 FE ({:.2})",
-        s25_stats.ema_chunks_per_sec, s20_stats.ema_chunks_per_sec
+        s25_stats.ema_chunks_per_sec,
+        s20_stats.ema_chunks_per_sec
     );
 
     // Verify SHA-256 bit-for-bit parity against reference execution
     let ref_out = execute_chunk_transform(&global_params);
-    let agg = aggregate_chunk_transform_results(&summary.chunk_details, &work_chunks, &global_params).unwrap();
+    let agg =
+        aggregate_chunk_transform_results(&summary.chunk_details, &work_chunks, &global_params)
+            .unwrap();
     assert_eq!(agg, ref_out.output_sha256);
 }
 
@@ -722,7 +771,12 @@ fn challenge_straggler_stealing_speed_hierarchy_enforcement() {
         s_stats.update(100.0, 1000, 8000, 0.3);
 
         // Commit probe chunk 99 for fast
-        let probe_chunk_99 = WorkChunk::new(99, ADAPTER_ID, serde_json::json!({ "record_count": 1000 }), 1000);
+        let probe_chunk_99 = WorkChunk::new(
+            99,
+            ADAPTER_ID,
+            serde_json::json!({ "record_count": 1000 }),
+            1000,
+        );
         queue.push_chunk(probe_chunk_99);
         let (_, att) = queue.steal_next("worker_fast").unwrap();
         let res = ChunkResult {
@@ -739,7 +793,12 @@ fn challenge_straggler_stealing_speed_hierarchy_enforcement() {
         queue.commit_chunk(99, att, res).unwrap();
 
         // Commit chunk 98 for slow
-        let probe_chunk_98 = WorkChunk::new(98, ADAPTER_ID, serde_json::json!({ "record_count": 1000 }), 1000);
+        let probe_chunk_98 = WorkChunk::new(
+            98,
+            ADAPTER_ID,
+            serde_json::json!({ "record_count": 1000 }),
+            1000,
+        );
         queue.push_chunk(probe_chunk_98);
         let (_, att) = queue.steal_next("worker_slow").unwrap();
         let res = ChunkResult {
@@ -775,7 +834,10 @@ fn challenge_straggler_stealing_speed_hierarchy_enforcement() {
     assert_eq!(queue.find_straggler_chunk("worker_fast", future), Some(0));
 
     // 4. Host CPU worker (DEFAULT_HOST_SERIAL): always eligible to steal straggler!
-    assert_eq!(queue.find_straggler_chunk(DEFAULT_HOST_SERIAL, future), Some(0));
+    assert_eq!(
+        queue.find_straggler_chunk(DEFAULT_HOST_SERIAL, future),
+        Some(0)
+    );
 }
 
 #[test]
@@ -796,7 +858,10 @@ fn challenge_speculative_stealing_superseded_attempt_idempotence() {
     // Time advances past straggler tail threshold (150ms)
     // Fast host CPU steals chunk 0 opportunistically as attempt 2
     let future = Instant::now() + Duration::from_millis(150);
-    assert_eq!(queue.find_straggler_chunk(DEFAULT_HOST_SERIAL, future), Some(0));
+    assert_eq!(
+        queue.find_straggler_chunk(DEFAULT_HOST_SERIAL, future),
+        Some(0)
+    );
 
     // Host steals next
     // Note: pending queue is empty, so steal_next activates find_straggler_chunk

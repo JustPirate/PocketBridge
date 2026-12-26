@@ -1,6 +1,4 @@
-use pocketbridge_core::{
-    CostModel, DeviceProfile, ExecutionTarget, Scheduler, SchedulerConfig,
-};
+use pocketbridge_core::{CostModel, DeviceProfile, ExecutionTarget, Scheduler, SchedulerConfig};
 
 async fn base_worker_profile() -> DeviceProfile {
     let mut profile = pocketbridge_core::profiler::collect_host_profile()

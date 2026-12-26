@@ -1,6 +1,6 @@
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use crate::error::PocketBridgeError;
 use super::envelope::Envelope;
+use crate::error::PocketBridgeError;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Maximum envelope JSON size: 4 MB (envelopes are small metadata).
 pub const MAX_ENVELOPE_SIZE: u32 = 4 * 1024 * 1024;
@@ -49,7 +49,9 @@ pub async fn write_raw_stream<W: AsyncWrite + Unpin>(
     writer: &mut W,
     total_bytes: usize,
 ) -> Result<(), PocketBridgeError> {
-    write_raw_stream_digest(writer, total_bytes).await.map(|_| ())
+    write_raw_stream_digest(writer, total_bytes)
+        .await
+        .map(|_| ())
 }
 
 /// Stream raw bytes through a writer in chunks while calculating the SHA-256 digest on the fly.
@@ -79,7 +81,9 @@ pub async fn drain_raw_stream<R: AsyncRead + Unpin>(
     reader: &mut R,
     total_bytes: usize,
 ) -> Result<(), PocketBridgeError> {
-    drain_raw_stream_digest(reader, total_bytes).await.map(|_| ())
+    drain_raw_stream_digest(reader, total_bytes)
+        .await
+        .map(|_| ())
 }
 
 /// Stream and verify exact number of raw bytes while calculating the SHA-256 digest on the fly.
@@ -102,4 +106,3 @@ pub async fn drain_raw_stream_digest<R: AsyncRead + Unpin>(
     let digest = hasher.finalize();
     Ok(format!("{:x}", digest))
 }
-

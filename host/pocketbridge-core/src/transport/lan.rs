@@ -115,7 +115,10 @@ impl LanTransport {
     }
 
     /// Connect to a `host:port` string over TCP with timeout.
-    pub async fn connect_addr(addr: &str, timeout: Duration) -> Result<TcpStream, PocketBridgeError> {
+    pub async fn connect_addr(
+        addr: &str,
+        timeout: Duration,
+    ) -> Result<TcpStream, PocketBridgeError> {
         debug!("Connecting to LAN PocketBridge worker at {addr}...");
         let stream = tokio::time::timeout(timeout, TcpStream::connect(addr))
             .await
@@ -131,7 +134,9 @@ impl LanTransport {
     }
 
     /// Discover `_pocketbridge._tcp.local.` services on the LAN via mDNS/DNS-SD multicast (`224.0.0.251:5353`).
-    pub async fn discover(timeout: Duration) -> Result<Vec<LanDiscoveredDevice>, PocketBridgeError> {
+    pub async fn discover(
+        timeout: Duration,
+    ) -> Result<Vec<LanDiscoveredDevice>, PocketBridgeError> {
         let target = SocketAddr::new(IpAddr::V4(MDNS_MULTICAST_V4), MDNS_PORT);
         Self::discover_on_target(target, timeout).await
     }
@@ -336,7 +341,8 @@ impl LanTransport {
                 }
                 // SRV (33)
                 33 if rdlength >= 6 => {
-                    let port = u16::from_be_bytes([packet[rdata_start + 4], packet[rdata_start + 5]]);
+                    let port =
+                        u16::from_be_bytes([packet[rdata_start + 4], packet[rdata_start + 5]]);
                     if let Some((target, _)) = decode_dns_name(packet, rdata_start + 6) {
                         srv_records.insert(name.to_ascii_lowercase(), (port, target));
                     }
@@ -361,9 +367,7 @@ impl LanTransport {
                     let mut raw = [0u8; 16];
                     raw.copy_from_slice(&packet[rdata_start..rdata_end]);
                     let ip = IpAddr::V6(std::net::Ipv6Addr::from(raw));
-                    a_records
-                        .entry(name.to_ascii_lowercase())
-                        .or_insert(ip);
+                    a_records.entry(name.to_ascii_lowercase()).or_insert(ip);
                 }
                 _ => {}
             }

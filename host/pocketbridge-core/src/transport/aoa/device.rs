@@ -1,12 +1,12 @@
-use std::time::Duration;
 use rusb::{Device, DeviceDescriptor, Direction, TransferType, UsbContext};
+use std::time::Duration;
 use tracing::info;
 
-use crate::error::PocketBridgeError;
 use super::{
-    GOOGLE_VID, AOA_PID_ACCESSORY, AOA_PID_ACCESSORY_ADB, AOA_PID_ACCESSORY_AUDIO,
-    AOA_PID_ACCESSORY_AUDIO_ADB, AOA_PID_AUDIO, AOA_PID_AUDIO_ADB,
+    AOA_PID_ACCESSORY, AOA_PID_ACCESSORY_ADB, AOA_PID_ACCESSORY_AUDIO, AOA_PID_ACCESSORY_AUDIO_ADB,
+    AOA_PID_AUDIO, AOA_PID_AUDIO_ADB, GOOGLE_VID,
 };
+use crate::error::PocketBridgeError;
 
 /// Known Android device vendor IDs (OEMs)
 pub const KNOWN_ANDROID_VIDS: &[u16] = &[
@@ -76,9 +76,9 @@ pub fn check_device_available<T: UsbContext>(context: &T) -> bool {
 
 /// List all candidate Android and active AOA devices found on the USB bus.
 pub fn list_devices<T: UsbContext>(context: &T) -> Result<Vec<AoaDeviceInfo>, PocketBridgeError> {
-    let devices = context
-        .devices()
-        .map_err(|e| PocketBridgeError::ConnectionFailed(format!("Failed to enumerate USB devices: {e}")))?;
+    let devices = context.devices().map_err(|e| {
+        PocketBridgeError::ConnectionFailed(format!("Failed to enumerate USB devices: {e}"))
+    })?;
 
     let mut list = Vec::new();
     for dev in devices.iter() {
@@ -86,7 +86,8 @@ pub fn list_devices<T: UsbContext>(context: &T) -> Result<Vec<AoaDeviceInfo>, Po
             let vid = desc.vendor_id();
             let pid = desc.product_id();
             let is_accessory = vid == GOOGLE_VID && is_aoa_pid(pid);
-            let is_candidate = KNOWN_ANDROID_VIDS.contains(&vid) || is_accessory || is_adb_device(&dev);
+            let is_candidate =
+                KNOWN_ANDROID_VIDS.contains(&vid) || is_accessory || is_adb_device(&dev);
 
             if is_candidate {
                 let mut mfg = None;
@@ -104,7 +105,8 @@ pub fn list_devices<T: UsbContext>(context: &T) -> Result<Vec<AoaDeviceInfo>, Po
                                 prod = handle.read_product_string(lang, &desc, timeout).ok();
                             }
                             if desc.serial_number_string_index().is_some() {
-                                serial = handle.read_serial_number_string(lang, &desc, timeout).ok();
+                                serial =
+                                    handle.read_serial_number_string(lang, &desc, timeout).ok();
                             }
                         }
                     }
@@ -128,7 +130,10 @@ pub fn list_devices<T: UsbContext>(context: &T) -> Result<Vec<AoaDeviceInfo>, Po
 
 /// Check if a USB device exposes an ADB interface (class 0xFF, subclass 0x42, protocol 0x01).
 pub fn is_adb_device<T: UsbContext>(device: &Device<T>) -> bool {
-    if let Ok(config) = device.active_config_descriptor().or_else(|_| device.config_descriptor(0)) {
+    if let Ok(config) = device
+        .active_config_descriptor()
+        .or_else(|_| device.config_descriptor(0))
+    {
         for iface in config.interfaces() {
             for desc in iface.descriptors() {
                 if desc.class_code() == 0xFF
@@ -170,9 +175,9 @@ pub fn find_active_accessory<T: UsbContext>(
     context: &T,
     target_serial: Option<&str>,
 ) -> Result<Option<(Device<T>, DeviceDescriptor)>, PocketBridgeError> {
-    let devices = context
-        .devices()
-        .map_err(|e| PocketBridgeError::ConnectionFailed(format!("Failed to enumerate USB devices: {e}")))?;
+    let devices = context.devices().map_err(|e| {
+        PocketBridgeError::ConnectionFailed(format!("Failed to enumerate USB devices: {e}"))
+    })?;
 
     for dev in devices.iter() {
         if let Ok(desc) = dev.device_descriptor() {
@@ -194,9 +199,9 @@ pub fn find_candidate_device<T: UsbContext>(
     context: &T,
     target_serial: Option<&str>,
 ) -> Result<Option<(Device<T>, DeviceDescriptor)>, PocketBridgeError> {
-    let devices = context
-        .devices()
-        .map_err(|e| PocketBridgeError::ConnectionFailed(format!("Failed to enumerate USB devices: {e}")))?;
+    let devices = context.devices().map_err(|e| {
+        PocketBridgeError::ConnectionFailed(format!("Failed to enumerate USB devices: {e}"))
+    })?;
 
     for dev in devices.iter() {
         if let Ok(desc) = dev.device_descriptor() {
@@ -269,7 +274,9 @@ pub fn find_interface_0_endpoints<T: UsbContext>(
         .active_config_descriptor()
         .or_else(|_| device.config_descriptor(0))
         .map_err(|e| {
-            PocketBridgeError::ConnectionFailed(format!("Failed to retrieve active USB config descriptor: {e}"))
+            PocketBridgeError::ConnectionFailed(format!(
+                "Failed to retrieve active USB config descriptor: {e}"
+            ))
         })?;
 
     for interface in config_desc.interfaces() {

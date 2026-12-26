@@ -10,11 +10,11 @@
 //! - On-device PocketBridge binary and runtime library verification in `/data/local/tmp/pocketbridge`
 //! - Clean dynamic multi-device fleet gating verification
 
-use tokio::process::Command;
 use pocketbridge_core::transport::AdbTransport;
+use tokio::process::Command;
 
 mod common;
-use common::{require_s25_ultra, require_device_fleet, AdbForwardGuard};
+use common::{require_device_fleet, require_s25_ultra, AdbForwardGuard};
 
 #[tokio::test]
 async fn test_live_s25_ultra_detection() {
@@ -23,8 +23,14 @@ async fn test_live_s25_ultra_detection() {
     };
 
     let adb = AdbTransport::with_device(9876, &serial);
-    let resolved_serial = adb.check_device().await.expect("ADB device resolution failed");
-    assert_eq!(resolved_serial, serial, "Resolved device serial must match connected target");
+    let resolved_serial = adb
+        .check_device()
+        .await
+        .expect("ADB device resolution failed");
+    assert_eq!(
+        resolved_serial, serial,
+        "Resolved device serial must match connected target"
+    );
 }
 
 #[tokio::test]

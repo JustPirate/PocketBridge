@@ -1,6 +1,3 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-use crate::error::PocketBridgeError;
 use super::ai_whisper::AiWhisperAdapter;
 use super::browser_cdp::BrowserCdpAdapter;
 use super::chunk_adapter::ChunkTransformAdapter;
@@ -11,8 +8,11 @@ use super::media_ffmpeg::MediaFfmpegAdapter;
 use super::phone_cluster::PhoneClusterAdapter;
 use super::rendering::DistributedRenderingAdapter;
 use super::traits::{AdapterExecutionResult, WorkloadAdapter};
+use crate::error::PocketBridgeError;
 use crate::plugin::dynamic_adapter::DynamicPluginAdapter;
 use crate::plugin::manager::PluginManager;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Central registry managing all registered task adapters.
 #[derive(Clone)]
@@ -76,7 +76,8 @@ impl AdapterRegistry {
     }
 
     pub fn register(&mut self, adapter: Arc<dyn WorkloadAdapter>) {
-        self.adapters.insert(adapter.adapter_id().to_string(), adapter);
+        self.adapters
+            .insert(adapter.adapter_id().to_string(), adapter);
     }
 
     pub fn get(&self, adapter_id: &str) -> Option<Arc<dyn WorkloadAdapter>> {
@@ -84,14 +85,23 @@ impl AdapterRegistry {
     }
 
     pub fn list_adapters(&self) -> Vec<(&str, &str)> {
-        let mut list: Vec<_> = self.adapters.values().map(|a| (a.adapter_id(), a.description())).collect();
+        let mut list: Vec<_> = self
+            .adapters
+            .values()
+            .map(|a| (a.adapter_id(), a.description()))
+            .collect();
         list.sort_by_key(|(id, _)| *id);
         list
     }
 
-    pub fn execute_local(&self, adapter_id: &str, params: &serde_json::Value) -> Result<AdapterExecutionResult, PocketBridgeError> {
-        let adapter = self.get(adapter_id)
-            .ok_or_else(|| PocketBridgeError::AdapterError(format!("Adapter not found: {adapter_id}")))?;
+    pub fn execute_local(
+        &self,
+        adapter_id: &str,
+        params: &serde_json::Value,
+    ) -> Result<AdapterExecutionResult, PocketBridgeError> {
+        let adapter = self.get(adapter_id).ok_or_else(|| {
+            PocketBridgeError::AdapterError(format!("Adapter not found: {adapter_id}"))
+        })?;
         adapter.validate_params(params)?;
         adapter.execute_local(params)
     }

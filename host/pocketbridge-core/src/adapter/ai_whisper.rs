@@ -73,8 +73,9 @@ impl WorkloadAdapter for AiWhisperAdapter {
     }
 
     fn validate_params(&self, params: &serde_json::Value) -> Result<(), PocketBridgeError> {
-        let parsed: AiWhisperParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid AiWhisperParams: {e}")))?;
+        let parsed: AiWhisperParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid AiWhisperParams: {e}"))
+        })?;
 
         if parsed.sample_rate < 8_000 || parsed.sample_rate > 48_000 {
             return Err(PocketBridgeError::AdapterError(format!(
@@ -105,8 +106,9 @@ impl WorkloadAdapter for AiWhisperAdapter {
         &self,
         params: &serde_json::Value,
     ) -> Result<(usize, usize), PocketBridgeError> {
-        let parsed: AiWhisperParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid AiWhisperParams: {e}")))?;
+        let parsed: AiWhisperParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid AiWhisperParams: {e}"))
+        })?;
         let samples = parsed.samples_count.max(FFT_SIZE);
         let frames = ((samples.saturating_sub(FFT_SIZE)) / HOP_SIZE) + 1;
         let in_bytes = samples * 4;
@@ -118,8 +120,9 @@ impl WorkloadAdapter for AiWhisperAdapter {
         &self,
         params: &serde_json::Value,
     ) -> Result<AdapterExecutionResult, PocketBridgeError> {
-        let parsed: AiWhisperParams = serde_json::from_value(params.clone())
-            .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid AiWhisperParams: {e}")))?;
+        let parsed: AiWhisperParams = serde_json::from_value(params.clone()).map_err(|e| {
+            PocketBridgeError::AdapterError(format!("Invalid AiWhisperParams: {e}"))
+        })?;
         self.validate_params(params)?;
 
         let t_start = Instant::now();
@@ -246,9 +249,8 @@ pub fn read_wav_mono_f32(path: &Path) -> Result<(Vec<f32>, u32), PocketBridgeErr
         offset = payload_start.saturating_add(padded);
     }
 
-    let data = data_slice.ok_or_else(|| {
-        PocketBridgeError::AdapterError("WAV file missing 'data' chunk".into())
-    })?;
+    let data = data_slice
+        .ok_or_else(|| PocketBridgeError::AdapterError("WAV file missing 'data' chunk".into()))?;
     if channels == 0 || sample_rate == 0 {
         return Err(PocketBridgeError::AdapterError(
             "WAV file missing valid 'fmt ' metadata".into(),
@@ -323,7 +325,10 @@ fn mel_to_hz(mel: f64) -> f64 {
 
 /// Compute Hann-windowed DFT and 80-band log-mel spectrogram, returning
 /// `(frames_processed, feature_sha256_hex, avg_energy, peak_mel_band)`.
-pub fn compute_log_mel_spectrogram(samples: &[f32], sample_rate: u32) -> (usize, String, f64, usize) {
+pub fn compute_log_mel_spectrogram(
+    samples: &[f32],
+    sample_rate: u32,
+) -> (usize, String, f64, usize) {
     let hann: Vec<f64> = (0..FFT_SIZE)
         .map(|n| 0.5 * (1.0 - ((2.0 * PI * n as f64) / (FFT_SIZE - 1) as f64).cos()))
         .collect();
@@ -383,11 +388,21 @@ pub fn compute_log_mel_spectrogram(samples: &[f32], sample_rate: u32) -> (usize,
             let right = bin_indices[m + 2].max(center + 1);
             let mut mel_energy = 0.0f64;
 
-            for (k, &pwr) in power_spec.iter().enumerate().take(center.min(num_bins)).skip(left) {
+            for (k, &pwr) in power_spec
+                .iter()
+                .enumerate()
+                .take(center.min(num_bins))
+                .skip(left)
+            {
                 let weight = (k - left) as f64 / (center - left) as f64;
                 mel_energy += pwr * weight;
             }
-            for (k, &pwr) in power_spec.iter().enumerate().take(right.min(num_bins)).skip(center) {
+            for (k, &pwr) in power_spec
+                .iter()
+                .enumerate()
+                .take(right.min(num_bins))
+                .skip(center)
+            {
                 let weight = ((right - k) as f64 / (right - center) as f64).max(0.0);
                 mel_energy += pwr * weight;
             }
@@ -475,7 +490,11 @@ fn try_run_whisper_cli(
     }
 }
 
-fn write_pcm16_wav(path: &Path, samples: &[f32], sample_rate: u32) -> Result<(), PocketBridgeError> {
+fn write_pcm16_wav(
+    path: &Path,
+    samples: &[f32],
+    sample_rate: u32,
+) -> Result<(), PocketBridgeError> {
     let data_bytes = (samples.len() * 2) as u32;
     let riff_size = 36 + data_bytes;
     let mut buf = Vec::with_capacity(44 + data_bytes as usize);

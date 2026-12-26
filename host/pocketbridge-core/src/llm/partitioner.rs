@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
-use serde::{Deserialize, Serialize};
 use super::gguf::GgufModel;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Layer breakdown and memory footprint for a single transformer block
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,7 +129,11 @@ impl DistributedLayerPlan {
         // In true distributed co-processing, both devices must execute at least 1 layer:
         // Host gets: Embedding + Layers 0..=K (at least layer 0)
         // Worker gets: Layers (K+1)..=(total_layers-1) + OutputNorm + LMHead (at least layer total_layers-1)
-        let max_k = if total_layers > 1 { total_layers - 2 } else { 0 };
+        let max_k = if total_layers > 1 {
+            total_layers - 2
+        } else {
+            0
+        };
         let mut best_split_k = total_layers.saturating_sub(1) / 2;
         let mut min_load_diff = u64::MAX;
         let mut found_valid_split = false;
@@ -147,7 +151,11 @@ impl DistributedLayerPlan {
 
             // If the model has tied embeddings (output.weight == token_embd.weight),
             // the worker must duplicate and load embedding_bytes for the output projection layer.
-            let worker_lm_head_bytes = if lm_head_bytes > 0 { lm_head_bytes } else { embedding_bytes };
+            let worker_lm_head_bytes = if lm_head_bytes > 0 {
+                lm_head_bytes
+            } else {
+                embedding_bytes
+            };
             let mut worker_bytes = output_norm_bytes + worker_lm_head_bytes;
             for i in (k + 1)..total_layers {
                 if let Some((_, bytes)) = layer_map.get(&i) {
@@ -157,8 +165,16 @@ impl DistributedLayerPlan {
 
             let host_kv = model.kv_cache_bytes(effective_ctx, host_l);
             let worker_kv = model.kv_cache_bytes(effective_ctx, worker_l);
-            let host_compute = if host_l > 0 { model.compute_buffer_bytes(512) } else { 0 };
-            let worker_compute = if worker_l > 0 { model.compute_buffer_bytes(512) } else { 0 };
+            let host_compute = if host_l > 0 {
+                model.compute_buffer_bytes(512)
+            } else {
+                0
+            };
+            let worker_compute = if worker_l > 0 {
+                model.compute_buffer_bytes(512)
+            } else {
+                0
+            };
 
             let host_total = host_bytes + host_kv + host_compute;
             let worker_total = worker_bytes + worker_kv + worker_compute;
@@ -190,33 +206,51 @@ impl DistributedLayerPlan {
 
         let mut host_weights = embedding_bytes;
         for i in 0..=best_split_k {
-            if let Some((_, b)) = layer_map.get(&i) { host_weights += b; }
+            if let Some((_, b)) = layer_map.get(&i) {
+                host_weights += b;
+            }
         }
 
-        let worker_lm_head_bytes = if lm_head_bytes > 0 { lm_head_bytes } else { embedding_bytes };
+        let worker_lm_head_bytes = if lm_head_bytes > 0 {
+            lm_head_bytes
+        } else {
+            embedding_bytes
+        };
         let mut worker_weights = output_norm_bytes + worker_lm_head_bytes;
         for i in (best_split_k + 1)..total_layers {
-            if let Some((_, b)) = layer_map.get(&i) { worker_weights += b; }
+            if let Some((_, b)) = layer_map.get(&i) {
+                worker_weights += b;
+            }
         }
 
         let host_kv_bytes = model.kv_cache_bytes(effective_ctx, final_host_layers);
         let worker_kv_bytes = model.kv_cache_bytes(effective_ctx, final_worker_layers);
-        let host_compute_bytes = if final_host_layers > 0 { model.compute_buffer_bytes(512) } else { 0 };
-        let worker_compute_bytes = if final_worker_layers > 0 { model.compute_buffer_bytes(512) } else { 0 };
+        let host_compute_bytes = if final_host_layers > 0 {
+            model.compute_buffer_bytes(512)
+        } else {
+            0
+        };
+        let worker_compute_bytes = if final_worker_layers > 0 {
+            model.compute_buffer_bytes(512)
+        } else {
+            0
+        };
 
         let host_total_bytes = host_weights + host_kv_bytes + host_compute_bytes;
         let worker_total_bytes = worker_weights + worker_kv_bytes + worker_compute_bytes;
 
-        let host_ram_fits = found_valid_split && (if context_size > 0 {
-            host_total_bytes <= host_available_ram_bytes
-        } else {
-            host_weights <= host_available_ram_bytes
-        });
-        let worker_ram_fits = found_valid_split && (if context_size > 0 {
-            worker_total_bytes <= worker_available_ram_bytes
-        } else {
-            worker_weights <= worker_available_ram_bytes
-        });
+        let host_ram_fits = found_valid_split
+            && (if context_size > 0 {
+                host_total_bytes <= host_available_ram_bytes
+            } else {
+                host_weights <= host_available_ram_bytes
+            });
+        let worker_ram_fits = found_valid_split
+            && (if context_size > 0 {
+                worker_total_bytes <= worker_available_ram_bytes
+            } else {
+                worker_weights <= worker_available_ram_bytes
+            });
 
         let full_kv = model.kv_cache_bytes(effective_ctx, total_layers);
         let full_compute = model.compute_buffer_bytes(512);
@@ -253,14 +287,25 @@ impl DistributedLayerPlan {
         }
         if !can_execute_hybrid_distributed {
             if !host_ram_fits {
-                let req_gb = (if context_size > 0 { host_total_bytes } else { host_weights }) as f64 / 1e9;
+                let req_gb = (if context_size > 0 {
+                    host_total_bytes
+                } else {
+                    host_weights
+                }) as f64
+                    / 1e9;
                 execution_blockers.push(format!(
                     "Host partition ({:.2} GB required) exceeds available laptop RAM ({:.2} GB).",
-                    req_gb, host_available_ram_bytes as f64 / 1e9
+                    req_gb,
+                    host_available_ram_bytes as f64 / 1e9
                 ));
             }
             if !worker_ram_fits {
-                let req_gb = (if context_size > 0 { worker_total_bytes } else { worker_weights }) as f64 / 1e9;
+                let req_gb = (if context_size > 0 {
+                    worker_total_bytes
+                } else {
+                    worker_weights
+                }) as f64
+                    / 1e9;
                 execution_blockers.push(format!(
                     "Worker partition ({:.2} GB required) exceeds available mobile worker RAM ({:.2} GB).",
                     req_gb, worker_available_ram_bytes as f64 / 1e9
@@ -317,4 +362,3 @@ impl DistributedLayerPlan {
         }
     }
 }
-

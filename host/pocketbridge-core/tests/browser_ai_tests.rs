@@ -1,6 +1,6 @@
 use pocketbridge_core::{
-    BrowserRendererRouter, BrowserTabDescriptor, ModelPipelineConfig,
-    SpeculativeCoordinator, TabExecutionTarget,
+    BrowserRendererRouter, BrowserTabDescriptor, ModelPipelineConfig, SpeculativeCoordinator,
+    TabExecutionTarget,
 };
 
 #[test]
@@ -45,7 +45,8 @@ fn test_browser_tab_router_classification() {
     assert_eq!(worker_tabs[0].tab_id, 2);
     assert_eq!(worker_tabs[1].tab_id, 3);
 
-    let (saved_bytes, saved_pct) = BrowserRendererRouter::calculate_ram_savings(&host_tabs, &worker_tabs);
+    let (saved_bytes, saved_pct) =
+        BrowserRendererRouter::calculate_ram_savings(&host_tabs, &worker_tabs);
     assert_eq!(saved_bytes, (350 + 80) * 1024 * 1024);
     assert!(saved_pct > 70.0); // Over 70% of memory offloaded to phone
 }

@@ -1,13 +1,13 @@
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
-use thiserror::Error;
 use crate::adapter::{
     execute_analytics, execute_chunk_transform, execute_image_batch, process_single_image,
     transform_record, ChunkTransformParams, DataAnalyticsParams, ImageBatchParams,
 };
 use crate::fleet::manager::DEFAULT_HOST_SERIAL;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
+use thiserror::Error;
 
 /// Unique identifier for a chunk within a specific job.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -168,10 +168,7 @@ pub enum PartitionError {
     UnknownAdapter(String),
 
     #[error("Invalid parameters for adapter '{adapter_id}': {details}")]
-    InvalidParameters {
-        adapter_id: String,
-        details: String,
-    },
+    InvalidParameters { adapter_id: String, details: String },
 
     #[error("Chunk count must be greater than zero")]
     ZeroChunkCount,
@@ -180,10 +177,7 @@ pub enum PartitionError {
     ZeroWorkloadSize { total_items: u64 },
 
     #[error("Requested chunk count ({requested}) exceeds total workload items ({available})")]
-    ChunkCountExceedsWorkload {
-        requested: usize,
-        available: u64,
-    },
+    ChunkCountExceedsWorkload { requested: usize, available: u64 },
 
     #[error("JSON serialization error: {0}")]
     SerializationError(String),
@@ -347,13 +341,23 @@ pub enum AggregationError {
     #[error("Duplicate chunk result for chunk_id {chunk_id}")]
     DuplicateChunk { chunk_id: u32 },
     #[error("Chunk integrity violation for chunk {chunk_id}: computed sha256 {actual} != manifest {expected}")]
-    ChunkIntegrityViolation { chunk_id: u32, expected: String, actual: String },
+    ChunkIntegrityViolation {
+        chunk_id: u32,
+        expected: String,
+        actual: String,
+    },
     #[error("Stream reconstructed SHA-256 mismatch against single-worker reference: actual {actual} != reference {reference}")]
     ReferenceDigestMismatch { actual: String, reference: String },
     #[error("Image batch manifest error: {0}")]
     ManifestError(String),
-    #[error("Parameter continuity violation for chunk {chunk_id}: expected {expected}, got {actual}")]
-    ParameterContinuityViolation { chunk_id: u32, expected: String, actual: String },
+    #[error(
+        "Parameter continuity violation for chunk {chunk_id}: expected {expected}, got {actual}"
+    )]
+    ParameterContinuityViolation {
+        chunk_id: u32,
+        expected: String,
+        actual: String,
+    },
     #[error("Parameter or dimension mismatch in chunk {chunk_id}: {reason}")]
     ParameterMismatch { chunk_id: u32, reason: String },
 }
@@ -652,7 +656,8 @@ impl FleetWorkQueue {
                 leased_at: now,
                 expires_at: now + self.config.lease_duration,
             };
-            self.states.insert(straggler_id, ChunkState::InFlight(lease));
+            self.states
+                .insert(straggler_id, ChunkState::InFlight(lease));
             self.speculatively_stolen.insert(straggler_id);
 
             tracing::info!(
@@ -1006,7 +1011,9 @@ impl FleetWorkQueue {
                 }
             } else if adapter_id == "chunk_transform.v1" {
                 if let Some(work) = self.chunks.get(&c.chunk_id) {
-                    if let Ok(params) = serde_json::from_value::<ChunkTransformParams>(work.parameters.clone()) {
+                    if let Ok(params) =
+                        serde_json::from_value::<ChunkTransformParams>(work.parameters.clone())
+                    {
                         let mut buf = Vec::with_capacity((params.record_count * 8) as usize);
                         for i in 0..params.record_count {
                             let val = transform_record(i as u64, params.seed, params.rounds);
@@ -1026,7 +1033,9 @@ impl FleetWorkQueue {
                 }
             } else if adapter_id == "image_batch.v1" {
                 if let Some(work) = self.chunks.get(&c.chunk_id) {
-                    if let Ok(params) = serde_json::from_value::<ImageBatchParams>(work.parameters.clone()) {
+                    if let Ok(params) =
+                        serde_json::from_value::<ImageBatchParams>(work.parameters.clone())
+                    {
                         let mut buf = Vec::new();
                         for i in 0..params.image_count {
                             let global_idx = params.start_image_index.wrapping_add(i);
@@ -1046,12 +1055,15 @@ impl FleetWorkQueue {
                 }
             } else if adapter_id == "data_analytics.v1" {
                 if let Some(work) = self.chunks.get(&c.chunk_id) {
-                    if let Ok(params) = serde_json::from_value::<DataAnalyticsParams>(work.parameters.clone()) {
+                    if let Ok(params) =
+                        serde_json::from_value::<DataAnalyticsParams>(work.parameters.clone())
+                    {
                         let mut buf = Vec::new();
                         for i in 0..params.record_count {
                             let r = params.start_index.wrapping_add(i as u64);
-                            let v_raw = params.seed.wrapping_add(r.wrapping_mul(0x517CC1B727220A95))
-                                ^ ((r.wrapping_mul(0x9E3779B97F4A7C15)) >> 17);
+                            let v_raw =
+                                params.seed.wrapping_add(r.wrapping_mul(0x517CC1B727220A95))
+                                    ^ ((r.wrapping_mul(0x9E3779B97F4A7C15)) >> 17);
                             let v = v_raw as i64;
                             if v >= params.filter_min && v <= params.filter_max {
                                 buf.extend_from_slice(&v.to_be_bytes());
@@ -1113,7 +1125,9 @@ pub fn aggregate_chunk_transform_results(
         if !work_chunks.is_empty() {
             return Err(AggregationError::MissingChunk { expected: 0 });
         }
-        return Err(AggregationError::ManifestError("No chunks to aggregate".into()));
+        return Err(AggregationError::ManifestError(
+            "No chunks to aggregate".into(),
+        ));
     }
 
     // Check for duplicate chunk_ids
@@ -1224,7 +1238,9 @@ pub fn aggregate_image_batch_results(
         if !work_chunks.is_empty() {
             return Err(AggregationError::MissingChunk { expected: 0 });
         }
-        return Err(AggregationError::ManifestError("No chunks to aggregate".into()));
+        return Err(AggregationError::ManifestError(
+            "No chunks to aggregate".into(),
+        ));
     }
 
     // 1. Check for duplicate chunk_ids
@@ -1372,7 +1388,9 @@ pub fn aggregate_data_analytics_results(
         if !work_chunks.is_empty() {
             return Err(AggregationError::MissingChunk { expected: 0 });
         }
-        return Err(AggregationError::ManifestError("No chunks to aggregate".into()));
+        return Err(AggregationError::ManifestError(
+            "No chunks to aggregate".into(),
+        ));
     }
 
     // 1. Check for duplicate chunk_ids
@@ -1439,12 +1457,17 @@ pub fn aggregate_data_analytics_results(
                 ),
             });
         }
-        if params.filter_min != global_params.filter_min || params.filter_max != global_params.filter_max {
+        if params.filter_min != global_params.filter_min
+            || params.filter_max != global_params.filter_max
+        {
             return Err(AggregationError::ParameterMismatch {
                 chunk_id: chunk.chunk_id,
                 reason: format!(
                     "filter range [{}, {}] != global [{}, {}]",
-                    params.filter_min, params.filter_max, global_params.filter_min, global_params.filter_max
+                    params.filter_min,
+                    params.filter_max,
+                    global_params.filter_min,
+                    global_params.filter_max
                 ),
             });
         }
@@ -1539,33 +1562,36 @@ pub fn partition_workload_chunks(
     }
 
     // 1. Extract total items and validate adapter
-    let (total_items, adapter_params) = match adapter_id {
-        "chunk_transform.v1" => {
-            let p: ChunkTransformParams = serde_json::from_value(global_params.clone())
-                .map_err(|e| PartitionError::InvalidParameters {
-                    adapter_id: adapter_id.to_string(),
-                    details: e.to_string(),
-                })?;
-            (p.record_count as u64, AdapterParams::ChunkTransform(p))
-        }
-        "image_batch.v1" => {
-            let p: ImageBatchParams = serde_json::from_value(global_params.clone())
-                .map_err(|e| PartitionError::InvalidParameters {
-                    adapter_id: adapter_id.to_string(),
-                    details: e.to_string(),
-                })?;
-            (p.image_count as u64, AdapterParams::ImageBatch(p))
-        }
-        "data_analytics.v1" => {
-            let p: DataAnalyticsParams = serde_json::from_value(global_params.clone())
-                .map_err(|e| PartitionError::InvalidParameters {
-                    adapter_id: adapter_id.to_string(),
-                    details: e.to_string(),
-                })?;
-            (p.record_count as u64, AdapterParams::DataAnalytics(p))
-        }
-        other => return Err(PartitionError::UnknownAdapter(other.to_string())),
-    };
+    let (total_items, adapter_params) =
+        match adapter_id {
+            "chunk_transform.v1" => {
+                let p: ChunkTransformParams = serde_json::from_value(global_params.clone())
+                    .map_err(|e| PartitionError::InvalidParameters {
+                        adapter_id: adapter_id.to_string(),
+                        details: e.to_string(),
+                    })?;
+                (p.record_count as u64, AdapterParams::ChunkTransform(p))
+            }
+            "image_batch.v1" => {
+                let p: ImageBatchParams =
+                    serde_json::from_value(global_params.clone()).map_err(|e| {
+                        PartitionError::InvalidParameters {
+                            adapter_id: adapter_id.to_string(),
+                            details: e.to_string(),
+                        }
+                    })?;
+                (p.image_count as u64, AdapterParams::ImageBatch(p))
+            }
+            "data_analytics.v1" => {
+                let p: DataAnalyticsParams = serde_json::from_value(global_params.clone())
+                    .map_err(|e| PartitionError::InvalidParameters {
+                        adapter_id: adapter_id.to_string(),
+                        details: e.to_string(),
+                    })?;
+                (p.record_count as u64, AdapterParams::DataAnalytics(p))
+            }
+            other => return Err(PartitionError::UnknownAdapter(other.to_string())),
+        };
 
     if total_items == 0 {
         return Err(PartitionError::ZeroWorkloadSize { total_items });
@@ -1595,7 +1621,9 @@ pub fn partition_workload_chunks(
 
         let chunk_params = match &adapter_params {
             AdapterParams::ChunkTransform(p) => {
-                let chunk_seed = p.seed.wrapping_add(current_offset.wrapping_mul(PRNG_MULTIPLIER));
+                let chunk_seed = p
+                    .seed
+                    .wrapping_add(current_offset.wrapping_mul(PRNG_MULTIPLIER));
                 serde_json::to_value(ChunkTransformParams {
                     record_count: chunk_size as u32,
                     rounds: p.rounds,

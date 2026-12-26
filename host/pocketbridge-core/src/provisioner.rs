@@ -210,12 +210,10 @@ impl RuntimeProvisioner {
         let archive_path = tmp_dir.join(format!("download-{}.tar.gz", uuid::Uuid::new_v4()));
 
         info!("Downloading runtime archive from {url}...");
-        let resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| PocketBridgeError::ConnectionFailed(format!("Download failed: {e}")))?;
+        let resp =
+            self.http.get(url).send().await.map_err(|e| {
+                PocketBridgeError::ConnectionFailed(format!("Download failed: {e}"))
+            })?;
 
         if !resp.status().is_success() {
             return Err(PocketBridgeError::ConnectionFailed(format!(
@@ -224,12 +222,15 @@ impl RuntimeProvisioner {
             )));
         }
 
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| PocketBridgeError::ConnectionFailed(format!("Download read failed: {e}")))?;
+        let bytes = resp.bytes().await.map_err(|e| {
+            PocketBridgeError::ConnectionFailed(format!("Download read failed: {e}"))
+        })?;
 
-        StorageGuard::validate_write_destination(dest_dir, (bytes.len() as u64).saturating_mul(2), 100)?;
+        StorageGuard::validate_write_destination(
+            dest_dir,
+            (bytes.len() as u64).saturating_mul(2),
+            100,
+        )?;
 
         {
             let mut file = std::fs::File::create(&archive_path)?;
@@ -286,7 +287,10 @@ impl RuntimeProvisioner {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = entry.header().mode().unwrap_or(0o755);
-                let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(mode | 0o755));
+                let _ = std::fs::set_permissions(
+                    &out_path,
+                    std::fs::Permissions::from_mode(mode | 0o755),
+                );
             }
             extracted.push(out_path);
         }

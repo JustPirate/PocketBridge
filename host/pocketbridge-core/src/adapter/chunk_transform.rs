@@ -1,6 +1,6 @@
-use std::time::Instant;
-use sha2::{Digest, Sha256};
 use super::types::{ChunkTransformParams, TransformOutput};
+use sha2::{Digest, Sha256};
+use std::time::Instant;
 
 pub const ADAPTER_ID: &str = "chunk_transform.v1";
 

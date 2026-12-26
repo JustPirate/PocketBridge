@@ -6,8 +6,8 @@ pub struct DeviceProfile {
     pub role: String, // "host" or "worker"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
-    pub os: String, // "Linux" or "Android"
-    pub os_version: String, // Kernel version or Android version
+    pub os: String,           // "Linux" or "Android"
+    pub os_version: String,   // Kernel version or Android version
     pub architecture: String, // "x86_64" or "aarch64"
     pub cpu_model: String,
     pub cpu_cores: u32,

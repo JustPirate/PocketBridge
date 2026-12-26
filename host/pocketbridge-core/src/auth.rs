@@ -136,13 +136,11 @@ pub struct PairingUri {
 impl PairingUri {
     pub fn parse(raw: &str) -> Result<Self, PocketBridgeError> {
         let trimmed = raw.trim();
-        let rest = trimmed
-            .strip_prefix("pocketbridge://")
-            .ok_or_else(|| {
-                PocketBridgeError::AuthenticationFailed(
-                    "Invalid pairing URI: must start with pocketbridge://".into(),
-                )
-            })?;
+        let rest = trimmed.strip_prefix("pocketbridge://").ok_or_else(|| {
+            PocketBridgeError::AuthenticationFailed(
+                "Invalid pairing URI: must start with pocketbridge://".into(),
+            )
+        })?;
 
         let (action, query) = rest.split_once('?').ok_or_else(|| {
             PocketBridgeError::AuthenticationFailed(
@@ -438,7 +436,9 @@ impl PairedDevicesStore {
         }
 
         let json = serde_json::to_string_pretty(&self.data)?;
-        let tmp_path = self.path.with_extension(format!("json.tmp.{}", Uuid::new_v4()));
+        let tmp_path = self
+            .path
+            .with_extension(format!("json.tmp.{}", Uuid::new_v4()));
 
         #[cfg(unix)]
         {
@@ -658,8 +658,12 @@ where
     }
 
     // Verify mutual server_proof!
-    let expected_server_proof =
-        compute_server_proof(&expected_paired_token, &client_nonce, &challenge.nonce, &worker_id);
+    let expected_server_proof = compute_server_proof(
+        &expected_paired_token,
+        &client_nonce,
+        &challenge.nonce,
+        &worker_id,
+    );
     if !constant_time_hex_eq(&auth_res.server_proof, &expected_server_proof) {
         return Err(PocketBridgeError::AuthenticationFailed(
             "Worker server_proof verification failed (mutual authentication aborted)".into(),
@@ -831,7 +835,9 @@ impl WorkerAuthState {
                 locked_out_secs: locked_secs,
             });
             let _ = write_envelope(stream, &res).await;
-            return Err(PocketBridgeError::AuthenticationFailed("Worker locked out".into()));
+            return Err(PocketBridgeError::AuthenticationFailed(
+                "Worker locked out".into(),
+            ));
         }
 
         match proof.auth_mode.as_str() {
@@ -839,12 +845,8 @@ impl WorkerAuthState {
                 let mut matched_k_pair: Option<[u8; 32]> = None;
                 for candidate in self.valid_pairing_codes() {
                     let k_pair = derive_pairing_key(&candidate);
-                    let expected = compute_auth_proof(
-                        &k_pair,
-                        &nonce,
-                        &proof.client_id,
-                        &self.worker_id,
-                    );
+                    let expected =
+                        compute_auth_proof(&k_pair, &nonce, &proof.client_id, &self.worker_id);
                     if constant_time_hex_eq(&proof.proof_hex, &expected) {
                         matched_k_pair = Some(k_pair);
                         break;
@@ -868,7 +870,8 @@ impl WorkerAuthState {
                         &nonce,
                         &self.worker_id,
                     );
-                    self.paired_clients.insert(proof.client_id.clone(), paired_token);
+                    self.paired_clients
+                        .insert(proof.client_id.clone(), paired_token);
                     let res = Envelope::auth_result(AuthResultPayload {
                         authenticated: true,
                         worker_id: self.worker_id.clone(),
@@ -900,12 +903,8 @@ impl WorkerAuthState {
             }
             "paired_token" => {
                 if let Some(&token) = self.paired_clients.get(&proof.client_id) {
-                    let expected = compute_auth_proof(
-                        &token,
-                        &nonce,
-                        &proof.client_id,
-                        &self.worker_id,
-                    );
+                    let expected =
+                        compute_auth_proof(&token, &nonce, &proof.client_id, &self.worker_id);
                     if constant_time_hex_eq(&proof.proof_hex, &expected) {
                         self.failed_attempts = 0;
                         let server_proof = compute_server_proof(

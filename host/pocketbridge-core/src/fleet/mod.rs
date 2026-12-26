@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 
 pub use health::FleetHealthMonitor;
-pub use manager::{DEFAULT_HOST_SERIAL, FleetManager, WorkerKind, WorkerNode, WorkerNodeState};
+pub use manager::{FleetManager, WorkerKind, WorkerNode, WorkerNodeState, DEFAULT_HOST_SERIAL};
 pub use work_stealing::{
     aggregate_chunk_transform_results, aggregate_data_analytics_results,
     aggregate_image_batch_results, partition_workload_chunks, AggregationError, AttemptKey,
@@ -285,7 +285,9 @@ impl FleetCoordinator {
                                         break;
                                     }
                                     if q.is_worker_fenced(&serial) {
-                                        debug!("Local worker {serial} is fenced; stopping task loop");
+                                        debug!(
+                                            "Local worker {serial} is fenced; stopping task loop"
+                                        );
                                         break;
                                     }
                                     drop(q);
@@ -302,7 +304,10 @@ impl FleetCoordinator {
                             let adapter = match registry.get(&chunk.adapter_id) {
                                 Some(a) => a,
                                 None => {
-                                    error!("Local worker {serial}: adapter {} not found", chunk.adapter_id);
+                                    error!(
+                                        "Local worker {serial}: adapter {} not found",
+                                        chunk.adapter_id
+                                    );
                                     let mut q = queue_clone.lock().await;
                                     q.fail_and_requeue(chunk.chunk_id);
                                     break;
@@ -370,7 +375,10 @@ impl FleetCoordinator {
                                                 })
                                                 .await;
                                         }
-                                        Err(CommitError::SupersededAttempt { active, received }) => {
+                                        Err(CommitError::SupersededAttempt {
+                                            active,
+                                            received,
+                                        }) => {
                                             debug!(
                                                 "Local chunk {} attempt {} superseded by active attempt {}: result dropped idempotently",
                                                 chunk.chunk_id, received, active
@@ -385,7 +393,10 @@ impl FleetCoordinator {
                                     }
                                 }
                                 Ok(Err(e)) => {
-                                    error!("Local execution of chunk {} failed: {}", chunk.chunk_id, e);
+                                    error!(
+                                        "Local execution of chunk {} failed: {}",
+                                        chunk.chunk_id, e
+                                    );
                                     let mut q = queue_clone.lock().await;
                                     q.fail_and_requeue(chunk.chunk_id);
                                 }
@@ -471,7 +482,8 @@ impl FleetCoordinator {
                             };
 
                             // Handshake
-                            let hello = Envelope::hello("pocketbridge-fleet", "0.1.0", AgentRole::Host);
+                            let hello =
+                                Envelope::hello("pocketbridge-fleet", "0.1.0", AgentRole::Host);
                             if let Err(e) = write_envelope(&mut stream, &hello).await {
                                 error!("Worker {} disconnected during hello write: {e}", serial);
                                 let _ = event_tx_worker
@@ -498,7 +510,10 @@ impl FleetCoordinator {
                                         .send(WorkerEvent::ConfirmedDisconnect {
                                             serial: serial.clone(),
                                             port,
-                                            reason: format!("Unexpected hello reply: {:?}", reply.kind),
+                                            reason: format!(
+                                                "Unexpected hello reply: {:?}",
+                                                reply.kind
+                                            ),
                                         })
                                         .await;
                                     let mut q = queue_clone.lock().await;
@@ -594,7 +609,10 @@ impl FleetCoordinator {
                                                 })
                                                 .await;
                                         }
-                                        Err(CommitError::SupersededAttempt { active, received }) => {
+                                        Err(CommitError::SupersededAttempt {
+                                            active,
+                                            received,
+                                        }) => {
                                             debug!(
                                                 "Remote chunk {} attempt {} on worker {} superseded by active attempt {}: result dropped idempotently",
                                                 chunk.chunk_id, received, serial, active
@@ -686,10 +704,8 @@ impl FleetCoordinator {
 
         // Coordinator event-processing loop
         drop(event_tx);
-        let mut active_workers: std::collections::HashSet<String> = nodes_to_execute
-            .iter()
-            .map(|n| n.serial.clone())
-            .collect();
+        let mut active_workers: std::collections::HashSet<String> =
+            nodes_to_execute.iter().map(|n| n.serial.clone()).collect();
 
         let tick = std::time::Duration::from_millis(25);
         loop {

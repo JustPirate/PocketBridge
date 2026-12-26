@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
 use super::envelope::{Envelope, MessageKind};
+use serde::{Deserialize, Serialize};
 
 /// HELLO payload — protocol version negotiation & mutual auth capability.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -308,7 +308,11 @@ pub struct RpcTunnelClosePayload {
 // ----------------------------------------------------------------------------
 
 impl Envelope {
-    pub fn hello(agent_name: impl Into<String>, agent_version: impl Into<String>, role: AgentRole) -> Self {
+    pub fn hello(
+        agent_name: impl Into<String>,
+        agent_version: impl Into<String>,
+        role: AgentRole,
+    ) -> Self {
         Self::hello_with_ids(agent_name, agent_version, role, None, None, true)
     }
 
@@ -329,7 +333,8 @@ impl Envelope {
             client_id,
             worker_id,
             supports_auth,
-        }).expect("valid HelloPayload JSON");
+        })
+        .expect("valid HelloPayload JSON");
         Envelope::new(MessageKind::Hello, payload)
     }
 
@@ -343,7 +348,8 @@ impl Envelope {
             sequence,
             binary_size_bytes,
             sent_at_unix_ms,
-        }).expect("valid BenchmarkEchoPayload JSON");
+        })
+        .expect("valid BenchmarkEchoPayload JSON");
         Envelope::new(MessageKind::BenchmarkEcho, val)
     }
 
@@ -360,7 +366,8 @@ impl Envelope {
             original_sent_at_unix_ms,
             worker_received_at_unix_ms,
             worker_replied_at_unix_ms,
-        }).expect("valid BenchmarkEchoReplyPayload JSON");
+        })
+        .expect("valid BenchmarkEchoReplyPayload JSON");
         Envelope::new(MessageKind::BenchmarkEchoReply, val)
     }
 
@@ -370,21 +377,31 @@ impl Envelope {
         Envelope::new(MessageKind::SubmitJob, val).with_priority(priority)
     }
 
-    pub fn job_accepted(job_id: impl Into<String>, attempt_id: impl Into<String>, accepted_at: u64) -> Self {
+    pub fn job_accepted(
+        job_id: impl Into<String>,
+        attempt_id: impl Into<String>,
+        accepted_at: u64,
+    ) -> Self {
         let val = serde_json::to_value(JobAcceptedPayload {
             job_id: job_id.into(),
             attempt_id: attempt_id.into(),
             accepted_at_unix_ms: accepted_at,
-        }).expect("valid JobAcceptedPayload JSON");
+        })
+        .expect("valid JobAcceptedPayload JSON");
         Envelope::new(MessageKind::JobAccepted, val)
     }
 
-    pub fn job_rejected(job_id: impl Into<String>, reason: impl Into<String>, code: impl Into<String>) -> Self {
+    pub fn job_rejected(
+        job_id: impl Into<String>,
+        reason: impl Into<String>,
+        code: impl Into<String>,
+    ) -> Self {
         let val = serde_json::to_value(JobRejectedPayload {
             job_id: job_id.into(),
             reason: reason.into(),
             code: code.into(),
-        }).expect("valid JobRejectedPayload JSON");
+        })
+        .expect("valid JobRejectedPayload JSON");
         Envelope::new(MessageKind::JobRejected, val)
     }
 
@@ -392,7 +409,8 @@ impl Envelope {
         let val = serde_json::to_value(JobStartedPayload {
             job_id: job_id.into(),
             started_at_unix_ms: started_at,
-        }).expect("valid JobStartedPayload JSON");
+        })
+        .expect("valid JobStartedPayload JSON");
         Envelope::new(MessageKind::JobStarted, val)
     }
 
@@ -405,7 +423,8 @@ impl Envelope {
         let val = serde_json::to_value(CancelJobPayload {
             job_id: job_id.into(),
             reason: reason.into(),
-        }).expect("valid CancelJobPayload JSON");
+        })
+        .expect("valid CancelJobPayload JSON");
         Envelope::new(MessageKind::CancelJob, val)
     }
 
@@ -413,7 +432,8 @@ impl Envelope {
         let val = serde_json::to_value(JobCancelledPayload {
             job_id: job_id.into(),
             cancelled_at_unix_ms: cancelled_at,
-        }).expect("valid JobCancelledPayload JSON");
+        })
+        .expect("valid JobCancelledPayload JSON");
         Envelope::new(MessageKind::Cancelled, val)
     }
 
@@ -422,12 +442,17 @@ impl Envelope {
         Envelope::new(MessageKind::ResultManifest, val)
     }
 
-    pub fn job_error(job_id: impl Into<String>, error_code: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn job_error(
+        job_id: impl Into<String>,
+        error_code: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
         let val = serde_json::to_value(JobErrorPayload {
             job_id: job_id.into(),
             error_code: error_code.into(),
             message: message.into(),
-        }).expect("valid JobErrorPayload JSON");
+        })
+        .expect("valid JobErrorPayload JSON");
         Envelope::new(MessageKind::JobError, val)
     }
 
@@ -474,7 +499,8 @@ impl Envelope {
     pub fn plugin_remove(plugin_id: impl Into<String>) -> Self {
         let val = serde_json::to_value(PluginRemovePayload {
             plugin_id: plugin_id.into(),
-        }).expect("valid PluginRemovePayload JSON");
+        })
+        .expect("valid PluginRemovePayload JSON");
         Envelope::new(MessageKind::PluginRemove, val)
     }
 
@@ -492,7 +518,8 @@ impl Envelope {
         let val = serde_json::to_value(RpcTunnelOpenRequestPayload {
             tunnel_id: tunnel_id.into(),
             target_port,
-        }).expect("valid RpcTunnelOpenRequestPayload JSON");
+        })
+        .expect("valid RpcTunnelOpenRequestPayload JSON");
         Envelope::new(MessageKind::RpcTunnelOpen, val)
     }
 
@@ -505,7 +532,8 @@ impl Envelope {
             tunnel_id: tunnel_id.into(),
             opened,
             error,
-        }).expect("valid RpcTunnelOpenResponsePayload JSON");
+        })
+        .expect("valid RpcTunnelOpenResponsePayload JSON");
         Envelope::new(MessageKind::RpcTunnelOpen, val)
     }
 
@@ -513,7 +541,8 @@ impl Envelope {
         let val = serde_json::to_value(RpcTunnelDataPayload {
             tunnel_id: tunnel_id.into(),
             data_base64: data_base64.into(),
-        }).expect("valid RpcTunnelDataPayload JSON");
+        })
+        .expect("valid RpcTunnelDataPayload JSON");
         Envelope::new(MessageKind::RpcTunnelData, val)
     }
 
@@ -521,7 +550,8 @@ impl Envelope {
         let val = serde_json::to_value(RpcTunnelClosePayload {
             tunnel_id: tunnel_id.into(),
             reason,
-        }).expect("valid RpcTunnelClosePayload JSON");
+        })
+        .expect("valid RpcTunnelClosePayload JSON");
         Envelope::new(MessageKind::RpcTunnelClose, val)
     }
 }
