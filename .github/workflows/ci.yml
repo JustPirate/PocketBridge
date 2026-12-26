@@ -52,6 +52,31 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: host
 
+      - name: Cache Host llama.cpp Binaries
+        id: llama-host-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/llama.cpp/build-host/bin
+          key: ${{ runner.os }}-llama-cpp-host-${{ env.LLAMA_CPP_COMMIT }}
+
+      - name: Install Build Dependencies & Build Host llama.cpp (Cache Miss)
+        if: steps.llama-host-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential libssl-dev
+          if [ ! -d third_party/llama.cpp ]; then
+            git init third_party/llama.cpp
+            git -C third_party/llama.cpp fetch --depth 1 https://github.com/ggml-org/llama.cpp.git "$LLAMA_CPP_COMMIT"
+            git -C third_party/llama.cpp checkout FETCH_HEAD
+          fi
+          cmake -B third_party/llama.cpp/build-host third_party/llama.cpp \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_RPC=ON \
+            -DBUILD_SHARED_LIBS=ON \
+            -DLLAMA_CURL=OFF
+          cmake --build third_party/llama.cpp/build-host --target llama-cli ggml-rpc-server -j"$(nproc)"
+
       - name: Run Workspace Tests
         run: cargo test --workspace --verbose
         working-directory: host
@@ -196,12 +221,21 @@ jobs:
           name: pocketbridge-android-release-apk
           path: worker-android/app/build/outputs/apk/release
 
+      - name: Cache Host llama.cpp Binaries
+        id: llama-host-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/llama.cpp/build-host/bin
+          key: ${{ runner.os }}-llama-cpp-host-${{ env.LLAMA_CPP_COMMIT }}
+
       - name: Install Build Dependencies for llama.cpp
+        if: steps.llama-host-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential libssl-dev
 
       - name: Build Host llama.cpp with -DGGML_RPC=ON
+        if: steps.llama-host-cache.outputs.cache-hit != 'true'
         run: |
           if [ ! -d third_party/llama.cpp ]; then
             git init third_party/llama.cpp
