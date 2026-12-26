@@ -45,3 +45,8 @@ worker-android/keystore.properties
 *.p12
 dist/
 
+# Website dependencies, verification artifacts & tool caches
+website/node_modules/
+website/.verification/
+.impeccable/hook.cache.json
+

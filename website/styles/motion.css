@@ -1,0 +1,202 @@
+/*
+ * Motion System — Pure CSS & WAAPI Storefront Precision Choreography
+ * Content stays visible in default state (opacity: 1 baseline)
+ * so slow, skipped, or reduced-motion paths never trap headings or sections.
+ */
+
+[data-reveal="mask"],
+.pb-reveal-mask {
+  opacity: 1;
+  clip-path: inset(0 0 0 0);
+  transform: translate3d(0, 0, 0);
+  transition:
+    clip-path var(--pb-dur-focal) var(--pb-ease-out),
+    transform var(--pb-dur-focal) var(--pb-ease-out),
+    opacity var(--pb-dur-base) var(--pb-ease-out);
+}
+
+[data-reveal="item"],
+.pb-reveal-item {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform var(--pb-dur-slow) var(--pb-ease-out),
+    opacity var(--pb-dur-base) var(--pb-ease-out);
+}
+
+/* Tactile Child-Surface Hover: outer .card stays anchored, inner .card-surface lifts */
+.card {
+  position: relative;
+  display: block;
+}
+
+.card .card-surface {
+  transition:
+    transform var(--pb-dur-base) var(--pb-ease-out),
+    box-shadow var(--pb-dur-base) var(--pb-ease-out),
+    border-color var(--pb-dur-fast) var(--pb-ease-standard);
+  will-change: auto;
+}
+
+@media (hover: hover) {
+  .card:hover .card-surface {
+    transform: translate3d(0, -3px, 0);
+    box-shadow: var(--pb-shadow-card-hover);
+    border-color: var(--pb-hairline-strong);
+  }
+
+  .studio-stage .card:hover .card-surface {
+    border-color: var(--pb-studio-hairline-strong);
+  }
+}
+
+.card:focus-visible .card-surface {
+  box-shadow: var(--pb-shadow-card-hover);
+  border-color: var(--pb-hairline-strong);
+}
+
+.studio-stage .card:focus-visible .card-surface {
+  border-color: var(--pb-studio-hairline-strong);
+}
+
+/* Continuous Hardware Spec Marquee Ticker with Pause-on-Hover/Focus */
+.pb-marquee {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  min-width: 0;
+  border-top: 1px solid var(--pb-hairline);
+  border-bottom: 1px solid var(--pb-hairline);
+  background: var(--pb-bg-elevated);
+}
+
+.pb-marquee-track {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  width: max-content;
+  padding-block: 13px;
+  animation: pb-marquee-scroll 34s linear infinite;
+}
+
+.pb-marquee:hover .pb-marquee-track,
+.pb-marquee:focus-within .pb-marquee-track {
+  animation-play-state: paused;
+}
+
+@keyframes pb-marquee-scroll {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+/* Pulse indicator for active live telemetry nodes */
+@keyframes pb-pulse-ring {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.22);
+  }
+}
+
+.pb-live-dot {
+  animation: pb-pulse-ring 2.2s var(--pb-ease-standard) infinite;
+}
+
+/* Hero StreamMux SVG Packet Flow */
+@keyframes pb-packet-flow {
+  0% {
+    stroke-dashoffset: 28;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.pb-packet-stream {
+  stroke-dasharray: 5 5;
+  animation: pb-packet-flow 1.4s linear infinite;
+}
+
+/* Audience panel entrance */
+@keyframes pb-aud-enter {
+  from {
+    opacity: 0.4;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.pb-aud-panel {
+  animation: pb-aud-enter var(--pb-dur-base) var(--pb-ease-out) both;
+}
+
+/* Drawer / Modal Slide Transition */
+@keyframes pb-drawer-in {
+  from {
+    opacity: 0;
+    transform: translate3d(24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.pb-drawer-panel {
+  animation: pb-drawer-in var(--pb-dur-base) var(--pb-ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-reveal="mask"],
+  [data-reveal="item"],
+  .pb-reveal-mask,
+  .pb-reveal-item,
+  .card .card-surface {
+    transition-duration: 140ms;
+    transform: none !important;
+    clip-path: none !important;
+  }
+
+  .card:hover .card-surface,
+  .card:focus-visible .card-surface {
+    transform: none !important;
+  }
+
+  .pb-marquee {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .pb-marquee-track {
+    animation: none !important;
+    transform: none !important;
+    padding-inline: var(--pb-gutter);
+  }
+
+  .pb-live-dot,
+  .pb-packet-stream,
+  .pb-aud-panel,
+  .pb-drawer-panel {
+    animation: none !important;
+  }
+
+  .pb-tui-terminal,
+  .pb-tui-toggle-knob,
+  .pb-tui-toggle-btn,
+  .pb-tui-theme-pill,
+  .pb-tui-view-tab,
+  .pb-bench-bar-fill {
+    transition-duration: 120ms;
+  }
+}

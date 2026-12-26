@@ -1,0 +1,14 @@
+{
+  "name": "pocketbridge-website",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "serve": "node scripts/serve-static.mjs",
+    "preview": "node scripts/serve-static.mjs",
+    "verify": "node tests/verify-site.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.52.0"
+  }
+}
