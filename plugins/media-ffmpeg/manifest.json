@@ -1,0 +1,21 @@
+{
+  "id": "media-ffmpeg",
+  "name": "FFmpeg Video Transcoder",
+  "version": "1.0.0",
+  "description": "Parallel H.264/HEVC video transcode pipeline via host ffmpeg and Android MediaCodec",
+  "author": "PocketBridge Community",
+  "license": "GPL-3.0",
+  "kind": "Native",
+  "adapter_id": "media_ffmpeg.v1",
+  "capability_status": "implemented",
+  "requirements": {
+    "min_host_ram_mb": 512,
+    "min_worker_ram_mb": 512,
+    "min_worker_storage_mb": 64
+  },
+  "host_entrypoint": "ffmpeg",
+  "worker_entrypoint": "MediaFfmpegEngine",
+  "download_url": null,
+  "sha256": "562299c27526b83efa2f7de5c6fc4af6f1e807aebd3e15b5f868e7909312cb99",
+  "size_bytes": 410
+}

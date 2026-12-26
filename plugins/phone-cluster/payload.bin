@@ -1,0 +1,17 @@
+{
+  "magic": "PBCLUS01",
+  "adapter_id": "phone_cluster.v1",
+  "supported_sub_adapters": [
+    "chunk_transform.v1",
+    "image_batch.v1",
+    "data_analytics.v1"
+  ],
+  "queue_config": {
+    "lease_duration_ms": 5000,
+    "heartbeat_interval_ms": 2500,
+    "max_retries": 3,
+    "straggler_tail_threshold_ms": 100,
+    "ema_alpha": 0.3
+  },
+  "aggregation": "ordered_chunk_sha256"
+}

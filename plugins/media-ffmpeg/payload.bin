@@ -1,0 +1,20 @@
+{
+  "magic": "PBMEDIA1",
+  "adapter_id": "media_ffmpeg.v1",
+  "codecs": {
+    "h264": {
+      "host_encoder": "libx264",
+      "worker_mime": "video/avc",
+      "container": "h264"
+    },
+    "hevc": {
+      "host_encoder": "libx265",
+      "worker_mime": "video/hevc",
+      "container": "hevc"
+    }
+  },
+  "pixel_format": "yuv420p",
+  "color_matrix": "bt709",
+  "default_fps": 30,
+  "macroblock_align": 16
+}

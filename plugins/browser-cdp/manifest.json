@@ -1,0 +1,21 @@
+{
+  "id": "browser-cdp",
+  "name": "Headless Browser CDP Renderer",
+  "version": "1.0.0",
+  "description": "Background tab offload via RFC 6455 CDP WebSocket bridge and Android WebView",
+  "author": "PocketBridge Core Team",
+  "license": "Apache-2.0",
+  "kind": "WebHeadless",
+  "adapter_id": "browser_cdp.v1",
+  "capability_status": "implemented",
+  "requirements": {
+    "min_host_ram_mb": 256,
+    "min_worker_ram_mb": 256,
+    "min_worker_storage_mb": 32
+  },
+  "host_entrypoint": "cdp_bridge",
+  "worker_entrypoint": "BrowserCdpEngine",
+  "download_url": null,
+  "sha256": "ea1549136938cc3e8ed5d876de53275c12aad6bb77fd60be303a0906c1b6982f",
+  "size_bytes": 439
+}

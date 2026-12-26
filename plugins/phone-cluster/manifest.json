@@ -1,0 +1,21 @@
+{
+  "id": "phone-cluster",
+  "name": "Multi-Phone Cluster Mesh",
+  "version": "1.0.0",
+  "description": "Multi-phone work-stealing coordinator, lease watchdog, and mesh failover",
+  "author": "PocketBridge Core Team",
+  "license": "Apache-2.0",
+  "kind": "Native",
+  "adapter_id": "phone_cluster.v1",
+  "capability_status": "implemented",
+  "requirements": {
+    "min_host_ram_mb": 256,
+    "min_worker_ram_mb": 64,
+    "min_worker_storage_mb": 5
+  },
+  "host_entrypoint": "cluster_orchestrator",
+  "worker_entrypoint": "PhoneClusterEngine",
+  "download_url": null,
+  "sha256": "ebf60fa0a52b55042175806caa43d09d9b4975c9e06bf0675a87bf33128cf5e3",
+  "size_bytes": 383
+}

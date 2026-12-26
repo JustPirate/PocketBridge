@@ -1,0 +1,21 @@
+{
+  "id": "ai-whisper",
+  "name": "Whisper Voice Transcription",
+  "version": "1.0.0",
+  "description": "16kHz Hann-windowed 80-band log-mel audio feature extraction and Whisper transcription",
+  "author": "PocketBridge AI Hub",
+  "license": "MIT",
+  "kind": "AiModel",
+  "adapter_id": "ai_whisper.v1",
+  "capability_status": "implemented",
+  "requirements": {
+    "min_host_ram_mb": 512,
+    "min_worker_ram_mb": 512,
+    "min_worker_storage_mb": 64
+  },
+  "host_entrypoint": "whisper_runner",
+  "worker_entrypoint": "AiWhisperEngine",
+  "download_url": null,
+  "sha256": "473e3891fb475d69edd53cebcc9fccce7f9ecad4e8fdca9a27f8b0b36e311c19",
+  "size_bytes": 42328
+}

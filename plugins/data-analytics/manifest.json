@@ -1,0 +1,21 @@
+{
+  "id": "data-analytics",
+  "name": "Data Analytics Engine",
+  "version": "1.0.0",
+  "description": "Structured CSV/TSV table reduction, sum, min/max, and numerical filtering",
+  "author": "PocketBridge Core Team",
+  "license": "Apache-2.0",
+  "kind": "Native",
+  "adapter_id": "data_analytics.v1",
+  "capability_status": "hardware_tested",
+  "requirements": {
+    "min_host_ram_mb": 128,
+    "min_worker_ram_mb": 64,
+    "min_worker_storage_mb": 10
+  },
+  "host_entrypoint": "data_analytics",
+  "worker_entrypoint": "libdata_analytics.so",
+  "download_url": null,
+  "sha256": "f06524e3243e545102f32e4eb540ec566d2b09017d29188eb187e6805b085e6d",
+  "size_bytes": 190
+}

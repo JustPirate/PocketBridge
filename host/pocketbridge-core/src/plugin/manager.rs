@@ -1,12 +1,26 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use super::catalog::{default_catalog, find_catalog_plugin, planned_catalog};
+use super::manifest::{CapabilityStatus, PluginManifest};
 use crate::error::PocketBridgeError;
 use crate::profiler::DeviceProfile;
-use super::catalog::{default_catalog, find_catalog_plugin, planned_catalog};
-use super::manifest::PluginManifest;
+use crate::protocol::{
+    read_envelope, write_envelope, AgentRole, Envelope, JobErrorPayload, MessageKind,
+    PluginSyncAckPayload, PluginSyncBeginPayload, PluginSyncChunkPayload,
+    PluginSyncCompletePayload,
+};
+use crate::transport::{TransportPreference, UnifiedTransport, DEFAULT_PORT};
 
-/// Central manager coordinating plugin discovery, pre-flight checks, and lifecycle.
+/// Maximum payload bytes per `PLUGIN_SYNC_CHUNK` frame (64 KiB).
+pub const PLUGIN_SYNC_CHUNK_SIZE: usize = 64 * 1024;
+
+/// Central manager coordinating plugin discovery, pre-flight checks, payload installation,
+/// and authenticated in-band worker synchronization.
 #[derive(Debug, Clone)]
 pub struct PluginManager {
     plugins_dir: PathBuf,
@@ -22,8 +36,7 @@ impl PluginManager {
 
     /// Default system-wide user plugin directory (~/.pocketbridge/plugins).
     pub fn default_dir() -> PathBuf {
-        let home = std::env::var("HOME")
-            .unwrap_or_else(|_| "/tmp".to_string());
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         PathBuf::from(home).join(".pocketbridge").join("plugins")
     }
 
@@ -102,7 +115,6 @@ impl PluginManager {
         host_ram_mb: u64,
         worker_profile: Option<&DeviceProfile>,
     ) -> Result<(), PocketBridgeError> {
-        // 1. Host RAM check
         if host_ram_mb < manifest.requirements.min_host_ram_mb {
             return Err(PocketBridgeError::PluginError(format!(
                 "Pre-flight failed: Host has {} MB RAM, but plugin '{}' requires at least {} MB.",
@@ -110,7 +122,6 @@ impl PluginManager {
             )));
         }
 
-        // 2. Connected worker checks (if available)
         if let Some(worker) = worker_profile {
             let worker_ram_mb = worker.ram_total_bytes / (1024 * 1024);
             if worker_ram_mb < manifest.requirements.min_worker_ram_mb {
@@ -137,8 +148,61 @@ impl PluginManager {
     /// Safely resolve the plugin directory for a given plugin ID, strictly rejecting path traversal.
     pub fn plugin_dir_for(&self, id: &str) -> Result<PathBuf, PocketBridgeError> {
         PluginManifest::validate_id(id)?;
-        let plugin_dir = self.plugins_dir.join(id);
-        Ok(plugin_dir)
+        Ok(self.plugins_dir.join(id))
+    }
+
+    /// Search standard bundle directories for `plugins/<plugin_id>/payload.bin`.
+    pub fn find_bundled_plugin_payload(plugin_id: &str) -> Result<Vec<u8>, PocketBridgeError> {
+        PluginManifest::validate_id(plugin_id)?;
+
+        let mut search_roots: Vec<PathBuf> = Vec::new();
+        if let Ok(env_dir) = std::env::var("POCKETBRIDGE_PLUGINS_DIR") {
+            let trimmed = env_dir.trim();
+            if !trimmed.is_empty() {
+                search_roots.push(PathBuf::from(trimmed));
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            search_roots.push(
+                PathBuf::from(home)
+                    .join(".pocketbridge")
+                    .join("share")
+                    .join("plugins"),
+            );
+        }
+        search_roots.push(PathBuf::from("plugins"));
+        search_roots.push(PathBuf::from("../plugins"));
+        search_roots.push(PathBuf::from("../../plugins"));
+        search_roots.push(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("plugins"),
+        );
+        search_roots.push(PathBuf::from("/usr/share/pocketbridge/plugins"));
+
+        for root in &search_roots {
+            let candidate = root.join(plugin_id).join("payload.bin");
+            if candidate.is_file() {
+                let bytes = fs::read(&candidate).map_err(|e| {
+                    PocketBridgeError::PluginError(format!(
+                        "Failed to read bundled payload {}: {e}",
+                        candidate.display()
+                    ))
+                })?;
+                if bytes.is_empty() {
+                    return Err(PocketBridgeError::PluginError(format!(
+                        "Bundled payload at {} is empty (size_bytes == 0)",
+                        candidate.display()
+                    )));
+                }
+                return Ok(bytes);
+            }
+        }
+
+        Err(PocketBridgeError::PluginError(format!(
+            "Bundled payload.bin not found for plugin '{}'. Checked POCKETBRIDGE_PLUGINS_DIR, ~/.pocketbridge/share/plugins, ./plugins, ../plugins, and ../../plugins.",
+            plugin_id
+        )))
     }
 
     /// Install a plugin manifest directly into the plugins directory.
@@ -149,7 +213,7 @@ impl PluginManager {
     ) -> Result<PathBuf, PocketBridgeError> {
         manifest.validate()?;
 
-        if manifest.capability_status == super::manifest::CapabilityStatus::Planned {
+        if manifest.capability_status == CapabilityStatus::Planned {
             return Err(PocketBridgeError::PluginError(format!(
                 "Cannot install planned plugin '{}': no executable native package exists yet.",
                 manifest.name
@@ -158,25 +222,38 @@ impl PluginManager {
 
         let plugin_dir = self.plugin_dir_for(&manifest.id)?;
         let estimated_bytes = payload_data.map(|d| d.len() as u64).unwrap_or(4096) + 4096;
-        crate::storage::StorageGuard::validate_write_destination(&plugin_dir, estimated_bytes, 50)?;
+        crate::storage::StorageGuard::validate_write_destination(
+            &plugin_dir,
+            estimated_bytes,
+            50,
+        )?;
 
-        fs::create_dir_all(&plugin_dir)
-            .map_err(|e| PocketBridgeError::PluginError(format!("Failed to create plugin dir: {e}")))?;
+        fs::create_dir_all(&plugin_dir).map_err(|e| {
+            PocketBridgeError::PluginError(format!("Failed to create plugin dir: {e}"))
+        })?;
 
-        // Write manifest.json
         let manifest_path = plugin_dir.join("manifest.json");
         let manifest_json = serde_json::to_string_pretty(manifest)?;
-        fs::write(&manifest_path, manifest_json)
-            .map_err(|e| PocketBridgeError::PluginError(format!("Failed to write manifest: {e}")))?;
+        fs::write(&manifest_path, manifest_json).map_err(|e| {
+            PocketBridgeError::PluginError(format!("Failed to write manifest: {e}"))
+        })?;
 
-        // If payload data provided, write it and verify checksum
         if let Some(data) = payload_data {
+            if manifest.size_bytes > 0 && (data.len() as u64) != manifest.size_bytes {
+                let _ = fs::remove_dir_all(&plugin_dir);
+                return Err(PocketBridgeError::PluginError(format!(
+                    "Payload size mismatch for plugin '{}': manifest declares {} bytes, got {} bytes",
+                    manifest.id,
+                    manifest.size_bytes,
+                    data.len()
+                )));
+            }
+
             if let Some(expected_sha) = &manifest.sha256 {
                 let mut hasher = Sha256::new();
                 hasher.update(data);
                 let actual_sha = format!("{:x}", hasher.finalize());
                 if !actual_sha.eq_ignore_ascii_case(expected_sha) {
-                    // Clean up invalid installation
                     let _ = fs::remove_dir_all(&plugin_dir);
                     return Err(PocketBridgeError::PluginError(format!(
                         "SHA-256 verification failed for plugin '{}': expected {}, got {}",
@@ -186,14 +263,16 @@ impl PluginManager {
             }
 
             let payload_path = plugin_dir.join("payload.bin");
-            fs::write(payload_path, data)
-                .map_err(|e| PocketBridgeError::PluginError(format!("Failed to write payload: {e}")))?;
+            fs::write(payload_path, data).map_err(|e| {
+                PocketBridgeError::PluginError(format!("Failed to write payload: {e}"))
+            })?;
         }
 
         Ok(plugin_dir)
     }
 
-    /// Install a plugin from the official catalog by ID.
+    /// Install a plugin from the official catalog by ID, locating its bundled `payload.bin`
+    /// and verifying its SHA-256 digest.
     pub fn install_from_catalog(
         &self,
         plugin_id: &str,
@@ -201,40 +280,162 @@ impl PluginManager {
         worker_profile: Option<&DeviceProfile>,
     ) -> Result<PluginManifest, PocketBridgeError> {
         PluginManifest::validate_id(plugin_id)?;
-        let manifest = find_catalog_plugin(plugin_id)
-            .ok_or_else(|| PocketBridgeError::PluginError(format!("Plugin '{}' not found in catalog.", plugin_id)))?;
+        let manifest = find_catalog_plugin(plugin_id).ok_or_else(|| {
+            PocketBridgeError::PluginError(format!("Plugin '{}' not found in catalog.", plugin_id))
+        })?;
 
-        // Run pre-flight check
         self.check_preflight(&manifest, host_ram_mb, worker_profile)?;
 
-        // For local simulation / built-in standard plugins, prepare installation
-        self.install_manifest(&manifest, None)?;
+        let payload_bytes = Self::find_bundled_plugin_payload(&manifest.id)?;
+        self.install_manifest(&manifest, Some(&payload_bytes))?;
 
         Ok(manifest)
     }
 
     /// Remove an installed plugin.
     pub fn remove(&self, id_or_adapter: &str) -> Result<bool, PocketBridgeError> {
-        let target = self.list_installed()
+        let target = self
+            .list_installed()
             .into_iter()
             .find(|p| p.id == id_or_adapter || p.adapter_id == id_or_adapter);
 
         if let Some(manifest) = target {
             let plugin_dir = self.plugin_dir_for(&manifest.id)?;
             if plugin_dir.exists() {
-                fs::remove_dir_all(plugin_dir)
-                    .map_err(|e| PocketBridgeError::PluginError(format!("Failed to remove plugin: {e}")))?;
+                fs::remove_dir_all(plugin_dir).map_err(|e| {
+                    PocketBridgeError::PluginError(format!("Failed to remove plugin: {e}"))
+                })?;
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// Sync an installed plugin to an Android worker over ADB if connected.
+    fn load_installed_sync_bundle(
+        &self,
+        manifest: &PluginManifest,
+    ) -> Result<(String, Vec<u8>, String), PocketBridgeError> {
+        manifest.validate()?;
+        let plugin_dir = self.plugin_dir_for(&manifest.id)?;
+        if !plugin_dir.exists() {
+            return Err(PocketBridgeError::PluginError(format!(
+                "Plugin '{}' is not installed locally; cannot sync to worker.",
+                manifest.id
+            )));
+        }
+
+        let manifest_path = plugin_dir.join("manifest.json");
+        let manifest_json = if manifest_path.is_file() {
+            fs::read_to_string(&manifest_path)?
+        } else {
+            serde_json::to_string_pretty(manifest)?
+        };
+
+        let payload_path = plugin_dir.join("payload.bin");
+        let payload_bytes = if payload_path.is_file() {
+            fs::read(&payload_path)?
+        } else {
+            Self::find_bundled_plugin_payload(&manifest.id)?
+        };
+
+        if payload_bytes.is_empty() {
+            return Err(PocketBridgeError::PluginError(format!(
+                "Plugin '{}' has empty payload.bin; cannot sync to worker.",
+                manifest.id
+            )));
+        }
+
+        let mut hasher = Sha256::new();
+        hasher.update(&payload_bytes);
+        let actual_sha = format!("{:x}", hasher.finalize());
+
+        if let Some(expected_sha) = &manifest.sha256 {
+            if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+                return Err(PocketBridgeError::PluginError(format!(
+                    "Local plugin '{}' SHA-256 mismatch before sync: expected {}, got {}",
+                    manifest.id, expected_sha, actual_sha
+                )));
+            }
+        }
+
+        Ok((manifest_json, payload_bytes, actual_sha))
+    }
+
+    /// Sync an installed plugin over an authenticated `AsyncRead + AsyncWrite` stream using
+    /// `PLUGIN_SYNC_BEGIN` -> 64 KiB `PLUGIN_SYNC_CHUNK` -> `PLUGIN_SYNC_COMPLETE` -> `PLUGIN_SYNC_ACK`.
+    pub async fn sync_to_worker_over_stream<S>(
+        &self,
+        manifest: &PluginManifest,
+        stream: &mut S,
+    ) -> Result<String, PocketBridgeError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let (manifest_json, payload_bytes, payload_sha256) =
+            self.load_installed_sync_bundle(manifest)?;
+
+        let begin_env = Envelope::plugin_sync_begin(PluginSyncBeginPayload {
+            plugin_id: manifest.id.clone(),
+            adapter_id: manifest.adapter_id.clone(),
+            version: manifest.version.clone(),
+            name: manifest.name.clone(),
+            description: manifest.description.clone(),
+            kind: format!("{:?}", manifest.kind),
+            manifest_json,
+            payload_size_bytes: payload_bytes.len() as u64,
+            payload_sha256: payload_sha256.clone(),
+        });
+        write_envelope(stream, &begin_env).await?;
+        expect_sync_ack(stream, &manifest.id).await?;
+
+        let mut offset = 0u64;
+        for (chunk_idx, chunk) in payload_bytes.chunks(PLUGIN_SYNC_CHUNK_SIZE).enumerate() {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(chunk);
+            let chunk_env = Envelope::plugin_sync_chunk(PluginSyncChunkPayload {
+                plugin_id: manifest.id.clone(),
+                offset,
+                chunk_index: chunk_idx as u32,
+                data_base64: b64,
+            });
+            write_envelope(stream, &chunk_env).await?;
+            offset += chunk.len() as u64;
+        }
+
+        let complete_env = Envelope::plugin_sync_complete(PluginSyncCompletePayload {
+            plugin_id: manifest.id.clone(),
+            payload_sha256: payload_sha256.clone(),
+        });
+        write_envelope(stream, &complete_env).await?;
+        expect_sync_ack(stream, &manifest.id).await?;
+
+        Ok(format!(
+            "Synced '{}' ({} bytes, sha256={}) to worker over authenticated transport",
+            manifest.id,
+            payload_bytes.len(),
+            payload_sha256
+        ))
+    }
+
+    /// Remove a plugin from a connected worker over an authenticated stream via `PLUGIN_REMOVE`.
+    pub async fn remove_from_worker_over_stream<S>(
+        &self,
+        plugin_id: &str,
+        stream: &mut S,
+    ) -> Result<(), PocketBridgeError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        PluginManifest::validate_id(plugin_id)?;
+        write_envelope(stream, &Envelope::plugin_remove(plugin_id)).await?;
+        expect_sync_ack(stream, plugin_id).await
+    }
+
+    /// Sync an installed plugin to an Android worker over authenticated zero-ADB transport
+    /// (AOA USB or LAN TCP). Never uses `adb push` or `adb shell run-as`.
     pub async fn sync_to_worker(
         &self,
         manifest: &PluginManifest,
-        device_serial: Option<&str>,
+        _device_serial: Option<&str>,
     ) -> Result<String, PocketBridgeError> {
         manifest.validate()?;
         let plugin_dir = self.plugin_dir_for(&manifest.id)?;
@@ -245,52 +446,64 @@ impl PluginManager {
             )));
         }
 
-        let remote_parent = "/data/local/tmp/pocketbridge/plugins/";
+        let transport = UnifiedTransport::new(DEFAULT_PORT)
+            .with_preference(TransportPreference::AoaOrLan);
 
-        let mut cmd = tokio::process::Command::new("adb");
-        if let Some(serial) = device_serial {
-            cmd.args(["-s", serial]);
-        }
-        cmd.args(["shell", "mkdir", "-p", remote_parent]);
-
-        let status = cmd.status().await;
-        match status {
-            Ok(s) if s.success() => {
-                // Now push files
-                let mut push_cmd = tokio::process::Command::new("adb");
-                if let Some(serial) = device_serial {
-                    push_cmd.args(["-s", serial]);
-                }
-                push_cmd.args(["push", plugin_dir.to_str().unwrap(), remote_parent]);
-                let push_res = push_cmd.output().await;
-                match push_res {
-                    Ok(output) if output.status.success() => {
-                        let out_msg = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        // Also mirror into app storage if run-as available
-                        let mut copy_cmd = tokio::process::Command::new("adb");
-                        if let Some(serial) = device_serial {
-                            copy_cmd.args(["-s", serial]);
-                        }
-                        let copy_script = format!(
-                            "run-as com.pocketbridge.worker mkdir -p files/plugins/{id} 2>/dev/null && run-as com.pocketbridge.worker cp -r /data/local/tmp/pocketbridge/plugins/{id}/* files/plugins/{id}/ 2>/dev/null || true",
-                            id = manifest.id
-                        );
-                        copy_cmd.args(["shell", &copy_script]);
-                        let _ = copy_cmd.output().await;
-
-                        Ok(format!("Synced '{}' to phone at {}: {}", manifest.id, remote_parent, out_msg))
-                    }
-                    Ok(output) => {
-                        let err_msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                        Ok(format!("Local installed; ADB push note: {}", err_msg))
-                    }
-                    Err(e) => Ok(format!("Local installed; ADB command unavailable: {e}")),
-                }
+        match transport
+            .connect_and_authenticate(
+                "pocketbridge-plugin-sync",
+                env!("CARGO_PKG_VERSION"),
+                AgentRole::Host,
+            )
+            .await
+        {
+            Ok((mut stream, _auth, kind)) => {
+                let note = self.sync_to_worker_over_stream(manifest, &mut stream).await?;
+                Ok(format!("{note} via {kind}"))
             }
-            _ => {
-                // Phone may not be connected via ADB at this instant, installation remains active on host
-                Ok("Installed locally on host (worker sync queued when phone connects)".to_string())
-            }
+            Err(e @ PocketBridgeError::AuthRequired(_))
+            | Err(e @ PocketBridgeError::AuthenticationFailed(_)) => Err(e),
+            Err(_) => Ok(
+                "Installed locally on host (worker sync queued when phone connects)".to_string(),
+            ),
         }
+    }
+}
+
+async fn expect_sync_ack<S>(stream: &mut S, plugin_id: &str) -> Result<(), PocketBridgeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let env = read_envelope(stream).await?;
+    validate_sync_ack_envelope(env, plugin_id)
+}
+
+fn validate_sync_ack_envelope(
+    env: Envelope,
+    plugin_id: &str,
+) -> Result<(), PocketBridgeError> {
+    match env.kind {
+        MessageKind::PluginSyncAck => {
+            let ack: PluginSyncAckPayload = serde_json::from_value(env.payload)?;
+            if !ack.success {
+                return Err(PocketBridgeError::PluginError(format!(
+                    "Worker rejected plugin sync/remove for '{}': {}",
+                    plugin_id,
+                    ack.error.unwrap_or_else(|| "unknown worker error".to_string())
+                )));
+            }
+            Ok(())
+        }
+        MessageKind::JobError => {
+            let err: JobErrorPayload = serde_json::from_value(env.payload)?;
+            Err(PocketBridgeError::PluginError(format!(
+                "Worker error during plugin sync for '{}': {} ({})",
+                plugin_id, err.message, err.error_code
+            )))
+        }
+        other => Err(PocketBridgeError::UnexpectedMessage {
+            expected: "PLUGIN_SYNC_ACK".into(),
+            got: format!("{other:?}"),
+        }),
     }
 }

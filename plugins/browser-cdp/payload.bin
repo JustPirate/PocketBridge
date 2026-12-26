@@ -1,0 +1,16 @@
+{
+  "magic": "PBCDP01",
+  "adapter_id": "browser_cdp.v1",
+  "protocol": "rfc6455-cdp",
+  "default_viewport": {
+    "width": 1280,
+    "height": 720
+  },
+  "extract_script": "(function(){var t=document.title||'';var txt=document.body?(document.body.innerText||''):'';return JSON.stringify({title:t,text:txt});})()",
+  "strip_tags": [
+    "script",
+    "style",
+    "noscript"
+  ],
+  "routing_policy": "active_on_host_background_on_worker"
+}

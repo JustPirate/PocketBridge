@@ -1,0 +1,17 @@
+{
+  "magic": "PBLLM01",
+  "adapter_id": "llm_pipeline.v1",
+  "rpc_backend": "ggml-rpc",
+  "default_rpc_port": 50052,
+  "host_binary": "llama-cli",
+  "worker_binary": "libggml_rpc_server.so",
+  "default_ctx_size": 2048,
+  "default_threads": 6,
+  "cli_flags": [
+    "--no-display-prompt",
+    "--simple-io",
+    "--no-warmup"
+  ],
+  "layer_split_strategy": "balanced_kv_compute_fit",
+  "os_headroom_mb": 1200
+}

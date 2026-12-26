@@ -1,9 +1,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use crate::error::PocketBridgeError;
+use super::ai_whisper::AiWhisperAdapter;
+use super::browser_cdp::BrowserCdpAdapter;
 use super::chunk_adapter::ChunkTransformAdapter;
 use super::data_analytics::DataAnalyticsAdapter;
 use super::image_batch::ImageBatchAdapter;
+use super::llm_llama::LlmLlamaAdapter;
+use super::media_ffmpeg::MediaFfmpegAdapter;
+use super::phone_cluster::PhoneClusterAdapter;
 use super::rendering::DistributedRenderingAdapter;
 use super::traits::{AdapterExecutionResult, WorkloadAdapter};
 use crate::plugin::dynamic_adapter::DynamicPluginAdapter;
@@ -38,13 +43,18 @@ impl AdapterRegistry {
         }
     }
 
-    /// Full standard suite (chunk_transform + image_batch + data_analytics + distributed_rendering + installed plugins).
+    /// Full standard suite (chunk_transform + all 7 plugin adapters + distributed_rendering + installed plugins).
     pub fn with_all_standard() -> Self {
         let mut reg = Self::new();
         reg.register(Arc::new(ChunkTransformAdapter));
         reg.register(Arc::new(ImageBatchAdapter));
         reg.register(Arc::new(DataAnalyticsAdapter));
         reg.register(Arc::new(DistributedRenderingAdapter::default()));
+        reg.register(Arc::new(LlmLlamaAdapter));
+        reg.register(Arc::new(AiWhisperAdapter));
+        reg.register(Arc::new(BrowserCdpAdapter));
+        reg.register(Arc::new(MediaFfmpegAdapter));
+        reg.register(Arc::new(PhoneClusterAdapter));
         reg.load_installed_plugins();
         reg
     }

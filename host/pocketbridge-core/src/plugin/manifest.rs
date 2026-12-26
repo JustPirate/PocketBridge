@@ -149,11 +149,13 @@ impl PluginManifest {
         Ok(())
     }
 
-    /// Validate a plugin ID (must be non-empty, max 64 chars, alphanumeric, '-' or '_').
+    /// Validate a plugin ID (must match `[a-zA-Z0-9_-]{1,64}`).
     pub fn validate_id(id: &str) -> Result<(), PocketBridgeError> {
         let trimmed = id.trim();
-        if trimmed.is_empty() {
-            return Err(PocketBridgeError::PluginError("Plugin ID cannot be empty".to_string()));
+        if trimmed.is_empty() || id != trimmed {
+            return Err(PocketBridgeError::PluginError(
+                "Plugin ID cannot be empty or contain leading/trailing whitespace".to_string(),
+            ));
         }
         if trimmed.len() > 64 {
             return Err(PocketBridgeError::PluginError(format!(
@@ -161,7 +163,10 @@ impl PluginManifest {
                 id
             )));
         }
-        if !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
             return Err(PocketBridgeError::PluginError(format!(
                 "Invalid plugin ID '{}': only alphanumeric characters, '-', and '_' are allowed (path traversal and injection characters are strictly rejected)",
                 id
@@ -170,11 +175,13 @@ impl PluginManifest {
         Ok(())
     }
 
-    /// Validate an adapter ID (must be non-empty, max 64 chars, alphanumeric, '-', '_', or '.').
+    /// Validate an adapter ID (must match `[a-zA-Z0-9_.-]{1,64}`).
     pub fn validate_adapter_id(adapter_id: &str) -> Result<(), PocketBridgeError> {
         let trimmed = adapter_id.trim();
-        if trimmed.is_empty() {
-            return Err(PocketBridgeError::PluginError("Adapter ID cannot be empty".to_string()));
+        if trimmed.is_empty() || adapter_id != trimmed {
+            return Err(PocketBridgeError::PluginError(
+                "Adapter ID cannot be empty or contain leading/trailing whitespace".to_string(),
+            ));
         }
         if trimmed.len() > 64 {
             return Err(PocketBridgeError::PluginError(format!(
@@ -182,7 +189,10 @@ impl PluginManifest {
                 adapter_id
             )));
         }
-        if !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+        if !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        {
             return Err(PocketBridgeError::PluginError(format!(
                 "Invalid adapter ID '{}': only alphanumeric characters, '-', '_', and '.' are allowed",
                 adapter_id

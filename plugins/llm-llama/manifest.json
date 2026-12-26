@@ -1,0 +1,21 @@
+{
+  "id": "llm-llama",
+  "name": "Distributed LLM Tensor Engine",
+  "version": "1.0.0",
+  "description": "Distributed transformer tensor inference via llama.cpp GGML RPC layer offloading",
+  "author": "PocketBridge AI Hub",
+  "license": "Apache-2.0",
+  "kind": "AiModel",
+  "adapter_id": "llm_pipeline.v1",
+  "capability_status": "implemented",
+  "requirements": {
+    "min_host_ram_mb": 2048,
+    "min_worker_ram_mb": 2048,
+    "min_worker_storage_mb": 256
+  },
+  "host_entrypoint": "llama-cli",
+  "worker_entrypoint": "libggml_rpc_server.so",
+  "download_url": null,
+  "sha256": "2c2d121225037095958a5a574a0322722238a6c664926c7bee15d76575110713",
+  "size_bytes": 408
+}

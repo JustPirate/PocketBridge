@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use crate::error::PocketBridgeError;
+pub use crate::job::remote_client::VerificationMode;
 
 /// Result of an adapter task execution (local or remote).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,6 +22,11 @@ pub trait WorkloadAdapter: Send + Sync {
 
     /// Human-readable description of what this adapter does.
     fn description(&self) -> &str;
+
+    /// Verification strategy for remote worker execution results.
+    fn verification_mode(&self) -> VerificationMode {
+        VerificationMode::BitExact
+    }
 
     /// Validate JSON input parameters before submission.
     fn validate_params(&self, params: &serde_json::Value) -> Result<(), PocketBridgeError>;

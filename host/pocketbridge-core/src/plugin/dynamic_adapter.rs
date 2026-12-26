@@ -1,13 +1,18 @@
 use std::sync::Arc;
 use serde_json::Value;
-use crate::adapter::traits::{AdapterExecutionResult, WorkloadAdapter};
-use crate::adapter::image_batch::ImageBatchAdapter;
+use crate::adapter::ai_whisper::AiWhisperAdapter;
+use crate::adapter::browser_cdp::BrowserCdpAdapter;
 use crate::adapter::data_analytics::DataAnalyticsAdapter;
+use crate::adapter::image_batch::ImageBatchAdapter;
+use crate::adapter::llm_llama::LlmLlamaAdapter;
+use crate::adapter::media_ffmpeg::MediaFfmpegAdapter;
+use crate::adapter::phone_cluster::PhoneClusterAdapter;
+use crate::adapter::traits::{AdapterExecutionResult, VerificationMode, WorkloadAdapter};
 use crate::error::PocketBridgeError;
 use super::manifest::PluginManifest;
 
 /// Dynamic adapter wrapper that bridges an installed plugin package into the WorkloadAdapter trait.
-/// Only plugins with genuine native execution backends are permitted to execute.
+/// All 7 catalog plugins are backed by genuine native execution pipelines.
 pub struct DynamicPluginAdapter {
     manifest: PluginManifest,
     inner_adapter: Option<Arc<dyn WorkloadAdapter>>,
@@ -19,6 +24,11 @@ impl DynamicPluginAdapter {
         let inner: Option<Arc<dyn WorkloadAdapter>> = match manifest.adapter_id.as_str() {
             "image_batch.v1" => Some(Arc::new(ImageBatchAdapter)),
             "data_analytics.v1" => Some(Arc::new(DataAnalyticsAdapter)),
+            "llm_pipeline.v1" => Some(Arc::new(LlmLlamaAdapter)),
+            "ai_whisper.v1" => Some(Arc::new(AiWhisperAdapter)),
+            "browser_cdp.v1" => Some(Arc::new(BrowserCdpAdapter)),
+            "media_ffmpeg.v1" => Some(Arc::new(MediaFfmpegAdapter)),
+            "phone_cluster.v1" => Some(Arc::new(PhoneClusterAdapter)),
             _ => None,
         };
 
@@ -46,6 +56,14 @@ impl WorkloadAdapter for DynamicPluginAdapter {
 
     fn description(&self) -> &str {
         &self.manifest.description
+    }
+
+    fn verification_mode(&self) -> VerificationMode {
+        if let Some(inner) = &self.inner_adapter {
+            inner.verification_mode()
+        } else {
+            VerificationMode::BitExact
+        }
     }
 
     fn validate_params(&self, params: &Value) -> Result<(), PocketBridgeError> {

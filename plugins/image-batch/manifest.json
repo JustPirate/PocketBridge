@@ -1,0 +1,21 @@
+{
+  "id": "image-batch",
+  "name": "Image Batch Processor",
+  "version": "1.0.0",
+  "description": "High-throughput parallel image resizing, inversion, and box-blur filtering",
+  "author": "PocketBridge Core Team",
+  "license": "Apache-2.0",
+  "kind": "Native",
+  "adapter_id": "image_batch.v1",
+  "capability_status": "hardware_tested",
+  "requirements": {
+    "min_host_ram_mb": 256,
+    "min_worker_ram_mb": 128,
+    "min_worker_storage_mb": 15
+  },
+  "host_entrypoint": "image_batch",
+  "worker_entrypoint": "libimage_batch.so",
+  "download_url": null,
+  "sha256": "ea1ac84874c89648175eafd4cabceeb08de962206605f15b6932d6b18dd0d7e0",
+  "size_bytes": 469
+}
