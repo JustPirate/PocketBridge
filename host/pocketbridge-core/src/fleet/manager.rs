@@ -1,10 +1,17 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::process::Command;
 use tracing::{debug, error, info, warn};
 
+use crate::auth::PairedDevicesStore;
 use crate::error::PocketBridgeError;
 use crate::profiler::DeviceProfile;
+use crate::protocol::AgentRole;
+use crate::transport::{
+    LanTransport, SessionBroker, StreamMux, TransportKind, TransportPreference, UnifiedTransport,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeStatus {
@@ -219,6 +226,10 @@ impl WorkerNode {
 pub struct FleetManager {
     pub base_port: u16,
     pub nodes: Vec<WorkerNode>,
+    adb_fallback: bool,
+    pairing_code: Option<String>,
+    broker: Arc<SessionBroker>,
+    node_transports: HashMap<String, TransportKind>,
 }
 
 impl Default for FleetManager {
@@ -232,7 +243,29 @@ impl FleetManager {
         Self {
             base_port,
             nodes: Vec::new(),
+            adb_fallback: false,
+            pairing_code: None,
+            broker: Arc::new(SessionBroker::new()),
+            node_transports: HashMap::new(),
         }
+    }
+
+    pub fn with_adb_fallback(mut self, enabled: bool) -> Self {
+        self.adb_fallback = enabled;
+        self
+    }
+
+    pub fn with_pairing_code(mut self, code: impl Into<String>) -> Self {
+        self.pairing_code = Some(code.into());
+        self
+    }
+
+    pub fn session_broker(&self) -> &Arc<SessionBroker> {
+        &self.broker
+    }
+
+    pub fn node_transport_kind(&self, serial: &str) -> Option<TransportKind> {
+        self.node_transports.get(serial).copied()
     }
 
     pub fn add_node(&mut self, serial: String, port: u16) {
@@ -763,18 +796,24 @@ impl FleetManager {
                 )));
             };
 
-        if is_remote && port_to_remove > 0 {
-            Self::remove_forward(&target_id, port_to_remove).await?;
+        let transport_kind = self.node_transports.get(serial).copied();
+        if is_remote {
+            let _ = self.broker.remove(serial).await;
+            if port_to_remove > 0 && matches!(transport_kind, None | Some(TransportKind::Adb)) {
+                Self::remove_forward(&target_id, port_to_remove).await?;
+            }
         }
 
-        info!("Torn down session and port forward for worker {serial} on port {port_to_remove}");
+        info!("Torn down session for worker {serial} (port {port_to_remove})");
         Ok(())
     }
 
     /// Clean teardown of all active node sessions and port forwards.
     pub async fn teardown_all_sessions(&mut self) -> Result<(), PocketBridgeError> {
+        self.broker.clear().await;
         for node in &mut self.nodes {
             if node.is_remote() {
+                let transport_kind = self.node_transports.get(&node.serial).copied();
                 let port = node
                     .session
                     .as_ref()
@@ -784,18 +823,199 @@ impl FleetManager {
                 node.session = None;
                 node.state = WorkerNodeState::Disconnected;
                 node.identity.status = NodeStatus::Offline;
-                if port > 0 {
+                if port > 0 && matches!(transport_kind, None | Some(TransportKind::Adb)) {
                     let _ = Self::remove_forward(&target_id, port).await;
                 }
             }
         }
-        info!("All remote fleet node sessions and forwards torn down cleanly");
+        info!("All remote fleet node sessions torn down cleanly");
         Ok(())
     }
 
-    /// Query adb devices -l, resolve immutable hardware serials,
-    /// quarantine unauthorized/unresolvable devices, and configure per-device port forwards.
+    /// Register an authenticated `StreamMux` worker discovered via AOA USB or LAN.
+    async fn register_mux_worker(
+        &mut self,
+        worker_id: String,
+        kind: TransportKind,
+        agent_name: String,
+        agent_version: String,
+        mux: Arc<StreamMux>,
+        port_hint: u16,
+    ) {
+        let mut profile = DeviceProfile {
+            role: "worker".into(),
+            hostname: None,
+            os: "Android".into(),
+            os_version: agent_version,
+            architecture: "aarch64".into(),
+            cpu_model: agent_name.clone(),
+            cpu_cores: 8,
+            ram_total_bytes: 0,
+            ram_available_bytes: None,
+            gpu: None,
+            storage_total_bytes: None,
+            storage_available_bytes: None,
+            android_api_level: None,
+            device_model: Some(agent_name),
+            soc: None,
+            battery_percent: None,
+            battery_charging: None,
+            thermal_status: None,
+        };
+
+        if let Ok(hb) = mux.request_heartbeat(0, Duration::from_secs(3)).await {
+            if let Some(total) = hb.memory_total_bytes {
+                profile.ram_total_bytes = total;
+                if let Some(used) = hb.memory_used_bytes {
+                    profile.ram_available_bytes = Some(total.saturating_sub(used));
+                }
+            }
+            profile.battery_percent = hb.battery_percent;
+            profile.battery_charging = hb.battery_charging;
+            profile.thermal_status = hb.thermal_status;
+        }
+
+        self.broker.insert(worker_id.clone(), mux).await;
+        self.node_transports.insert(worker_id.clone(), kind);
+
+        let port = if port_hint > 0 { port_hint } else { self.base_port };
+        if let Some(existing) = self.nodes.iter_mut().find(|n| n.serial == worker_id) {
+            existing.port = port;
+            existing.session = Some(WorkerSession::new(port));
+            existing.state = WorkerNodeState::Connected;
+            existing.identity.status = NodeStatus::Online;
+            existing.identity.is_quarantined = false;
+            existing.identity.quarantine_reason = None;
+            existing.profile = Some(profile);
+        } else {
+            let mut node = WorkerNode::with_identity(
+                NodeIdentity::new_online(worker_id.clone()),
+                port,
+            );
+            node.profile = Some(profile);
+            self.nodes.push(node);
+        }
+    }
+
+    /// Discover and authenticate Android workers without ADB:
+    /// 1. Direct USB AOA 2.0 (`UnifiedTransport` AoaOnly)
+    /// 2. Guided LAN mDNS `_pocketbridge._tcp.local.` + `paired_devices.json` endpoints
+    pub async fn discover_and_setup_zero_adb(&mut self) -> Result<usize, PocketBridgeError> {
+        let mut discovered = 0usize;
+
+        // 1. Try direct AOA USB if a candidate/accessory device is on the bus
+        let mut aoa_transport =
+            UnifiedTransport::new(self.base_port).with_preference(TransportPreference::AoaOnly);
+        if let Some(ref code) = self.pairing_code {
+            aoa_transport = aoa_transport.with_pairing_code(code);
+        }
+        if aoa_transport.aoa().check_available() {
+            match aoa_transport
+                .connect_multiplexed("pocketbridge-fleet", env!("CARGO_PKG_VERSION"), AgentRole::Host)
+                .await
+            {
+                Ok((mux, auth_info, kind)) => {
+                    let wid = auth_info.worker_id.clone();
+                    self.register_mux_worker(
+                        wid,
+                        kind,
+                        auth_info.worker_hello.agent_name,
+                        auth_info.worker_hello.agent_version,
+                        mux,
+                        0,
+                    )
+                    .await;
+                    discovered += 1;
+                }
+                Err(PocketBridgeError::AuthRequired(msg))
+                | Err(PocketBridgeError::AuthenticationFailed(msg)) => {
+                    warn!("AOA worker discovered but requires/failed auth: {msg}");
+                }
+                Err(e) => {
+                    debug!("AOA worker probe skipped: {e}");
+                }
+            }
+        }
+
+        // 2. Discover LAN workers via mDNS (`224.0.0.251:5353`) + paired_devices.json hints
+        let mut lan_candidates: Vec<(String, u16)> = Vec::new();
+        if let Ok(mdns_devs) = LanTransport::discover(Duration::from_millis(500)).await {
+            for dev in mdns_devs {
+                lan_candidates.push((dev.host, dev.port));
+            }
+        }
+        if let Ok(store) = PairedDevicesStore::load_default() {
+            for rec in store.list_workers() {
+                if let Some(ref host) = rec.host_hint {
+                    let port = rec.port_hint.unwrap_or(self.base_port);
+                    if !lan_candidates.iter().any(|(h, p)| h == host && *p == port) {
+                        lan_candidates.push((host.clone(), port));
+                    }
+                }
+            }
+        }
+
+        for (host, port) in lan_candidates {
+            let mut lan_transport = UnifiedTransport::new(port)
+                .with_preference(TransportPreference::LanOnly)
+                .with_lan_host(&host, port);
+            if let Some(ref code) = self.pairing_code {
+                lan_transport = lan_transport.with_pairing_code(code);
+            }
+            match lan_transport
+                .connect_multiplexed("pocketbridge-fleet", env!("CARGO_PKG_VERSION"), AgentRole::Host)
+                .await
+            {
+                Ok((mux, auth_info, kind)) => {
+                    let wid = auth_info.worker_id.clone();
+                    if self.node_transports.contains_key(&wid) {
+                        // Already connected over AOA USB; skip duplicate LAN session
+                        mux.shutdown();
+                        continue;
+                    }
+                    self.register_mux_worker(
+                        wid,
+                        kind,
+                        auth_info.worker_hello.agent_name,
+                        auth_info.worker_hello.agent_version,
+                        mux,
+                        port,
+                    )
+                    .await;
+                    discovered += 1;
+                }
+                Err(PocketBridgeError::AuthRequired(msg))
+                | Err(PocketBridgeError::AuthenticationFailed(msg)) => {
+                    warn!("LAN worker at {host}:{port} requires/failed auth: {msg}");
+                }
+                Err(e) => {
+                    debug!("LAN candidate {host}:{port} unreachable: {e}");
+                }
+            }
+        }
+
+        Ok(discovered)
+    }
+
+    /// Discover workers via zero-ADB (`UnifiedTransport`: AOA USB + LAN) first,
+    /// falling back to legacy ADB only if explicitly enabled (`adb_fallback == true` or
+    /// `POCKETBRIDGE_ENABLE_ADB_FALLBACK=1`) and zero-ADB discovered 0 devices.
     pub async fn discover_and_setup(&mut self) -> Result<usize, PocketBridgeError> {
+        let zero_adb_count = self.discover_and_setup_zero_adb().await?;
+        if zero_adb_count > 0 {
+            return Ok(zero_adb_count);
+        }
+
+        let env_adb = std::env::var("POCKETBRIDGE_ENABLE_ADB_FALLBACK").as_deref() == Ok("1");
+        if !self.adb_fallback && !env_adb {
+            return Ok(0);
+        }
+
+        self.discover_and_setup_adb().await
+    }
+
+    /// Legacy ADB device discovery and port-forwarding fallback.
+    pub async fn discover_and_setup_adb(&mut self) -> Result<usize, PocketBridgeError> {
         let output = match Command::new("adb")
             .arg("devices")
             .arg("-l")

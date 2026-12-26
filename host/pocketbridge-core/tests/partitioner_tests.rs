@@ -1,8 +1,27 @@
 use pocketbridge_core::{
-    DistributedLayerPlan, GgufModel,
+    discover_models, DistributedLayerPlan, GgufModel,
 };
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+fn find_model_matching(pattern: &str) -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("POCKETBRIDGE_TEST_MODEL") {
+        let pb = PathBuf::from(p);
+        if pb.is_file()
+            && pb
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.contains(pattern))
+                .unwrap_or(false)
+        {
+            return Some(pb);
+        }
+    }
+    discover_models(&[])
+        .into_iter()
+        .find(|m| m.name.contains(pattern))
+        .map(|m| m.path)
+}
 
 #[test]
 fn test_invalid_model_path_fails_safely() {
@@ -30,11 +49,10 @@ fn test_corrupt_gguf_magic_fails_safely() {
 
 #[test]
 fn test_low_phone_memory_rejection() {
-    let model_path = Path::new("/media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf");
-    if !model_path.exists() {
+    let Some(model_path) = find_model_matching("Llama-3.2-3B") else {
         return;
-    }
-    let model = GgufModel::open(model_path).expect("3B model should parse");
+    };
+    let model = GgufModel::open(&model_path).expect("3B model should parse");
 
     // Host has 10 GB, but phone worker has only 250 MB safe RAM (far below even 1 layer + tied output requirements of ~387 MB)
     let host_ram = 10_000_000_000u64;
@@ -63,11 +81,10 @@ fn test_low_phone_memory_rejection() {
 
 #[test]
 fn test_insufficient_safe_memory_combined_rejection() {
-    let model_path = Path::new("/media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf");
-    if !model_path.exists() {
+    let Some(model_path) = find_model_matching("Llama-3.2-3B") else {
         return;
-    }
-    let model = GgufModel::open(model_path).expect("3B model should parse");
+    };
+    let model = GgufModel::open(&model_path).expect("3B model should parse");
 
     // Both host and worker have severely restricted memory (e.g. 500 MB each, total 1 GB for a 2 GB model)
     let host_ram = 500_000_000u64;
@@ -84,11 +101,10 @@ fn test_insufficient_safe_memory_combined_rejection() {
 
 #[test]
 fn test_real_1b_automatic_partitioning() {
-    let model_path = Path::new("/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf");
-    if !model_path.exists() {
+    let Some(model_path) = find_model_matching("Llama-3.2-1B") else {
         return;
-    }
-    let model = GgufModel::open(model_path).expect("1B model should parse");
+    };
+    let model = GgufModel::open(&model_path).expect("1B model should parse");
     assert_eq!(model.block_count, 16);
     assert_eq!(model.embedding_length, 2048);
 
@@ -110,11 +126,10 @@ fn test_real_1b_automatic_partitioning() {
 
 #[test]
 fn test_real_3b_automatic_partitioning() {
-    let model_path = Path::new("/media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf");
-    if !model_path.exists() {
+    let Some(model_path) = find_model_matching("Llama-3.2-3B") else {
         return;
-    }
-    let model = GgufModel::open(model_path).expect("3B model should parse");
+    };
+    let model = GgufModel::open(&model_path).expect("3B model should parse");
     assert_eq!(model.block_count, 28);
     assert_eq!(model.embedding_length, 3072);
 
@@ -136,11 +151,10 @@ fn test_real_3b_automatic_partitioning() {
 
 #[test]
 fn test_tied_embeddings_accounted_on_worker() {
-    let model_path = Path::new("/media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf");
-    if !model_path.exists() {
+    let Some(model_path) = find_model_matching("Llama-3.2-3B") else {
         return;
-    }
-    let model = GgufModel::open(model_path).expect("3B model should parse");
+    };
+    let model = GgufModel::open(&model_path).expect("3B model should parse");
     let plan = DistributedLayerPlan::plan(&model, 10_500_000_000, 2_800_000_000, 350.0);
 
     // In Llama 3.2, output.weight is tied to token_embd.weight.
@@ -160,11 +174,10 @@ fn test_tied_embeddings_accounted_on_worker() {
 
 #[test]
 fn test_kv_cache_scaling_with_context() {
-    let model_path = Path::new("/media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf");
-    if !model_path.exists() {
+    let Some(model_path) = find_model_matching("Llama-3.2-3B") else {
         return;
-    }
-    let model = GgufModel::open(model_path).expect("3B model should parse");
+    };
+    let model = GgufModel::open(&model_path).expect("3B model should parse");
 
     let kv_512 = model.kv_cache_bytes(512, 14);
     let kv_2048 = model.kv_cache_bytes(2048, 14);
@@ -176,11 +189,10 @@ fn test_kv_cache_scaling_with_context() {
 
 #[test]
 fn test_plan_with_context_accounts_for_kv_and_compute() {
-    let model_path = Path::new("/media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf");
-    if !model_path.exists() {
+    let Some(model_path) = find_model_matching("Llama-3.2-3B") else {
         return;
-    }
-    let model = GgufModel::open(model_path).expect("3B model should parse");
+    };
+    let model = GgufModel::open(&model_path).expect("3B model should parse");
 
     // Host 10.5 GB, Worker 2.8 GB, 2048 context size
     let plan = DistributedLayerPlan::plan_with_context(&model, 10_500_000_000, 2_800_000_000, 2048, 350.0);
@@ -210,11 +222,10 @@ fn test_plan_with_context_accounts_for_kv_and_compute() {
 
 #[test]
 fn test_plan_with_context_constrains_worker_allocation_safely() {
-    let model_path = Path::new("/media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf");
-    if !model_path.exists() {
+    let Some(model_path) = find_model_matching("Llama-3.2-3B") else {
         return;
-    }
-    let model = GgufModel::open(model_path).expect("3B model should parse");
+    };
+    let model = GgufModel::open(&model_path).expect("3B model should parse");
 
     // Worker only has 800 MB safe RAM.
     // 14 layers require ~1.23 GB (1065 weights + 104 KV + 66 compute).

@@ -55,4 +55,10 @@ pub enum PocketBridgeError {
 
     #[error("Storage error: {0}")]
     StorageError(String),
+
+    #[error("Worker authentication required: {0}")]
+    AuthRequired(String),
+
+    #[error("Worker authentication failed: {0}")]
+    AuthenticationFailed(String),
 }

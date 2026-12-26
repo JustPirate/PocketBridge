@@ -1,5 +1,5 @@
+use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Once;
 use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -8,20 +8,10 @@ use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 
 pub const DEFAULT_S25_ULTRA_SERIAL: &str = "RZCY10KPY2L";
-pub const DEFAULT_ADB_DIR: &str = "/home/pirate/Android/platform-tools";
-
-static INIT_PATH: Once = Once::new();
 
 #[allow(dead_code)]
 pub fn ensure_adb_on_path() {
-    INIT_PATH.call_once(|| {
-        let current_path = std::env::var("PATH").unwrap_or_default();
-        let adb_dir = DEFAULT_ADB_DIR;
-        if !current_path.split(':').any(|p| p == adb_dir) && std::path::Path::new(adb_dir).exists() {
-            let new_path = format!("{adb_dir}:{current_path}");
-            std::env::set_var("PATH", new_path);
-        }
-    });
+    pocketbridge_core::ensure_adb_on_path();
 }
 
 #[allow(dead_code)]
@@ -345,17 +335,25 @@ impl RealRpcServerProcess {
     }
 
     pub async fn spawn_on_port(preferred_port: u16) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let binary_path = "/media/pirate/Shared/currently working/PocketBridge/third_party/llama.cpp/build-host/bin/ggml-rpc-server";
-        let lib_dir = "/media/pirate/Shared/currently working/PocketBridge/third_party/llama.cpp/build-host/bin";
+        let project_root = pocketbridge_core::resolve_project_root();
+        let binary_path = pocketbridge_core::RuntimeProvisioner::new()
+            .resolve_ggml_rpc_server()
+            .unwrap_or_else(|| {
+                project_root.join("third_party/llama.cpp/build-host/bin/ggml-rpc-server")
+            });
+        let lib_dir = binary_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("/usr/lib"));
 
         let mut child_process = None;
         let mut assigned_real_port = 0;
 
         for _ in 0..3 {
             let real_port = get_free_port().await;
-            let mut child = Command::new(binary_path)
+            let mut child = Command::new(&binary_path)
                 .args(["-p", &real_port.to_string(), "-H", "127.0.0.1"])
-                .env("LD_LIBRARY_PATH", format!("{}:/usr/lib", lib_dir))
+                .env("LD_LIBRARY_PATH", format!("{}:/usr/lib", lib_dir.display()))
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()?;

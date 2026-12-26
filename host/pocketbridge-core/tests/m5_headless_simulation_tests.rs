@@ -29,7 +29,18 @@ use pocketbridge_core::protocol::HeartbeatPayload;
 
 use common::RealRpcServerProcess;
 
-pub const REAL_MODEL_PATH: &str = "/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf";
+fn find_real_model_path() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("POCKETBRIDGE_TEST_MODEL") {
+        let pb = std::path::PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    pocketbridge_core::discover_models(&[])
+        .into_iter()
+        .map(|m| m.path)
+        .next()
+}
 
 // ============================================================================
 // 1. HEADLESS SIMULATION HARNESS: SIMULATED RPC ENDPOINT
@@ -125,7 +136,7 @@ pub fn render_synthetic_tile(
     }
 
     TilePacket {
-        coords: coords.clone(),
+        coords: *coords,
         data,
         worker_id: Some(worker_id.to_string()),
     }
@@ -267,7 +278,10 @@ async fn test_device_worker_telemetry_consistency() {
 
 #[test]
 fn test_device_worker_distributed_layer_plan() {
-    let model = GgufModel::open(REAL_MODEL_PATH).expect("open real GGUF model");
+    let Some(model_path) = find_real_model_path() else {
+        return;
+    };
+    let model = GgufModel::open(&model_path).expect("open real GGUF model");
     let host_available = 10_500_000_000u64;
     let worker_free_ram = 10_800_000_000u64;
 
@@ -367,7 +381,7 @@ fn test_headless_rendering_adversarial_error_handling() {
     let valid_tiles = adapter.slice_tiles(100, 100, 50, 50).unwrap();
     let mut packets: Vec<TilePacket> = valid_tiles
         .iter()
-        .map(|t| TilePacket::new(t.clone(), vec![0u8; t.expected_byte_len(format)]))
+        .map(|t| TilePacket::new(*t, vec![0u8; t.expected_byte_len(format)]))
         .collect();
 
     // Corrupt one packet's payload
@@ -663,13 +677,13 @@ async fn test_adversarial_simulated_rpc_rapid_bind_unbind_cycles() {
     for cycle in 0..5 {
         let rpc = RealRpcServerProcess::spawn()
             .await
-            .expect(&format!("cycle {cycle} bind failed"));
+            .unwrap_or_else(|e| panic!("cycle {cycle} bind failed: {e}"));
         let port = rpc.real_port;
         assert!(port > 0);
 
         let mut client = TcpStream::connect(format!("127.0.0.1:{port}"))
             .await
-            .expect(&format!("cycle {cycle} connect failed"));
+            .unwrap_or_else(|e| panic!("cycle {cycle} connect failed: {e}"));
         client.write_u8(RPC_CMD_HELLO).await.unwrap();
         client.write_u64_le(24).await.unwrap();
         let mut hello_body = [0u8; 24];
@@ -725,12 +739,15 @@ fn test_adversarial_device_worker_telemetry_bounds_thermals() {
 
 #[test]
 fn test_adversarial_device_worker_memory_extremes_and_layer_planning() {
-    let model = GgufModel::open(REAL_MODEL_PATH).expect("open real GGUF model");
+    let Some(model_path) = find_real_model_path() else {
+        return;
+    };
+    let model = GgufModel::open(&model_path).expect("open real GGUF model");
 
     // Extreme A: Zero Free RAM on worker
     let plan_zero = DistributedLayerPlan::plan_with_context(&model, 10_000_000_000, 0, 4096, 350.0);
-    assert_eq!(plan_zero.worker_ram_fits, false);
-    assert_eq!(plan_zero.can_execute_hybrid_distributed, false);
+    assert!(!plan_zero.worker_ram_fits);
+    assert!(!plan_zero.can_execute_hybrid_distributed);
 
     // Extreme B: High memory worker (120 GB RAM)
     let plan_high = DistributedLayerPlan::plan_with_context(&model, 10_000_000_000, 120 * 1024 * 1024 * 1024, 4096, 350.0);

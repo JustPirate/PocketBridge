@@ -22,29 +22,60 @@ fn test_unbacked_plugins_cannot_execute_in_production() {
 }
 
 #[test]
-fn test_planned_plugins_isolated_from_production_catalog() {
+fn test_production_catalog_all_seven_plugins_executable() {
     let catalog = default_catalog();
-    assert_eq!(catalog.len(), 2);
-    for plugin in &catalog {
-        assert_eq!(plugin.capability_status, CapabilityStatus::HardwareTested);
-        assert!(plugin.id == "image-batch" || plugin.id == "data-analytics");
+    assert_eq!(catalog.len(), 7);
+    let expected_ids = [
+        "image-batch",
+        "data-analytics",
+        "llm-llama",
+        "ai-whisper",
+        "browser-cdp",
+        "media-ffmpeg",
+        "phone-cluster",
+    ];
+    for id in expected_ids {
+        let plugin = find_catalog_plugin(id).unwrap_or_else(|| {
+            panic!("Expected production plugin '{id}' in default_catalog()")
+        });
+        assert!(
+            matches!(
+                plugin.capability_status,
+                CapabilityStatus::HardwareTested | CapabilityStatus::Implemented
+            ),
+            "Plugin '{}' must be executable, got {:?}",
+            plugin.id,
+            plugin.capability_status
+        );
+        assert!(plugin.size_bytes > 0);
+        assert!(plugin.sha256.is_some());
     }
 
     let planned = planned_catalog();
-    assert_eq!(planned.len(), 5);
-    for p in planned {
-        assert_eq!(p.capability_status, CapabilityStatus::Planned);
-        assert!(find_catalog_plugin(&p.id).is_none());
-    }
+    assert!(planned.is_empty(), "All 7 plugins are now promoted; planned_catalog() must be empty");
+    assert!(find_planned_plugin("ai-whisper").is_none());
 }
 
 #[test]
-fn test_planned_plugin_cannot_be_installed() {
+fn test_unknown_and_planned_plugin_cannot_be_installed() {
     let temp = tempfile::tempdir().unwrap();
     let manager = pocketbridge_core::PluginManager::new(temp.path());
 
-    let whisper_planned = find_planned_plugin("ai-whisper").unwrap();
-    let err = manager.install_manifest(&whisper_planned, None).unwrap_err();
+    // Unknown plugin ID fails cleanly
+    let unknown_err = manager
+        .install_from_catalog("nonexistent-plugin-xyz", 16384, None)
+        .unwrap_err();
+    match unknown_err {
+        PocketBridgeError::PluginError(msg) => {
+            assert!(msg.contains("not found") || msg.contains("Unknown"));
+        }
+        other => panic!("Expected PluginError for unknown plugin ID, got {:?}", other),
+    }
+
+    // Any manifest marked CapabilityStatus::Planned is still rejected at install time
+    let mut planned_stub = find_catalog_plugin("ai-whisper").unwrap();
+    planned_stub.capability_status = CapabilityStatus::Planned;
+    let err = manager.install_manifest(&planned_stub, None).unwrap_err();
     match err {
         PocketBridgeError::PluginError(msg) => {
             assert!(msg.contains("Cannot install planned plugin"));
@@ -211,9 +242,9 @@ fn test_storage_guard_small_metadata_write_allowed() {
     assert_eq!(preflight.requested_bytes, 10 * 1024);
     assert!(preflight.available_bytes > 200 * 1024 * 1024);
 
-    // 2. Simulated evaluation: small write (1 MB) succeeds with 1.2 GB available (like root or Shared partition)
+    // 2. Simulated evaluation: small write (1 MB) succeeds with 1.2 GB available
     let sim = StorageGuard::validate_write_destination_with_available(
-        Path::new("/media/pirate/Shared/config.json"),
+        Path::new("/var/tmp/pocketbridge/config.json"),
         1024 * 1024, // 1 MB
         50,          // 50 MB reserve
         1_200_000_000, // 1.2 GB available
@@ -228,7 +259,7 @@ fn test_storage_guard_low_space_rejection() {
 
     // Available space is only 150 MB; small write requires 200 MB reserve
     let err = StorageGuard::validate_write_destination_with_available(
-        Path::new("/media/pirate/Shared/test.cfg"),
+        Path::new("/var/tmp/pocketbridge/test.cfg"),
         10 * 1024 * 1024, // 10 MB
         50,
         150 * 1024 * 1024, // 150 MB available
@@ -250,7 +281,7 @@ fn test_storage_guard_large_model_on_constrained_destination_rejection() {
 
     // Attempting to write a 4.1 GB model on a constrained 1.2 GB partition
     let err = StorageGuard::validate_write_destination_with_available(
-        Path::new("/media/pirate/Shared/models/Mistral-7B.gguf"),
+        Path::new("/var/tmp/pocketbridge/models/Mistral-7B.gguf"),
         4_372_812_000, // 4.1 GB model
         500,
         1_200_000_000, // 1.2 GB available
@@ -259,7 +290,8 @@ fn test_storage_guard_large_model_on_constrained_destination_rejection() {
     match err {
         PocketBridgeError::StorageError(msg) => {
             assert!(msg.contains("Insufficient storage"));
-            assert!(msg.contains("/run/media/pirate/New Volume/"));
+            assert!(msg.contains("Actionable Guidance:"));
+            assert!(msg.contains("sufficient capacity"));
         }
         other => panic!("Expected StorageError, got: {:?}", other),
     }
@@ -267,7 +299,7 @@ fn test_storage_guard_large_model_on_constrained_destination_rejection() {
     // Even if it barely fits (e.g. 4.8 GB available for a 4.1 GB write),
     // it must be rejected because it leaves less than safety reserve or violates the 5.0 GB minimum for heavy models
     let err_margin = StorageGuard::validate_write_destination_with_available(
-        Path::new("/media/pirate/Shared/models/Mistral-7B.gguf"),
+        Path::new("/var/tmp/pocketbridge/models/Mistral-7B.gguf"),
         4_372_812_000,
         500,
         4_800_000_000, // 4.8 GB available (< 5.0 GB)
@@ -276,7 +308,8 @@ fn test_storage_guard_large_model_on_constrained_destination_rejection() {
     match err_margin {
         PocketBridgeError::StorageError(msg) => {
             assert!(msg.contains("rejected on constrained partition") || msg.contains("Insufficient storage"));
-            assert!(msg.contains("/run/media/pirate/New Volume/"));
+            assert!(msg.contains("Actionable Guidance:"));
+            assert!(msg.contains("sufficient capacity") || msg.contains("high-capacity storage"));
         }
         other => panic!("Expected StorageError, got: {:?}", other),
     }
@@ -289,7 +322,7 @@ fn test_storage_guard_normal_destination_success() {
 
     // Normal destination: external SSD with 235 GB available
     let res = StorageGuard::validate_write_destination_with_available(
-        Path::new("/run/media/pirate/New Volume/models/Mistral-7B.gguf"),
+        Path::new("/mnt/external/models/Mistral-7B.gguf"),
         4_372_812_000,
         500,
         235_000_000_000, // 235 GB available
@@ -307,7 +340,7 @@ fn test_storage_guard_no_blanket_restriction() {
     // A blanket rule of "block all writes if available < 2 GB" would break small 5 KB config writes
     // on a partition with 1.1 GB available. PocketBridge storage guard MUST allow small writes.
     let small_write = StorageGuard::validate_write_destination_with_available(
-        Path::new("/home/pirate/.pocketbridge/config.json"),
+        Path::new("/var/tmp/user/.pocketbridge/config.json"),
         5 * 1024,
         50,
         1_100_000_000, // 1.1 GB available

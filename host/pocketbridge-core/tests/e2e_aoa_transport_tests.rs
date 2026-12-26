@@ -115,8 +115,8 @@ async fn test_aoa_device_pid_enumeration_filter() {
 #[tokio::test]
 async fn test_aoa_unsupported_protocol_version_rejection() {
     // Protocol versions < 2 must be rejected per AOA 2.0 specification
-    let version = 1u16;
-    assert!(version < 2, "Protocol version 1 must be treated as unsupported");
+    let unsupported_version = std::hint::black_box(1u16);
+    assert!(unsupported_version < 2, "Protocol version 1 must be treated as unsupported");
 }
 
 #[tokio::test]
@@ -133,13 +133,16 @@ async fn test_aoa_string_index_out_of_bounds() {
     for (i, &idx) in valid_indices.iter().enumerate() {
         assert_eq!(idx as usize, i);
     }
-    assert!(6 > AOA_STR_SERIAL);
+    let out_of_bounds_idx = std::hint::black_box(6u16);
+    assert!(out_of_bounds_idx > AOA_STR_SERIAL);
 }
 
 #[tokio::test]
 async fn test_aoa_empty_string_rejection() {
-    let mut config = AoaConfig::default();
-    config.manufacturer = "".into();
+    let config = AoaConfig {
+        manufacturer: "".into(),
+        ..Default::default()
+    };
     assert!(config.manufacturer.is_empty());
 }
 

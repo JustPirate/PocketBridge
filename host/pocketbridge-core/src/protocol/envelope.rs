@@ -37,6 +37,11 @@ impl Envelope {
         self.session_id = session_id.into();
         self
     }
+
+    pub fn with_protocol_version(mut self, version: u32) -> Self {
+        self.protocol_version = version;
+        self
+    }
 }
 
 pub fn current_unix_ms() -> u64 {
@@ -46,13 +51,14 @@ pub fn current_unix_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// All message kinds from PROTOCOL.md §3 and benchmark extensions.
+/// All message kinds from PROTOCOL.md §3 and benchmark / security / RPC / plugin sync extensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MessageKind {
     Hello,
     AuthChallenge,
     AuthProof,
+    AuthResult,
     Capabilities,
     Heartbeat,
     SubmitJob,
@@ -71,6 +77,15 @@ pub enum MessageKind {
     Goodbye,
     BenchmarkEcho,
     BenchmarkEchoReply,
+    PluginSyncBegin,
+    PluginSyncChunk,
+    PluginSyncComplete,
+    PluginSyncAck,
+    PluginRemove,
+    RpcControl,
+    RpcTunnelOpen,
+    RpcTunnelData,
+    RpcTunnelClose,
 }
 
 impl std::fmt::Display for MessageKind {

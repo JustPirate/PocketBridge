@@ -111,7 +111,7 @@ impl StorageGuard {
             let total_mb = needed_total / (1024 * 1024);
             return Err(PocketBridgeError::StorageError(format!(
                 "Insufficient storage on destination '{}': {} MB available, but operation requires {} MB ({} MB write + {} MB safety reserve).\n\
-                 Actionable Guidance: Large models and artifacts must target partitions with sufficient capacity (e.g. '/run/media/pirate/New Volume/').",
+                 Actionable Guidance: Large models and artifacts must target partitions with sufficient capacity (e.g. a mounted external drive or high-capacity volume).",
                 ancestor.display(), avail_mb, total_mb, req_mb, res_mb
             )));
         }
@@ -123,7 +123,7 @@ impl StorageGuard {
             return Err(PocketBridgeError::StorageError(format!(
                 "Large artifact write ({:.2} GB) rejected on constrained partition '{}' ({:.2} GB available).\n\
                  PocketBridge storage policy strictly forbids heavy writes (> 500 MB) to root or shared partitions with < 5.0 GB free space.\n\
-                 Actionable Guidance: Direct large model downloads and build artifacts to high-capacity storage (e.g. '/run/media/pirate/New Volume/').",
+                 Actionable Guidance: Direct large model downloads and build artifacts to high-capacity storage with >= 5.0 GB free space.",
                 req_gb, ancestor.display(), avail_gb
             )));
         }

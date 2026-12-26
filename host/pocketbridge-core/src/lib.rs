@@ -1,4 +1,5 @@
 pub mod adapter;
+pub mod auth;
 pub mod benchmark;
 pub mod coprocessor;
 pub mod error;
@@ -6,6 +7,7 @@ pub mod fleet;
 pub mod job;
 pub mod profiler;
 pub mod protocol;
+pub mod provisioner;
 pub mod ai;
 pub mod browser;
 pub mod plugin;
@@ -14,6 +16,14 @@ pub mod transport;
 pub mod universal;
 pub mod llm;
 pub mod storage;
+
+pub use auth::{
+    compute_auth_proof, compute_server_proof, constant_time_hex_eq, derive_paired_token,
+    derive_pairing_key, generate_nonce_hex, generate_pairing_code, handshake_and_authenticate_host,
+    AuthOptions, AuthenticatedSessionInfo, PairedDeviceRecord, PairedDevicesStore, PairingUri,
+    WorkerAuthState,
+};
+pub use provisioner::{ProvisionReport, RuntimeProvisioner};
 
 pub use storage::{
     StorageGuard, StoragePreflight, LARGE_MODEL_THRESHOLD_BYTES,
@@ -73,22 +83,28 @@ pub use benchmark::{
     BenchmarkStats, PayloadSizeResult, SampleResult, TestType,
 };
 pub use error::PocketBridgeError;
+pub use job::remote_client::{RemoteJobOutput, VerificationMode};
 pub use job::{JobExecutionResult, JobState, LocalExecutor, RemoteJobClient};
 pub use profiler::{collect_host_profile, DeviceProfile};
 pub use protocol::{
     drain_raw_stream, drain_raw_stream_digest, read_envelope, write_envelope, write_raw_stream,
-    write_raw_stream_digest, AgentRole,
-    BenchmarkEchoPayload, BenchmarkEchoReplyPayload, CancelJobPayload, Envelope, HeartbeatPayload,
-    HelloPayload, JobAcceptedPayload, JobCancelledPayload, JobErrorPayload, JobLimits,
-    JobProgressPayload, JobRejectedPayload, JobRequirements, JobStartedPayload, MessageKind,
-    ResultManifestPayload, SubmitJobPayload,
+    write_raw_stream_digest, AgentRole, AuthChallengePayload, AuthProofPayload,
+    AuthResultPayload, BenchmarkEchoPayload, BenchmarkEchoReplyPayload, CancelJobPayload,
+    Envelope, HeartbeatPayload, HelloPayload, JobAcceptedPayload, JobCancelledPayload,
+    JobErrorPayload, JobLimits, JobProgressPayload, JobRejectedPayload, JobRequirements,
+    JobStartedPayload, MessageKind, PluginRemovePayload, PluginSyncAckPayload,
+    PluginSyncBeginPayload, PluginSyncChunkPayload, PluginSyncCompletePayload,
+    ResultChunkPayload, ResultManifestPayload, RpcControlRequestPayload,
+    RpcControlResponsePayload, RpcTunnelClosePayload, RpcTunnelDataPayload,
+    RpcTunnelOpenRequestPayload, RpcTunnelOpenResponsePayload, SubmitJobPayload,
 };
 pub use scheduler::{
     ConstraintEvaluation, CostEstimate, CostModel, ExecutionTarget, PerformanceBaseline,
     PolicyEngine, Scheduler, SchedulerConfig, SchedulingDecision,
 };
 pub use transport::{
-    ensure_adb_on_path, AdbTransport, AoaConfig, AoaDeviceInfo, AoaStream, AoaTransport, DeviceMemoryInfo,
-    TransportKind, TransportPreference, TransportStream, UnifiedTransport, DEFAULT_PORT,
-    GOOGLE_VID,
+    ensure_adb_on_path, AdbTransport, AoaConfig, AoaDeviceInfo, AoaStream, AoaTransport,
+    ControlChannel, DeviceMemoryInfo, LanDiscoveredDevice, LanTransport, LocalRpcTunnel,
+    SessionBroker, StreamMux, TransportKind, TransportPreference, TransportStream,
+    UnifiedTransport, DEFAULT_PORT, GOOGLE_VID, POCKETBRIDGE_SERVICE_TYPE,
 };

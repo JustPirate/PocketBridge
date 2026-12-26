@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Once;
 use tokio::net::TcpStream;
 use tokio::process::Command;
@@ -6,18 +7,51 @@ use tracing::{debug, info, warn};
 use crate::error::PocketBridgeError;
 
 pub const DEFAULT_PORT: u16 = 9876;
-pub const DEFAULT_ADB_DIR: &str = "/home/pirate/Android/platform-tools";
 
 static INIT_PATH: Once = Once::new();
 
-/// Ensure Android platform-tools is available on PATH so ADB invocations never fail with NotFound.
+/// Ensure Android platform-tools is available on PATH if installed via ANDROID_HOME,
+/// ANDROID_SDK_ROOT, or standard OS SDK locations.
 pub fn ensure_adb_on_path() {
     INIT_PATH.call_once(|| {
         let current_path = std::env::var("PATH").unwrap_or_default();
-        let adb_dir = DEFAULT_ADB_DIR;
-        if !current_path.split(':').any(|p| p == adb_dir) && std::path::Path::new(adb_dir).exists() {
-            let new_path = format!("{adb_dir}:{current_path}");
-            std::env::set_var("PATH", new_path);
+        // If `adb` is already reachable on PATH, nothing to do.
+        if current_path
+            .split(':')
+            .filter(|p| !p.is_empty())
+            .any(|dir| PathBuf::from(dir).join("adb").is_file())
+        {
+            return;
+        }
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for env_var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+            if let Ok(sdk) = std::env::var(env_var) {
+                if !sdk.trim().is_empty() {
+                    candidates.push(PathBuf::from(sdk).join("platform-tools"));
+                }
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            candidates.push(PathBuf::from(&home).join("Android/Sdk/platform-tools"));
+            candidates.push(PathBuf::from(&home).join("Android/platform-tools"));
+        }
+        candidates.push(PathBuf::from("/opt/android-sdk/platform-tools"));
+        candidates.push(PathBuf::from("/usr/lib/android-sdk/platform-tools"));
+
+        for dir in candidates {
+            if dir.join("adb").is_file() {
+                let dir_str = dir.to_string_lossy();
+                if !current_path.split(':').any(|p| p == dir_str.as_ref()) {
+                    let new_path = if current_path.is_empty() {
+                        dir_str.into_owned()
+                    } else {
+                        format!("{dir_str}:{current_path}")
+                    };
+                    std::env::set_var("PATH", new_path);
+                }
+                break;
+            }
         }
     });
 }

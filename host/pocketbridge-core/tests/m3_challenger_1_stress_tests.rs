@@ -62,8 +62,10 @@ async fn test_adversarial_straggler_delay_1000ms_does_not_stall_job() {
     let global_val = serde_json::to_value(&global_params).unwrap();
     let work_chunks = partition_workload_chunks(ADAPTER_ID, &global_val, 24).unwrap();
 
-    let mut q_config = QueueConfig::default();
-    q_config.lease_duration = Duration::from_millis(5000);
+    let q_config = QueueConfig {
+        lease_duration: Duration::from_millis(5000),
+        ..Default::default()
+    };
 
     let lb_config = LoadBalancingConfig {
         enable_straggler_mitigation: true,
@@ -138,8 +140,10 @@ async fn test_adversarial_straggler_disabled_stalls_for_full_delay() {
     let global_val = serde_json::to_value(&global_params).unwrap();
     let work_chunks = partition_workload_chunks(ADAPTER_ID, &global_val, 4).unwrap();
 
-    let mut q_config = QueueConfig::default();
-    q_config.lease_duration = Duration::from_millis(5000);
+    let q_config = QueueConfig {
+        lease_duration: Duration::from_millis(5000),
+        ..Default::default()
+    };
 
     // Straggler mitigation explicitly DISABLED
     let lb_config = LoadBalancingConfig {
@@ -183,9 +187,11 @@ async fn test_adversarial_straggler_disabled_stalls_for_full_delay() {
 
 #[test]
 fn test_adversarial_speculative_stealing_preserves_retry_budget() {
-    let mut q_config = QueueConfig::default();
-    q_config.max_retries = 3;
-    q_config.lease_duration = Duration::from_millis(1000);
+    let q_config = QueueConfig {
+        max_retries: 3,
+        lease_duration: Duration::from_millis(1000),
+        ..Default::default()
+    };
 
     let lb_config = LoadBalancingConfig {
         enable_straggler_mitigation: true,
@@ -646,8 +652,10 @@ async fn test_adversarial_single_chunk_job_straggler_mitigation() {
     let work_chunks = partition_workload_chunks(ADAPTER_ID, &global_val, 1).unwrap();
     assert_eq!(work_chunks.len(), 1);
 
-    let mut q_config = QueueConfig::default();
-    q_config.lease_duration = Duration::from_millis(5000);
+    let q_config = QueueConfig {
+        lease_duration: Duration::from_millis(5000),
+        ..Default::default()
+    };
 
     let lb_config = LoadBalancingConfig {
         enable_straggler_mitigation: true,

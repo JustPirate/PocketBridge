@@ -8,8 +8,13 @@ pub use framing::{
     write_raw_stream_digest, MAX_ENVELOPE_SIZE,
 };
 pub use messages::{
-    AgentRole, BenchmarkEchoPayload, BenchmarkEchoReplyPayload, CancelJobPayload, HeartbeatPayload,
-    HelloPayload, JobAcceptedPayload, JobCancelledPayload, JobErrorPayload, JobLimits,
-    JobProgressPayload, JobRejectedPayload, JobRequirements, JobStartedPayload,
-    ResultManifestPayload, SubmitJobPayload,
+    AgentRole, AuthChallengePayload, AuthProofPayload, AuthResultPayload, BenchmarkEchoPayload,
+    BenchmarkEchoReplyPayload, CancelJobPayload, HeartbeatPayload, HelloPayload,
+    JobAcceptedPayload, JobCancelledPayload, JobErrorPayload, JobLimits, JobProgressPayload,
+    JobRejectedPayload, JobRequirements, JobStartedPayload, PluginRemovePayload,
+    PluginSyncAckPayload, PluginSyncBeginPayload, PluginSyncChunkPayload,
+    PluginSyncCompletePayload, ResultChunkPayload, ResultManifestPayload,
+    RpcControlRequestPayload, RpcControlResponsePayload, RpcTunnelClosePayload,
+    RpcTunnelDataPayload, RpcTunnelOpenRequestPayload, RpcTunnelOpenResponsePayload,
+    SubmitJobPayload,
 };

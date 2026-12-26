@@ -1,10 +1,16 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::gguf::GgufModel;
 use super::partitioner::DistributedLayerPlan;
 use super::resolve_model_path;
-use crate::transport::AdbTransport;
+use crate::error::PocketBridgeError;
+use crate::protocol::AgentRole;
+use crate::provisioner::RuntimeProvisioner;
+use crate::transport::{
+    AdbTransport, TransportKind, TransportPreference, UnifiedTransport, DEFAULT_PORT,
+};
 
 /// Validation error or guidance for inference settings
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,21 +270,13 @@ pub fn query_adb_link_bandwidth_mbps(device_id: Option<&str>) -> f64 {
     480.0
 }
 
-/// Resolve the host llama-cli binary from candidate paths
+/// Resolve the host llama-cli binary via RuntimeProvisioner (`~/.pocketbridge/bin/`, `PATH`,
+/// `third_party/llama.cpp/build-host/bin/`, `/usr/bin`, `/usr/local/bin`).
 pub fn resolve_llama_cli_binary() -> Option<PathBuf> {
-    let project_root = resolve_project_root();
-    let candidates = [
-        project_root.join("third_party/llama.cpp/build-host/bin/llama-cli"),
-        project_root.join("build-host/bin/llama-cli"),
-        PathBuf::from("third_party/llama.cpp/build-host/bin/llama-cli"),
-        PathBuf::from("build-host/bin/llama-cli"),
-        PathBuf::from("/usr/bin/llama-cli"),
-        PathBuf::from("/usr/local/bin/llama-cli"),
-    ];
-    candidates.into_iter().find(|p| p.exists())
+    RuntimeProvisioner::new().resolve_llama_cli()
 }
 
-/// Run full hardware and model preflight check
+/// Run full hardware and model preflight check (zero-ADB AOA/LAN first, optional explicit ADB fallback).
 pub async fn check_preflight(
     model_path: &Path,
     ctx_size: u64,
@@ -302,89 +300,153 @@ pub async fn check_preflight(
     // 2. GGUF Model parsing
     let model = GgufModel::open(model_path).map_err(|e| format!("Failed to parse GGUF: {e}"))?;
 
-    // 3. Binaries check
-    let find_binary = |rel_path: &str| -> bool {
-        let candidates = [
-            PathBuf::from(rel_path),
-            PathBuf::from("../").join(rel_path),
-            PathBuf::from("../../").join(rel_path),
-        ];
-        candidates.iter().any(|p| p.exists())
-    };
+    // 3. Host binary check (worker RPC server is bundled in APK for AOA/LAN)
     let host_llama_ready = resolve_llama_cli_binary().is_some();
-    let binaries_ready = host_llama_ready
-        && find_binary("third_party/llama.cpp/build-android/bin/ggml-rpc-server");
+    let mut binaries_ready = host_llama_ready;
 
-    // 4. ADB Device & Phone Telemetry
-    let adb_base = AdbTransport::new(rpc_port);
-    let _attached = adb_base.list_devices().await.unwrap_or_default();
-    let phone_device_id = adb_base.resolve_target_device().await.ok();
-    let phone_connected = phone_device_id.is_some();
-    let adb = if let Some(ref dev_id) = phone_device_id {
-        AdbTransport::with_device(rpc_port, dev_id)
-    } else {
-        adb_base
-    };
-
+    let mut phone_connected = false;
+    let mut phone_device_id = None;
     let mut phone_model = None;
     let mut phone_ram_avail_mb = None;
     let mut phone_safe_headroom_mb = None;
     let mut phone_battery_pct = None;
     let mut phone_battery_temp_c = None;
     let mut phone_is_charging = None;
+    let mut link_bandwidth_mbps = 0.0;
 
-    if !binaries_ready {
-        blockers.push("Native llama.cpp binaries missing for host or Android.".into());
-        guidance.push("Compile native host llama-cli and cross-compile Android ggml-rpc-server via NDK.".into());
+    if !host_llama_ready {
+        blockers.push("Host llama-cli binary missing.".into());
+        guidance.push("Run `pocketbridge setup` to provision RPC-enabled llama-cli into ~/.pocketbridge/bin/.".into());
     }
 
-    if !phone_connected {
-        blockers.push("No authorized Android phone detected via ADB.".into());
-        guidance.push("Connect an Android phone via USB-C, enable USB debugging, and accept the auth prompt.".into());
-    } else {
-        if let Ok(props) = adb.query_getprop().await {
-            phone_model = props.get("ro.product.model").cloned();
-        }
+    // 4. Zero-ADB transport preflight (AOA USB or LAN)
+    let unified = UnifiedTransport::new(DEFAULT_PORT).with_preference(TransportPreference::AoaOrLan);
+    match unified
+        .connect_multiplexed("pocketbridge-preflight", env!("CARGO_PKG_VERSION"), AgentRole::Host)
+        .await
+    {
+        Ok((mux, auth_info, kind)) => {
+            phone_connected = true;
+            phone_device_id = Some(auth_info.worker_id.clone());
+            phone_model = Some(auth_info.worker_hello.agent_name.clone());
+            link_bandwidth_mbps = match kind {
+                TransportKind::Aoa => 480.0,
+                TransportKind::Lan | TransportKind::Adb => 1000.0,
+            };
 
-        if let Ok(mem) = adb.query_meminfo().await {
-            let avail_mb = mem.available_bytes / 1048576;
-            phone_ram_avail_mb = Some(avail_mb);
-            let safe_headroom = avail_mb.saturating_sub(1200); // 1.2 GB Android system buffer
-            phone_safe_headroom_mb = Some(safe_headroom);
-
-            if safe_headroom < 300 {
-                blockers.push(format!("Insufficient phone available RAM ({} MB). Safe headroom is only {} MB.", avail_mb, safe_headroom));
-                guidance.push("Close background apps on phone to free up at least 1.5 GB available RAM.".into());
+            if let Ok(hb) = mux.request_heartbeat(0, Duration::from_secs(3)).await {
+                if let (Some(total), Some(used)) = (hb.memory_total_bytes, hb.memory_used_bytes) {
+                    let avail_mb = total.saturating_sub(used) / 1048576;
+                    phone_ram_avail_mb = Some(avail_mb);
+                    let safe_headroom = avail_mb.saturating_sub(1200);
+                    phone_safe_headroom_mb = Some(safe_headroom);
+                    if safe_headroom < 300 {
+                        blockers.push(format!(
+                            "Insufficient phone available RAM ({} MB). Safe headroom is only {} MB.",
+                            avail_mb, safe_headroom
+                        ));
+                        guidance.push("Close background apps on phone to free up at least 1.5 GB available RAM.".into());
+                    }
+                }
+                if let Some(batt) = hb.battery_percent {
+                    let charging = hb.battery_charging.unwrap_or(false);
+                    phone_battery_pct = Some(batt as u32);
+                    phone_is_charging = Some(charging);
+                    if batt < 15 && !charging {
+                        blockers.push(format!("Phone battery is critically low ({batt}%)."));
+                        guidance.push("Connect USB charger or use powered USB hub before running inference.".into());
+                    }
+                }
+                if let Some(temp) = hb.temperature_celsius {
+                    phone_battery_temp_c = Some(temp);
+                    if temp > 42.0 {
+                        blockers.push(format!("Phone battery temperature is high ({temp:.1}°C)."));
+                        guidance.push("Allow phone to cool down below 40°C to prevent thermal throttling.".into());
+                    }
+                }
             }
-        } else {
-            blockers.push("Failed to query /proc/meminfo on phone.".into());
-            guidance.push("Verify phone is unlocked and ADB shell permissions are active.".into());
-        }
 
-        if let Ok((batt, temp, charging)) = adb.query_battery().await {
-            phone_battery_pct = Some(batt);
-            phone_battery_temp_c = Some(temp as f64);
-            phone_is_charging = Some(charging);
-
-            if batt < 15 && !charging {
-                blockers.push(format!("Phone battery is critically low ({batt}%)."));
-                guidance.push("Connect USB charger or use powered USB hub before running inference.".into());
+            if phone_ram_avail_mb.is_none() {
+                if let Ok(rpc_status) = mux.rpc_control("status", 0, rpc_port, Duration::from_secs(3)).await {
+                    if rpc_status.available_mem_bytes > 0 {
+                        let avail_mb = rpc_status.available_mem_bytes / 1048576;
+                        phone_ram_avail_mb = Some(avail_mb);
+                        phone_safe_headroom_mb = Some(avail_mb.saturating_sub(1200));
+                    }
+                }
             }
 
-            if temp > 42.0 {
-                blockers.push(format!("Phone battery temperature is high ({temp:.1}°C)."));
-                guidance.push("Allow phone to cool down below 40°C to prevent thermal throttling.".into());
+            mux.shutdown();
+        }
+        Err(PocketBridgeError::AuthRequired(msg)) | Err(PocketBridgeError::AuthenticationFailed(msg)) => {
+            blockers.push(format!("Worker authentication required/failed: {msg}"));
+            guidance.push("Pair the phone using `pocketbridge connect --pair-code <6-digit>` or enter the code in the TUI.".into());
+        }
+        Err(_) => {
+            // Optional legacy ADB fallback only when explicitly enabled
+            let adb_enabled = std::env::var("POCKETBRIDGE_ENABLE_ADB_FALLBACK").as_deref() == Ok("1");
+            if adb_enabled {
+                let find_binary = |rel_path: &str| -> bool {
+                    let candidates = [
+                        PathBuf::from(rel_path),
+                        PathBuf::from("../").join(rel_path),
+                        PathBuf::from("../../").join(rel_path),
+                    ];
+                    candidates.iter().any(|p| p.exists())
+                };
+                binaries_ready = host_llama_ready
+                    && find_binary("third_party/llama.cpp/build-android/bin/ggml-rpc-server");
+                if !binaries_ready {
+                    blockers.push("Native llama.cpp binaries missing for host or Android.".into());
+                    guidance.push("Compile native host llama-cli and cross-compile Android ggml-rpc-server via NDK.".into());
+                }
+
+                let adb_base = AdbTransport::new(rpc_port);
+                let _attached = adb_base.list_devices().await.unwrap_or_default();
+                let adb_dev_id = adb_base.resolve_target_device().await.ok();
+                phone_connected = adb_dev_id.is_some();
+                if let Some(ref dev_id) = adb_dev_id {
+                    phone_device_id = Some(dev_id.clone());
+                    let adb = AdbTransport::with_device(rpc_port, dev_id);
+                    if let Ok(props) = adb.query_getprop().await {
+                        phone_model = props.get("ro.product.model").cloned();
+                    }
+                    if let Ok(mem) = adb.query_meminfo().await {
+                        let avail_mb = mem.available_bytes / 1048576;
+                        phone_ram_avail_mb = Some(avail_mb);
+                        let safe_headroom = avail_mb.saturating_sub(1200);
+                        phone_safe_headroom_mb = Some(safe_headroom);
+                        if safe_headroom < 300 {
+                            blockers.push(format!("Insufficient phone available RAM ({} MB). Safe headroom is only {} MB.", avail_mb, safe_headroom));
+                            guidance.push("Close background apps on phone to free up at least 1.5 GB available RAM.".into());
+                        }
+                    }
+                    if let Ok((batt, temp, charging)) = adb.query_battery().await {
+                        phone_battery_pct = Some(batt);
+                        phone_battery_temp_c = Some(temp as f64);
+                        phone_is_charging = Some(charging);
+                        if batt < 15 && !charging {
+                            blockers.push(format!("Phone battery is critically low ({batt}%)."));
+                            guidance.push("Connect USB charger or use powered USB hub before running inference.".into());
+                        }
+                        if temp > 42.0 {
+                            blockers.push(format!("Phone battery temperature is high ({temp:.1}°C)."));
+                            guidance.push("Allow phone to cool down below 40°C to prevent thermal throttling.".into());
+                        }
+                    }
+                    link_bandwidth_mbps = query_adb_link_bandwidth_mbps(Some(dev_id));
+                }
+            }
+
+            if !phone_connected {
+                blockers.push("No Android worker detected via USB AOA or LAN.".into());
+                guidance.push("Connect your Android phone via USB-C (AOA) or enable Local Network mode in the PocketBridge app and run `pocketbridge connect`.".into());
             }
         }
     }
 
     // 5. Rust Partition Planner Calculation
     let worker_avail_bytes = phone_safe_headroom_mb.map(|mb| mb * 1048576).unwrap_or(0);
-    let link_bandwidth_mbps = if phone_connected {
-        query_adb_link_bandwidth_mbps(phone_device_id.as_deref())
-    } else {
-        0.0
-    };
     let plan = DistributedLayerPlan::plan_with_context(
         &model,
         host_avail_bytes,
@@ -703,9 +765,24 @@ impl InferenceSupervisor {
             .await;
     }
 
-    /// Supervise distributed inference natively in Rust
+    /// Supervise distributed inference natively in Rust using `UnifiedTransport` (AOA USB / LAN)
+    /// with optional explicit legacy ADB fallback (`POCKETBRIDGE_ENABLE_ADB_FALLBACK=1`).
     pub async fn run_supervised(
         options: InferenceOptions,
+        tx: tokio::sync::mpsc::UnboundedSender<InferenceMessage>,
+        cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<InferenceResult, (String, Vec<String>)> {
+        let mut transport = UnifiedTransport::new(DEFAULT_PORT);
+        if std::env::var("POCKETBRIDGE_ENABLE_ADB_FALLBACK").as_deref() == Ok("1") {
+            transport = transport.with_adb_fallback(true);
+        }
+        Self::run_supervised_with_transport(options, transport, tx, cancel_rx).await
+    }
+
+    /// Supervise distributed inference with an explicit `UnifiedTransport` configuration.
+    pub async fn run_supervised_with_transport(
+        options: InferenceOptions,
+        transport: UnifiedTransport,
         tx: tokio::sync::mpsc::UnboundedSender<InferenceMessage>,
         mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
     ) -> Result<InferenceResult, (String, Vec<String>)> {
@@ -733,11 +810,402 @@ impl InferenceSupervisor {
             Some(path) => path,
             None => {
                 return Err((
-                    "Host llama-cli binary missing. Checked candidate locations: third_party/llama.cpp/build-host/bin/llama-cli, build-host/bin/llama-cli, /usr/bin/llama-cli, /usr/local/bin/llama-cli.".into(),
-                    vec!["Compile host llama.cpp or install llama-cli to /usr/bin or /usr/local/bin.".into()],
+                    "Host llama-cli binary missing. Checked ~/.pocketbridge/bin/llama-cli, PATH, third_party/llama.cpp/build-host/bin/llama-cli, /usr/bin/llama-cli, /usr/local/bin/llama-cli.".into(),
+                    vec!["Run `pocketbridge setup` or compile host llama.cpp.".into()],
                 ));
             }
         };
+
+        if cancel_rx.try_recv().is_ok() {
+            let _ = tx.send(InferenceMessage::Cancelled);
+            return Err(("Inference cancelled by operator.".into(), vec![]));
+        }
+
+        // 2. Zero-ADB Connection & Mutual Authentication (AOA USB or LAN)
+        let zero_adb_transport = if transport.preference() == TransportPreference::AdbOnly {
+            None
+        } else {
+            let mut t = transport.clone();
+            if t.preference() == TransportPreference::Auto {
+                t = t.with_preference(TransportPreference::AoaOrLan);
+            }
+            Some(t)
+        };
+
+        if let Some(t) = zero_adb_transport {
+            match t
+                .connect_multiplexed(
+                    "pocketbridge-llm",
+                    env!("CARGO_PKG_VERSION"),
+                    AgentRole::Host,
+                )
+                .await
+            {
+                Ok((mux, _auth_info, kind)) => {
+                    return Self::run_over_mux(
+                        options,
+                        resolved_model,
+                        host_llama_cli,
+                        project_root,
+                        mux,
+                        kind,
+                        tx,
+                        cancel_rx,
+                    )
+                    .await;
+                }
+                Err(PocketBridgeError::AuthRequired(msg))
+                | Err(PocketBridgeError::AuthenticationFailed(msg)) => {
+                    return Err((
+                        format!("Worker authentication failed or required: {msg}"),
+                        vec![
+                            "Pair the worker using `pocketbridge connect --pair-code <6-digit>` or the TUI pairing modal.".into(),
+                        ],
+                    ));
+                }
+                Err(e) => {
+                    if !transport.adb_fallback_enabled() {
+                        return Err((
+                            format!("No Android worker connected via USB AOA or LAN ({e})."),
+                            vec![
+                                "Connect an Android phone via USB-C (AOA) or enable Local Network mode in PocketBridge Worker.".into(),
+                                "If using developer ADB mode, pass POCKETBRIDGE_ENABLE_ADB_FALLBACK=1.".into(),
+                            ],
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 3. Explicit Legacy ADB Fallback (only when enabled)
+        Self::run_supervised_adb(options, resolved_model, host_llama_cli, project_root, tx, cancel_rx).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_over_mux(
+        options: InferenceOptions,
+        resolved_model: PathBuf,
+        host_llama_cli: PathBuf,
+        project_root: PathBuf,
+        mux: std::sync::Arc<crate::transport::StreamMux>,
+        kind: TransportKind,
+        tx: tokio::sync::mpsc::UnboundedSender<InferenceMessage>,
+        mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<InferenceResult, (String, Vec<String>)> {
+        let _ = tx.send(InferenceMessage::Stage {
+            name: format!("Measuring worker memory & thermals over {kind}..."),
+            progress: 0.20,
+        });
+
+        let hb = mux.request_heartbeat(0, Duration::from_secs(3)).await.ok();
+        let mut avail_mem_bytes = hb
+            .as_ref()
+            .and_then(|h| match (h.memory_total_bytes, h.memory_used_bytes) {
+                (Some(total), Some(used)) => Some(total.saturating_sub(used)),
+                _ => None,
+            });
+        let batt_pct = hb.as_ref().and_then(|h| h.battery_percent.map(|b| b as u32));
+        let batt_temp = hb.as_ref().and_then(|h| h.temperature_celsius);
+
+        // Start remote RPC server via RPC_CONTROL before planning if memory wasn't in heartbeat
+        let _ = tx.send(InferenceMessage::Stage {
+            name: "Starting on-device GGML RPC server via RPC_CONTROL...".into(),
+            progress: 0.40,
+        });
+        let rpc_ctrl = mux
+            .rpc_control("start", options.threads as u32, options.rpc_port, Duration::from_secs(10))
+            .await
+            .map_err(|e| {
+                mux.shutdown();
+                (
+                    format!("Worker RPC_CONTROL start failed: {e}"),
+                    vec!["Verify PocketBridge Worker is running and unpaused on the phone.".into()],
+                )
+            })?;
+        if rpc_ctrl.status != "running" {
+            let err_detail = rpc_ctrl.error.unwrap_or_else(|| "unknown error".into());
+            mux.shutdown();
+            return Err((
+                format!("On-device ggml-rpc-server failed to start: {err_detail}"),
+                vec!["Ensure sufficient free RAM on the phone and retry.".into()],
+            ));
+        }
+        if avail_mem_bytes.is_none() && rpc_ctrl.available_mem_bytes > 0 {
+            avail_mem_bytes = Some(rpc_ctrl.available_mem_bytes);
+        }
+
+        let phone_avail_bytes = avail_mem_bytes.unwrap_or(0);
+        let safe_headroom_bytes = phone_avail_bytes.saturating_sub(1200 * 1024 * 1024);
+        if safe_headroom_bytes < 300 * 1024 * 1024 {
+            let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+            mux.shutdown();
+            return Err((
+                format!(
+                    "Insufficient phone available RAM ({} MB). Safe headroom is only {} MB.",
+                    phone_avail_bytes / 1048576,
+                    safe_headroom_bytes / 1048576
+                ),
+                vec!["Close background apps on phone to free up at least 1.5 GB available RAM.".into()],
+            ));
+        }
+
+        let host_avail_bytes = match read_host_meminfo() {
+            Ok((avail, _)) => avail,
+            Err(e) => {
+                let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+                mux.shutdown();
+                return Err((
+                    format!("Failed to query host physical memory: {e}"),
+                    vec!["Ensure /proc/meminfo is accessible.".into()],
+                ));
+            }
+        };
+
+        let model = GgufModel::open(&resolved_model).map_err(|e| {
+            mux.shutdown();
+            (format!("Failed to parse GGUF model: {e}"), vec!["Check model file integrity".into()])
+        })?;
+
+        let link_bandwidth_mbps = match kind {
+            TransportKind::Aoa => 480.0,
+            TransportKind::Lan | TransportKind::Adb => 1000.0,
+        };
+        let plan = DistributedLayerPlan::plan_with_context(
+            &model,
+            host_avail_bytes,
+            safe_headroom_bytes,
+            options.ctx_size,
+            link_bandwidth_mbps,
+        );
+        if !plan.can_execute_hybrid_distributed || !plan.worker_ram_fits || !plan.host_ram_fits {
+            let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+            mux.shutdown();
+            return Err((
+                "Partition planner determined hybrid distributed inference is infeasible.".into(),
+                plan.execution_blockers,
+            ));
+        }
+
+        let layers_to_offload = if options.layers_offload.eq_ignore_ascii_case("auto") {
+            plan.recommended_gpu_layers
+        } else {
+            match options.layers_offload.parse::<usize>() {
+                Ok(n) => {
+                    if let Err(e) = validate_layers(n, model.block_count) {
+                        let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+                        mux.shutdown();
+                        return Err((e.message, vec![e.guidance]));
+                    }
+                    n
+                }
+                Err(_) => plan.recommended_gpu_layers,
+            }
+        };
+
+        let tunnel = mux.open_rpc_tunnel(rpc_ctrl.port).await.map_err(|e| {
+            mux.shutdown();
+            (format!("Failed to open LocalRpcTunnel: {e}"), vec!["Verify worker connection.".into()])
+        })?;
+        let local_rpc_addr = tunnel.local_addr();
+
+        let _ = tx.send(InferenceMessage::Stage {
+            name: format!("Executing distributed inference over {kind} ({local_rpc_addr})..."),
+            progress: 0.65,
+        });
+
+        let host_bin_dir = host_llama_cli.parent().unwrap_or(&project_root);
+        let ld_library_path = match std::env::var("LD_LIBRARY_PATH") {
+            Ok(existing) if !existing.is_empty() => format!("{}:/usr/lib:{}", host_bin_dir.display(), existing),
+            _ => format!("{}:/usr/lib", host_bin_dir.display()),
+        };
+
+        let mut llama_cmd = tokio::process::Command::new(&host_llama_cli);
+        llama_cmd
+            .arg("--model").arg(&resolved_model)
+            .arg("--rpc").arg(&local_rpc_addr)
+            .arg("--gpu-layers").arg(layers_to_offload.to_string())
+            .arg("--ctx-size").arg(options.ctx_size.to_string())
+            .arg("--split-mode").arg("layer")
+            .arg("--threads").arg(options.threads.to_string())
+            .arg("--prompt").arg(&options.prompt)
+            .arg("--n-predict").arg(options.n_predict.to_string())
+            .arg("--single-turn")
+            .arg("--verbose-prompt")
+            .arg("-v")
+            .arg("--simple-io")
+            .arg("--no-show-timings")
+            .env("GGML_RPC_DEBUG", "2")
+            .env("LD_LIBRARY_PATH", &ld_library_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = match llama_cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                drop(tunnel);
+                let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+                mux.shutdown();
+                return Err((format!("Failed to spawn llama-cli: {e}"), vec!["Check binary execution permissions".into()]));
+            }
+        };
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        if let Some(out) = stdout {
+            let ltx = line_tx.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncBufReadExt;
+                let mut reader = tokio::io::BufReader::new(out).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let _ = ltx.send(line);
+                }
+            });
+        }
+        if let Some(err) = stderr {
+            let ltx = line_tx.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncBufReadExt;
+                let mut reader = tokio::io::BufReader::new(err).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let _ = ltx.send(line);
+                }
+            });
+        }
+        drop(line_tx);
+
+        let mut full_log = String::new();
+        let mut token_stage_sent = false;
+        let mut streamed_tokens_count = 0usize;
+        let timeout_duration = options.timeout_secs.map(Duration::from_secs);
+        let timeout_sleep = async {
+            if let Some(dur) = timeout_duration {
+                tokio::time::sleep(dur).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::pin!(timeout_sleep);
+
+        loop {
+            tokio::select! {
+                _ = &mut cancel_rx => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    drop(tunnel);
+                    let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+                    mux.shutdown();
+                    let _ = tx.send(InferenceMessage::Cancelled);
+                    return Err(("Inference cancelled by operator.".into(), vec![]));
+                }
+                _ = &mut timeout_sleep => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    drop(tunnel);
+                    let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+                    mux.shutdown();
+                    let err_msg = format!("Inference timed out after {} seconds.", options.timeout_secs.unwrap_or(300));
+                    let _ = tx.send(InferenceMessage::Completed(Err((err_msg.clone(), vec!["Check worker connection or reduce context length/layers.".into()]))));
+                    return Err((err_msg, vec!["Check worker connection or reduce context size.".into()]));
+                }
+                maybe_line = line_rx.recv() => {
+                    match maybe_line {
+                        Some(line) => {
+                            full_log.push_str(&line);
+                            full_log.push('\n');
+                            let _ = tx.send(InferenceMessage::LogLine(line.clone()));
+                            if !token_stage_sent && (line.contains("eval time =") || line.contains("tokens per second") || line.contains("streamed chunk: data:") || line.contains("Parsed message:")) {
+                                token_stage_sent = true;
+                                let _ = tx.send(InferenceMessage::Stage {
+                                    name: "Streaming generated tokens...".into(),
+                                    progress: 0.85,
+                                });
+                            }
+                            if line.contains("streamed chunk: data:") {
+                                if let Some(pos) = line.find("streamed chunk: data:") {
+                                    let json_slice = line[pos + "streamed chunk: data:".len()..].trim();
+                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_slice) {
+                                        if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
+                                            if let Some(first) = choices.first() {
+                                                if let Some(delta) = first.get("delta") {
+                                                    if let Some(content) = delta.get("content").and_then(|c| c.as_str()) {
+                                                        if !content.is_empty() {
+                                                            streamed_tokens_count += 1;
+                                                            let _ = tx.send(InferenceMessage::TokenStream(content.to_string()));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if line.contains("Parsed message:") && streamed_tokens_count == 0 {
+                                if let Some(pos) = line.find("Parsed message:") {
+                                    let slice = line[pos + "Parsed message:".len()..].trim();
+                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(slice) {
+                                        if let Some(content) = v.get("content").and_then(|c| c.as_str()) {
+                                            let _ = tx.send(InferenceMessage::TokenStream(content.to_string()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+
+        let status = child.wait().await;
+        drop(tunnel);
+        let _ = mux.rpc_control("stop", 0, rpc_ctrl.port, Duration::from_secs(3)).await;
+        mux.shutdown();
+
+        let host_log_path = options.host_log_dest.unwrap_or_else(|| PathBuf::from("llama-cli-host.log"));
+        if crate::storage::StorageGuard::validate_write_destination(&host_log_path, full_log.len() as u64, 50).is_ok() {
+            let _ = std::fs::write(&host_log_path, &full_log);
+        }
+        let device_log_path = options.device_log_dest.unwrap_or_else(|| PathBuf::from("rpc-server-device.log"));
+
+        let model_name = resolved_model.file_name().and_then(|n| n.to_str()).unwrap_or("Model");
+        let parsed = parse_llama_output(
+            &full_log,
+            model_name,
+            &resolved_model.to_string_lossy(),
+            &options.prompt,
+            plan.host_layers_count,
+            plan.worker_layers_count,
+            layers_to_offload,
+            batt_pct,
+            batt_temp,
+            &host_log_path.to_string_lossy(),
+            &device_log_path.to_string_lossy(),
+        );
+
+        match parsed {
+            Some(res) => {
+                let _ = tx.send(InferenceMessage::Completed(Ok(res.clone())));
+                Ok(res)
+            }
+            None => {
+                let err_msg = format!("llama-cli exited with code {:?}, but output could not be parsed into performance metrics.", status.map(|s| s.code()));
+                let _ = tx.send(InferenceMessage::Completed(Err((err_msg.clone(), vec!["Check llama-cli-host.log for details.".into()]))));
+                Err((err_msg, vec!["Check llama-cli-host.log for full output.".into()]))
+            }
+        }
+    }
+
+    async fn run_supervised_adb(
+        options: InferenceOptions,
+        resolved_model: PathBuf,
+        host_llama_cli: PathBuf,
+        project_root: PathBuf,
+        tx: tokio::sync::mpsc::UnboundedSender<InferenceMessage>,
+        mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<InferenceResult, (String, Vec<String>)> {
         let android_bin_dir = project_root.join("third_party/llama.cpp/build-android/bin");
 
         if !android_bin_dir.join("ggml-rpc-server").exists() {

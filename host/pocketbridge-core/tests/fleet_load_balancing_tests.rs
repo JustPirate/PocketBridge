@@ -425,8 +425,10 @@ async fn test_straggler_mitigation_speculative_stealing() {
     let global_val = serde_json::to_value(&global_params).unwrap();
     let work_chunks = partition_workload_chunks(ADAPTER_ID, &global_val, 12).unwrap();
 
-    let mut q_config = QueueConfig::default();
-    q_config.lease_duration = Duration::from_millis(5000);
+    let q_config = QueueConfig {
+        lease_duration: Duration::from_millis(5000),
+        ..Default::default()
+    };
 
     // Configure fast tail threshold (40ms) for deterministic straggler detection
     let lb_config = LoadBalancingConfig {
