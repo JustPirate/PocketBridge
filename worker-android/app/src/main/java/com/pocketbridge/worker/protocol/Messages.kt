@@ -49,16 +49,16 @@ data class AuthChallengePayload(
 
 data class AuthProofPayload(
     @SerializedName("client_id")
-    val clientId: String = "",
+    val clientId: String? = "",
 
     @SerializedName("client_nonce")
-    val clientNonce: String = "",
+    val clientNonce: String? = "",
 
     @SerializedName("auth_mode")
-    val authMode: String = "",
+    val authMode: String? = "",
 
     @SerializedName("proof_hex")
-    val proofHex: String = ""
+    val proofHex: String? = ""
 )
 
 data class AuthResultPayload(
@@ -160,7 +160,7 @@ data class ImageBatchParams(
     @SerializedName("width") val width: Int = 256,
     @SerializedName("height") val height: Int = 256,
     @SerializedName("seed") val seed: Long = -0x3501454121524111L, // 0xCAFEBABEDEADBEEFL
-    @SerializedName("operation") val operation: String = "grayscale_invert",
+    @SerializedName("operation") val operation: String? = "grayscale_invert",
     @SerializedName("start_image_index") val startImageIndex: Int = 0
 )
 
@@ -177,8 +177,8 @@ data class AiWhisperParams(
     @SerializedName("pcm_f32_b64") val pcmF32B64: String? = null,
     @SerializedName("sample_rate") val sampleRate: Int = 16000,
     @SerializedName("samples_count") val samplesCount: Long = 160000L,
-    @SerializedName("model") val model: String = "whisper-tiny",
-    @SerializedName("language") val language: String = "en"
+    @SerializedName("model") val model: String? = "whisper-tiny",
+    @SerializedName("language") val language: String? = "en"
 )
 
 data class BrowserCdpParams(
@@ -187,7 +187,7 @@ data class BrowserCdpParams(
     @SerializedName("js_eval") val jsEval: String? = null,
     @SerializedName("width") val width: Int = 1280,
     @SerializedName("height") val height: Int = 720,
-    @SerializedName("tabs") val tabs: Int? = null,
+    @SerializedName("tabs") val tabs: JsonElement? = null,
     @SerializedName("total_tabs") val totalTabs: Int = 12,
     @SerializedName("active_tabs") val activeTabs: Int = 2
 )
@@ -198,13 +198,13 @@ data class MediaFfmpegParams(
     @SerializedName("height") val height: Int = 240,
     @SerializedName("frame_count") val frameCount: Int = 30,
     @SerializedName("resolution") val resolution: String? = null,
-    @SerializedName("codec") val codec: String = "h264",
+    @SerializedName("codec") val codec: String? = "h264",
     @SerializedName("start_frame") val startFrame: Int = 0,
     @SerializedName("end_frame") val endFrame: Int? = null
 )
 
 data class PhoneClusterParams(
-    @SerializedName("sub_adapter") val subAdapter: String = "chunk_transform.v1",
+    @SerializedName("sub_adapter") val subAdapter: String? = "chunk_transform.v1",
     @SerializedName("records") val records: Long = 100000L,
     @SerializedName("chunks_count") val chunksCount: Long = 8L,
     @SerializedName("seed") val seed: Long = 0x123456789ABCDEF0L,
@@ -213,8 +213,8 @@ data class PhoneClusterParams(
 )
 
 data class LlmModelParams(
-    @SerializedName("model") val model: String = "llama-3-8b",
-    @SerializedName("prompt") val prompt: String = "",
+    @SerializedName("model") val model: String? = "llama-3-8b",
+    @SerializedName("prompt") val prompt: String? = "",
     @SerializedName("ctx_size") val ctxSize: Int = 2048,
     @SerializedName("tokens") val tokens: Long = 64L,
     @SerializedName("layers") val layers: Long = 32L,
@@ -234,11 +234,11 @@ data class DistributedRenderTileCoords(
 
 data class DistributedRenderParams(
     @SerializedName("job_id") val jobId: String? = null,
-    @SerializedName("backend") val backend: String = "custom",
-    @SerializedName("scene_path") val scenePath: String = "scene.blend",
+    @SerializedName("backend") val backend: String? = "custom",
+    @SerializedName("scene_path") val scenePath: String? = "scene.blend",
     @SerializedName("width") val width: Int = 64,
     @SerializedName("height") val height: Int = 64,
-    @SerializedName("pixel_format") val pixelFormat: String = "rgba8",
+    @SerializedName("pixel_format") val pixelFormat: String? = "rgba8",
     @SerializedName("tile") val tile: DistributedRenderTileCoords? = null,
     @SerializedName("start_frame") val startFrame: Int = 1,
     @SerializedName("end_frame") val endFrame: Int = 1,
@@ -308,26 +308,26 @@ data class JobErrorPayload(
 
 data class PluginSyncBeginPayload(
     @SerializedName("plugin_id") val pluginId: String,
-    @SerializedName("adapter_id") val adapterId: String = "",
-    @SerializedName("version") val version: String = "1.0.0",
-    @SerializedName("name") val name: String = "",
-    @SerializedName("description") val description: String = "",
-    @SerializedName("kind") val kind: String = "Native",
-    @SerializedName("manifest_json") val manifestJson: String = "",
+    @SerializedName("adapter_id") val adapterId: String? = "",
+    @SerializedName("version") val version: String? = "1.0.0",
+    @SerializedName("name") val name: String? = "",
+    @SerializedName("description") val description: String? = "",
+    @SerializedName("kind") val kind: String? = "Native",
+    @SerializedName("manifest_json") val manifestJson: String? = "",
     @SerializedName("payload_size_bytes") val payloadSizeBytes: Long = 0L,
-    @SerializedName("payload_sha256") val payloadSha256: String = ""
+    @SerializedName("payload_sha256") val payloadSha256: String? = ""
 )
 
 data class PluginSyncChunkPayload(
     @SerializedName("plugin_id") val pluginId: String,
     @SerializedName("offset") val offset: Long = 0L,
     @SerializedName("chunk_index") val chunkIndex: Int = 0,
-    @SerializedName("data_base64") val dataBase64: String = ""
+    @SerializedName("data_base64") val dataBase64: String? = ""
 )
 
 data class PluginSyncCompletePayload(
     @SerializedName("plugin_id") val pluginId: String,
-    @SerializedName("payload_sha256") val payloadSha256: String = ""
+    @SerializedName("payload_sha256") val payloadSha256: String? = ""
 )
 
 data class PluginSyncAckPayload(
@@ -343,7 +343,7 @@ data class PluginRemovePayload(
 // GGML RPC Control & Tunnel Payloads
 
 data class RpcControlPayload(
-    @SerializedName("action") val action: String = "status",
+    @SerializedName("action") val action: String? = "status",
     @SerializedName("threads") val threads: Int = 4,
     @SerializedName("port") val port: Int = 50052
 )

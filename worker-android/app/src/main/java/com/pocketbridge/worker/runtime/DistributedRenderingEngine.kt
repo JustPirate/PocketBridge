@@ -19,8 +19,8 @@ object DistributedRenderingEngine {
         val metadata: Map<String, Any>
     )
 
-    fun bytesPerPixel(format: String): Int {
-        return when (format.lowercase(Locale.US)) {
+    fun bytesPerPixel(format: String?): Int {
+        return when ((format ?: "rgba8").lowercase(Locale.US)) {
             "rgb8", "rgb", "bgr8", "bgr" -> 3
             "gray8", "gray" -> 1
             else -> 4 // rgba8, bgra8
@@ -32,19 +32,22 @@ object DistributedRenderingEngine {
         onProgress: suspend (Float) -> Unit
     ): RenderResult = withContext(Dispatchers.Default) {
         val tStart = System.currentTimeMillis()
+        val safeBackend = params.backend?.takeIf { it.isNotBlank() } ?: "custom"
+        val safeScenePath = params.scenePath?.takeIf { it.isNotBlank() } ?: "scene.blend"
+        val safePixelFormat = params.pixelFormat?.takeIf { it.isNotBlank() } ?: "rgba8"
         val tileX = params.tile?.x ?: 0
         val tileY = params.tile?.y ?: 0
         val tileW = (params.tile?.width ?: params.width).coerceIn(1, 4096)
         val tileH = (params.tile?.height ?: params.height).coerceIn(1, 4096)
         val tileIndex = params.tile?.tileIndex ?: 0
         val totalTiles = params.tile?.totalTiles ?: 1
-        val bpp = bytesPerPixel(params.pixelFormat)
+        val bpp = bytesPerPixel(safePixelFormat)
         val frameCount = ((params.endFrame - params.startFrame) + 1).coerceIn(1, 240)
         val frameSize = tileW * tileH * bpp
         val totalBytes = frameSize * frameCount
 
         val out = ByteArray(totalBytes)
-        val sceneHash = params.scenePath.hashCode().toLong() xor params.seed
+        val sceneHash = safeScenePath.hashCode().toLong() xor params.seed
         val canvasW = params.width.coerceAtLeast(tileX + tileW)
         val canvasH = params.height.coerceAtLeast(tileY + tileH)
 
@@ -68,7 +71,7 @@ object DistributedRenderingEngine {
                     val g = (v + (mix shl 1)).coerceIn(0, 255)
                     val b = (((255 - u) + (255 - v)) / 2 + checker).coerceIn(0, 255)
 
-                    when (params.pixelFormat.lowercase(Locale.US)) {
+                    when (safePixelFormat.lowercase(Locale.US)) {
                         "gray8", "gray" -> {
                             out[offset++] = ((299 * r + 587 * g + 114 * b) / 1000).toByte()
                         }
@@ -107,14 +110,14 @@ object DistributedRenderingEngine {
         onProgress(1.0f)
         val durationMs = System.currentTimeMillis() - tStart
         val metadata = mapOf(
-            "backend" to params.backend,
+            "backend" to safeBackend,
             "tile_index" to tileIndex,
             "total_tiles" to totalTiles,
             "x" to tileX,
             "y" to tileY,
             "width" to tileW,
             "height" to tileH,
-            "pixel_format" to params.pixelFormat,
+            "pixel_format" to safePixelFormat,
             "start_frame" to params.startFrame,
             "end_frame" to params.endFrame,
             "frames_rendered" to frameCount

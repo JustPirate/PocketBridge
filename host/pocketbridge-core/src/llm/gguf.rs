@@ -165,6 +165,33 @@ impl GgufModel {
         })?;
         let metadata_kv_count = u64::from_le_bytes(kv_count_buf);
 
+        const GGUF_HEADER_BYTES: u64 = 24;
+        const MIN_KV_BYTES: u64 = 12; // 8-byte key length + 4-byte value type
+        const MIN_TENSOR_BYTES: u64 = 24; // 8-byte name len + 4-byte n_dims + 4-byte type + 8-byte offset
+        const MAX_GGUF_TENSORS: u64 = 1_000_000;
+        const MAX_GGUF_KV_PAIRS: u64 = 1_000_000;
+        const MAX_GGUF_STRING_BYTES: u64 = 16 * 1024 * 1024;
+        const MAX_GGUF_TENSOR_DIMS: u32 = 1024;
+
+        let remaining_bytes = file_size_bytes.saturating_sub(GGUF_HEADER_BYTES);
+        if metadata_kv_count > MAX_GGUF_KV_PAIRS
+            || metadata_kv_count.saturating_mul(MIN_KV_BYTES) > remaining_bytes
+        {
+            return Err(PocketBridgeError::ModelError(format!(
+                "Invalid GGUF metadata_kv_count {} for file size {} bytes",
+                metadata_kv_count, file_size_bytes
+            )));
+        }
+        if tensor_count > MAX_GGUF_TENSORS
+            || tensor_count.saturating_mul(MIN_TENSOR_BYTES) > remaining_bytes
+            || usize::try_from(tensor_count).is_err()
+        {
+            return Err(PocketBridgeError::ModelError(format!(
+                "Invalid GGUF tensor_count {} for file size {} bytes",
+                tensor_count, file_size_bytes
+            )));
+        }
+
         let mut architecture = String::from("unknown");
         let mut model_name = String::from("unnamed");
         let mut block_count: usize = 0;
@@ -180,7 +207,14 @@ impl GgufModel {
             r.read_exact(&mut len_buf).map_err(|e| {
                 PocketBridgeError::ModelError(format!("Failed reading string length: {}", e))
             })?;
-            let len = u64::from_le_bytes(len_buf) as usize;
+            let raw_len = u64::from_le_bytes(len_buf);
+            if raw_len > file_size_bytes || raw_len > MAX_GGUF_STRING_BYTES {
+                return Err(PocketBridgeError::ModelError(format!(
+                    "Invalid GGUF string length {} (file size {})",
+                    raw_len, file_size_bytes
+                )));
+            }
+            let len = raw_len as usize;
             let mut s_buf = vec![0u8; len];
             r.read_exact(&mut s_buf).map_err(|e| {
                 PocketBridgeError::ModelError(format!("Failed reading string content: {}", e))
@@ -255,9 +289,9 @@ impl GgufModel {
                     reader
                         .read_exact(&mut arr_len_buf)
                         .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
-                    let arr_len = u64::from_le_bytes(arr_len_buf) as usize;
+                    let arr_len_u64 = u64::from_le_bytes(arr_len_buf);
 
-                    let elem_size = match arr_type {
+                    let elem_size: u64 = match arr_type {
                         0 | 1 | 7 => 1,
                         2 | 3 => 2,
                         4..=6 => 4,
@@ -266,13 +300,28 @@ impl GgufModel {
                         _ => 1,
                     };
                     if elem_size > 0 {
-                        let total_skip = (arr_len as u64) * elem_size;
+                        let total_skip = arr_len_u64
+                            .checked_mul(elem_size)
+                            .and_then(|v| i64::try_from(v).ok())
+                            .filter(|&v| (v as u64) <= file_size_bytes)
+                            .ok_or_else(|| {
+                                PocketBridgeError::ModelError(format!(
+                                    "Invalid GGUF array length {} (file size {})",
+                                    arr_len_u64, file_size_bytes
+                                ))
+                            })?;
                         reader
-                            .seek(SeekFrom::Current(total_skip as i64))
+                            .seek(SeekFrom::Current(total_skip))
                             .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
                     } else if arr_type == 8 {
+                        if arr_len_u64 > file_size_bytes {
+                            return Err(PocketBridgeError::ModelError(format!(
+                                "Invalid GGUF string array length {} (file size {})",
+                                arr_len_u64, file_size_bytes
+                            )));
+                        }
                         // Skip array of strings
-                        for _ in 0..arr_len {
+                        for _ in 0..arr_len_u64 {
                             let _ = read_str(&mut reader)?;
                         }
                     }
@@ -316,6 +365,13 @@ impl GgufModel {
                 .read_exact(&mut dims_count_buf)
                 .map_err(|e| PocketBridgeError::ModelError(e.to_string()))?;
             let n_dims = u32::from_le_bytes(dims_count_buf);
+            if n_dims > MAX_GGUF_TENSOR_DIMS || (n_dims as u64).saturating_mul(8) > file_size_bytes
+            {
+                return Err(PocketBridgeError::ModelError(format!(
+                    "Invalid GGUF tensor n_dims {} (file size {})",
+                    n_dims, file_size_bytes
+                )));
+            }
 
             let mut dimensions = Vec::with_capacity(n_dims as usize);
             let mut element_count: u64 = 1;

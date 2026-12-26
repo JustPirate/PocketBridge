@@ -1,6 +1,7 @@
 mod common;
 use common::{
-    create_synthetic_gguf_file, find_test_model_path, get_free_port, RealRpcServerProcess,
+    create_synthetic_gguf_file, find_test_model_path, get_free_port, MockOllamaServer,
+    RealRpcServerProcess,
 };
 
 use std::time::Duration;
@@ -229,7 +230,8 @@ async fn test_gateway_clean_fallback_when_upstream_offline() {
 
 #[tokio::test]
 async fn test_gateway_upstream_proxy_passthrough_and_headers() {
-    let upstream_port = 11434;
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -284,7 +286,8 @@ async fn test_gateway_upstream_proxy_passthrough_and_headers() {
 
 #[tokio::test]
 async fn test_gateway_upstream_proxy_streaming() {
-    let upstream_port = 11434;
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -348,8 +351,9 @@ async fn test_gateway_model_not_found_without_and_with_upstream() {
     cmd_tx.send(GatewayCommand::Stop).unwrap();
     let _ = event_rx.recv().await.unwrap();
 
-    // 2. With upstream -> forwarded to real Ollama daemon
-    let upstream_port = 11434;
+    // 2. With upstream -> forwarded to mock Ollama daemon
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port_2 = get_free_port().await;
     cmd_tx
         .send(GatewayCommand::Start {
@@ -776,4 +780,98 @@ fn test_tui_cockpit_gateway_wiring() {
     assert!(descriptions
         .iter()
         .any(|d| d.contains("Simulated test error")));
+}
+
+#[tokio::test]
+async fn test_gateway_incremental_streaming_chunk_arrival() {
+    // 1. Always-on CI check: incremental chunk arrival via resp.chunk().await through GatewayServer
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let gateway_port = get_free_port().await;
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let server = GatewayServer::new(
+        GatewayConfig {
+            port: gateway_port,
+            upstream_port: Some(mock_ollama.port),
+            rpc_port: 0,
+            bind_addr: "127.0.0.1".to_string(),
+        },
+        event_tx,
+    );
+    tokio::spawn(server.run(stop_rx));
+    let _ = tokio::time::timeout(Duration::from_secs(2), event_rx.recv()).await;
+
+    let client = reqwest::Client::new();
+    let mut resp = client
+        .post(format!("http://127.0.0.1:{gateway_port}/api/pull"))
+        .json(&serde_json::json!({ "name": "llama3.2:1b" }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let mut arrived_chunks = Vec::new();
+    while let Some(chunk) = resp.chunk().await.unwrap() {
+        arrived_chunks.push(String::from_utf8_lossy(&chunk).to_string());
+    }
+    assert!(
+        arrived_chunks.len() >= 2,
+        "Expected >= 2 incremental chunks via resp.chunk().await, got {}: {:?}",
+        arrived_chunks.len(),
+        arrived_chunks
+    );
+    assert!(arrived_chunks[0].contains("pulling manifest"));
+    assert!(arrived_chunks[1].contains("pull model manifest"));
+    let _ = stop_tx.send(());
+
+    // 2. When a local GGUF model is available, also verify incremental NDJSON token chunks on /api/generate
+    if let Some(model_pb) = find_test_model_path() {
+        let rpc = RealRpcServerProcess::spawn().await.unwrap();
+        let gen_port = get_free_port().await;
+        let (gen_stop_tx, gen_stop_rx) = tokio::sync::oneshot::channel();
+        let (gen_ev_tx, mut gen_ev_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let gen_server = GatewayServer::new(
+            GatewayConfig {
+                port: gen_port,
+                upstream_port: None,
+                rpc_port: rpc.port,
+                bind_addr: "127.0.0.1".to_string(),
+            },
+            gen_ev_tx,
+        );
+        tokio::spawn(gen_server.run(gen_stop_rx));
+        let _ = tokio::time::timeout(Duration::from_secs(2), gen_ev_rx.recv()).await;
+
+        let mut gen_resp = client
+            .post(format!("http://127.0.0.1:{gen_port}/api/generate"))
+            .json(&serde_json::json!({
+                "model": model_pb.to_string_lossy(),
+                "prompt": "Write two short words.",
+                "stream": true
+            }))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(gen_resp.status(), reqwest::StatusCode::OK);
+        let mut ndjson_chunks = Vec::new();
+        while let Some(chunk) = gen_resp.chunk().await.unwrap() {
+            ndjson_chunks.push(String::from_utf8_lossy(&chunk).to_string());
+        }
+        assert!(
+            ndjson_chunks.len() >= 2,
+            "Expected >= 2 incremental NDJSON chunks from /api/generate"
+        );
+        let combined = ndjson_chunks.concat();
+        let lines: Vec<&str> = combined.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert!(lines.len() >= 2);
+        let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        let last: serde_json::Value = serde_json::from_str(lines[lines.len() - 1]).unwrap();
+        assert_eq!(first["done"], false);
+        assert_eq!(last["done"], true);
+
+        let _ = gen_stop_tx.send(());
+    }
 }

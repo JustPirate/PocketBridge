@@ -30,9 +30,9 @@ fn default_language() -> String {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AiWhisperParams {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_path: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcm_f32_b64: Option<String>,
     #[serde(default = "default_sample_rate")]
     pub sample_rate: u32,
@@ -40,7 +40,7 @@ pub struct AiWhisperParams {
     pub samples_count: usize,
     #[serde(default = "default_language")]
     pub language: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
 
@@ -517,4 +517,19 @@ fn write_pcm16_wav(
     }
     std::fs::write(path, buf)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ai_whisper_params_omits_none_fields_on_serialize() {
+        let params = AiWhisperParams::default();
+        let val = serde_json::to_value(&params).unwrap();
+        let obj = val.as_object().unwrap();
+        assert!(!obj.contains_key("model"));
+        assert!(!obj.contains_key("audio_path"));
+        assert!(!obj.contains_key("pcm_f32_b64"));
+    }
 }

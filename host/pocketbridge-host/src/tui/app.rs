@@ -124,7 +124,7 @@ impl SettingsCategory {
     pub fn title(&self) -> &'static str {
         match self {
             SettingsCategory::Appearance => "1. Appearance & Theme",
-            SettingsCategory::Connectivity => "2. Connectivity & ADB",
+            SettingsCategory::Connectivity => "2. Connectivity & Pairing",
             SettingsCategory::Inference => "3. Distributed Inference Defaults",
             SettingsCategory::Scheduler => "4. Scheduler & Safety Policies",
             SettingsCategory::Logging => "5. Logging Preferences",
@@ -138,7 +138,7 @@ impl SettingsCategory {
                 "Customize UI color palettes, themes, and border styles"
             }
             SettingsCategory::Connectivity => {
-                "Configure ADB connection parameters, RPC ports, and reconnection logic"
+                "Configure AOA/LAN/ADB ports, worker RPC ports, and reconnection logic"
             }
             SettingsCategory::Inference => {
                 "Set default model directory, token context window, and memory buffers"
@@ -520,6 +520,8 @@ pub struct App {
     pub render_event_rx:
         Option<tokio::sync::mpsc::UnboundedReceiver<super::rendering::RenderDispatcherEvent>>,
     pub render_socket_path: Option<std::path::PathBuf>,
+    pub render_options: super::rendering::SharedRenderOptions,
+    pub render_in_flight: bool,
 
     // Shared Session Broker (AOA single-pipe multiplexing)
     pub session_broker: std::sync::Arc<pocketbridge_core::SessionBroker>,
@@ -631,6 +633,13 @@ impl App {
             render_cmd_tx: None,
             render_event_rx: None,
             render_socket_path: None,
+            render_options: std::sync::Arc::new(tokio::sync::RwLock::new(
+                super::rendering::RenderDispatchOptions {
+                    worker_port: port,
+                    ..Default::default()
+                },
+            )),
+            render_in_flight: false,
             session_broker: std::sync::Arc::new(pocketbridge_core::SessionBroker::new()),
         };
 
@@ -784,6 +793,9 @@ impl App {
         theme::set_active_border_style(self.config.appearance.border_style);
         self.port = self.config.connectivity.rpc_port;
         self.transport.port = self.config.connectivity.rpc_port;
+        if let Ok(mut ro) = self.render_options.try_write() {
+            ro.worker_port = self.port;
+        }
         self.scheduler_margin = self.config.scheduler.speedup_margin;
         self.log_severity_filter = match self
             .config
@@ -1255,15 +1267,16 @@ impl App {
         if self.render_cmd_tx.is_some() || tokio::runtime::Handle::try_current().is_err() {
             return;
         }
+        if let Ok(mut ro) = self.render_options.try_write() {
+            ro.worker_port = self.port;
+        }
         let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
         let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
-        let opts = super::rendering::RenderDispatchOptions {
-            worker_port: self.port,
-            ..Default::default()
-        };
-        super::rendering::spawn_render_dispatcher(
+        super::rendering::spawn_render_dispatcher_shared(
             self.render_socket_path.clone(),
-            opts,
+            std::sync::Arc::clone(&self.render_options),
+            Some(std::sync::Arc::clone(&self.transport.mux_slot)),
+            Some(std::sync::Arc::clone(&self.session_broker)),
             cmd_rx,
             event_tx,
         );
@@ -1313,6 +1326,7 @@ impl App {
                     total_slices,
                     mode,
                 } => {
+                    self.render_in_flight = true;
                     self.record_activity(
                         "RENDER",
                         "JOB_START",
@@ -1364,6 +1378,7 @@ impl App {
                     duration_ms,
                     slices,
                 } => {
+                    self.render_in_flight = false;
                     self.record_activity(
                         "RENDER",
                         "JOB_DONE",
@@ -1392,6 +1407,7 @@ impl App {
                     }
                 }
                 super::rendering::RenderDispatcherEvent::JobFailed { job_id, error } => {
+                    self.render_in_flight = false;
                     self.record_activity("RENDER", "JOB_ERROR", format!("{}: {}", job_id, error));
                     self.log(
                         LogSeverity::Error,
@@ -1724,7 +1740,7 @@ impl App {
             },
             ActionItem {
                 title: "Doctor & Health Preflight",
-                description: "System prerequisites, ADB authorization & hardware diagnostics",
+                description: "System prerequisites, worker connectivity & hardware diagnostics",
                 shortcut: "7",
                 command_id: "screen_doctor",
             },

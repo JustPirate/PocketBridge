@@ -22,23 +22,23 @@ fn default_height() -> u32 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BrowserCdpParams {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub js_eval: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cdp_ws_url: Option<String>,
     #[serde(default = "default_width")]
     pub width: u32,
     #[serde(default = "default_height")]
     pub height: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tabs: Option<serde_json::Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_tabs: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tabs: Option<u32>,
 }
 
@@ -415,15 +415,33 @@ fn evaluate_local_js(
                     return count_tag_occurrences(html, inner).to_string();
                 }
             }
-            // Support simple sanitized integer addition/subtraction (e.g., "1 + 2")
+            // Support simple sanitized integer arithmetic (+, -, *) with checked math
             if let Some((a, b)) = expr.split_once('+') {
                 if let (Ok(lhs), Ok(rhs)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>()) {
-                    return (lhs + rhs).to_string();
+                    if let Some(val) = lhs.checked_add(rhs) {
+                        return val.to_string();
+                    }
+                }
+            }
+            if let Some((a, b)) = expr.split_once('*') {
+                if let (Ok(lhs), Ok(rhs)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>()) {
+                    if let Some(val) = lhs.checked_mul(rhs) {
+                        return val.to_string();
+                    }
+                }
+            }
+            if let Some((idx, _)) = expr.char_indices().skip(1).find(|&(_, c)| c == '-') {
+                let (a, b) = (&expr[..idx], &expr[idx + 1..]);
+                if let (Ok(lhs), Ok(rhs)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>()) {
+                    if let Some(val) = lhs.checked_sub(rhs) {
+                        return val.to_string();
+                    }
                 }
             }
             // Quoted string literal
-            if (expr.starts_with('"') && expr.ends_with('"'))
-                || (expr.starts_with('\'') && expr.ends_with('\''))
+            if expr.len() >= 2
+                && ((expr.starts_with('"') && expr.ends_with('"'))
+                    || (expr.starts_with('\'') && expr.ends_with('\'')))
             {
                 return expr[1..expr.len() - 1].to_string();
             }

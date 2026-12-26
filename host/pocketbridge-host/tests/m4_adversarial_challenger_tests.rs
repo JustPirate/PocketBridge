@@ -1,14 +1,10 @@
+mod common;
+use common::{get_free_port, MockOllamaServer};
+
 use std::time::Duration;
 
 use pocketbridge_host::gateway::{is_hop_by_hop, GatewayConfig, GatewayEvent, GatewayServer};
 use pocketbridge_host::tui::app::App;
-
-async fn get_free_port() -> u16 {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
 
 // ============================================================================
 // CHALLENGE 1: UPSTREAM REVERSE PROXYING
@@ -16,7 +12,8 @@ async fn get_free_port() -> u16 {
 
 #[tokio::test]
 async fn test_adversarial_upstream_proxy_chunked_streaming() {
-    let upstream_port = 11434;
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -85,7 +82,8 @@ async fn test_adversarial_upstream_proxy_chunked_streaming() {
 
 #[tokio::test]
 async fn test_adversarial_upstream_proxy_non_streaming_status_codes() {
-    let upstream_port = 11434;
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -165,8 +163,9 @@ async fn test_adversarial_hop_by_hop_header_stripping_and_host_rewrite() {
     assert!(!is_hop_by_hop("x-custom-pass-header"));
     assert!(!is_hop_by_hop("authorization"));
 
-    // 2. Integration check forwarding through gateway to live Ollama
-    let upstream_port = 11434;
+    // 2. Integration check forwarding through gateway to mock upstream Ollama
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -210,7 +209,8 @@ async fn test_adversarial_hop_by_hop_header_stripping_and_host_rewrite() {
 
 #[tokio::test]
 async fn test_adversarial_proxy_query_parameters_and_methods() {
-    let upstream_port = 11434;
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -615,7 +615,8 @@ fn test_adversarial_tui_polling_with_disconnected_channel() {
 
 #[tokio::test]
 async fn test_adversarial_delayed_chunked_streaming_incremental_delivery() {
-    let upstream_port = 11434;
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -659,7 +660,8 @@ async fn test_adversarial_delayed_chunked_streaming_incremental_delivery() {
 
 #[tokio::test]
 async fn test_adversarial_client_disconnect_mid_stream() {
-    let upstream_port = 11434;
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -760,8 +762,9 @@ async fn test_adversarial_mixed_case_hop_by_hop_headers() {
     assert!(is_hop_by_hop("HoSt"));
     assert!(!is_hop_by_hop("X-Legit-Header"));
 
-    // 2. Integration check forwarding through gateway to live Ollama
-    let upstream_port = 11434;
+    // 2. Integration check forwarding through gateway to mock upstream Ollama
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -827,7 +830,8 @@ fn test_adversarial_tui_long_error_string_and_special_characters() {
 
 #[tokio::test]
 async fn test_adversarial_proxy_upstream_error_codes_relayed_not_intercepted() {
-    let upstream_port = 11434;
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();

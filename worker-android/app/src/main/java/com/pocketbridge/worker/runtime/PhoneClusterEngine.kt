@@ -20,6 +20,7 @@ object PhoneClusterEngine {
         onProgress: suspend (Float) -> Unit
     ): ClusterResult {
         val tStart = System.currentTimeMillis()
+        val safeSubAdapter = params.subAdapter?.takeIf { it.isNotBlank() } ?: ChunkTransformEngine.ADAPTER_ID
         val totalRecords = params.records.coerceIn(1L, 50_000_000L)
         val chunks = params.chunksCount.coerceIn(1L, 64L).toInt()
         val workersUsed = params.nodes.coerceIn(1L, 16L).toInt()
@@ -35,7 +36,7 @@ object PhoneClusterEngine {
             val count = baseRecords + if (c < rem) 1L else 0L
             val chunkSeed = params.seed xor (c.toLong() * ChunkTransformEngine.MULTIPLIER_1)
 
-            when (params.subAdapter) {
+            when (safeSubAdapter) {
                 ImageBatchEngine.ADAPTER_ID -> {
                     val (sha, _, bytes) = ImageBatchEngine.execute(
                         imageCount = count.coerceIn(1L, 16L).toInt(),
@@ -86,7 +87,7 @@ object PhoneClusterEngine {
             "chunks_completed" to completed,
             "failover_events" to 0,
             "aggregated_sha256" to aggregatedSha256,
-            "sub_adapter" to params.subAdapter
+            "sub_adapter" to safeSubAdapter
         )
 
         return ClusterResult(

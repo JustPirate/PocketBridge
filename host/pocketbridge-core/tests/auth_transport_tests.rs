@@ -17,11 +17,10 @@ use pocketbridge_core::protocol::{
 };
 use pocketbridge_core::transport::lan::encode_dns_name;
 use pocketbridge_core::{
-    compute_server_proof, derive_paired_token, derive_pairing_key, generate_nonce_hex,
-    handshake_and_authenticate_host, AuthOptions, LanTransport, PairedDevicesStore, PairingUri,
-    PocketBridgeError, RemoteJobClient, RuntimeProvisioner, StreamMux, TransportKind,
-    TransportPreference, TransportStream, UnifiedTransport, VerificationMode, WorkerAuthState,
-    POCKETBRIDGE_SERVICE_TYPE,
+    generate_nonce_hex, handshake_and_authenticate_host, AuthOptions, LanTransport,
+    PairedDevicesStore, PairingUri, PocketBridgeError, RemoteJobClient, RuntimeProvisioner,
+    StreamMux, TransportKind, TransportPreference, TransportStream, UnifiedTransport,
+    VerificationMode, WorkerAuthState, POCKETBRIDGE_SERVICE_TYPE,
 };
 
 #[test]
@@ -291,15 +290,87 @@ async fn test_auth_required_when_no_token_and_no_code_and_server_proof_tamper_re
 
 #[tokio::test]
 async fn test_code_rotation_grace_window_and_test_only_require_auth_opt_out() {
-    // Verify 15s grace window accepts previous code
+    // Verify 15s grace window genuinely accepts previous code in WorkerAuthState::authenticate_stream
+    let temp = tempfile::tempdir().unwrap();
+    let store_path = temp.path().join("paired.json");
+    let mut store = PairedDevicesStore::load(&store_path).unwrap();
+
     let mut state = WorkerAuthState::new("w-grace").with_code("111111");
-    let _new_code = state.rotate_code().to_string();
-    let k_prev = derive_pairing_key("111111");
-    let nonce = generate_nonce_hex();
-    let c_nonce = generate_nonce_hex();
-    let tok = derive_paired_token(&k_prev, &nonce, &c_nonce, "c1", "w-grace");
-    let srv_proof = compute_server_proof(&tok, &c_nonce, &nonce, "w-grace");
-    assert_eq!(srv_proof.len(), 64);
+    let mut new_code = state.rotate_code().to_string();
+    while new_code == "111111" {
+        new_code = state.rotate_code().to_string();
+    }
+    assert_eq!(
+        state.previous_code.as_ref().map(|(c, _)| c.as_str()),
+        Some("111111")
+    );
+
+    let (mut client_stream, mut server_stream) = tokio::io::duplex(8192);
+    let srv_task = tokio::spawn(async move {
+        let res = state
+            .authenticate_stream(&mut server_stream, "GraceWorker", "1.0")
+            .await;
+        (res, state)
+    });
+
+    let info = handshake_and_authenticate_host(
+        &mut client_stream,
+        "host",
+        "1.0",
+        &mut store,
+        AuthOptions {
+            pairing_code: Some("111111"),
+            require_auth: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("previous_code must be accepted within the 15s grace window");
+
+    assert!(info.authenticated);
+    assert_eq!(info.worker_id, "w-grace");
+    assert_eq!(info.auth_mode_used.as_deref(), Some("pairing_code"));
+    assert!(store.get_worker("w-grace").is_some());
+
+    let (srv_res, state_after) = srv_task.await.unwrap();
+    assert!(srv_res.is_ok());
+    assert!(
+        state_after.previous_code.is_none(),
+        "previous_code should be cleared once used"
+    );
+
+    // Verify expired grace window rejects previous_code
+    let mut expired_state = WorkerAuthState::new("w-grace-expired").with_code("222222");
+    expired_state.grace_window = Duration::from_secs(0);
+    let mut rotated = expired_state.rotate_code().to_string();
+    while rotated == "222222" {
+        rotated = expired_state.rotate_code().to_string();
+    }
+    let (mut c_exp, mut s_exp) = tokio::io::duplex(8192);
+    let exp_srv = tokio::spawn(async move {
+        expired_state
+            .authenticate_stream(&mut s_exp, "GraceWorker", "1.0")
+            .await
+    });
+    let mut exp_store = PairedDevicesStore::load(temp.path().join("paired_exp.json")).unwrap();
+    let exp_err = handshake_and_authenticate_host(
+        &mut c_exp,
+        "host",
+        "1.0",
+        &mut exp_store,
+        AuthOptions {
+            pairing_code: Some("222222"),
+            require_auth: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        exp_err,
+        PocketBridgeError::AuthenticationFailed(_)
+    ));
+    assert!(exp_srv.await.unwrap().is_err());
 
     // Verify require_auth = false allows unauthenticated mock worker, while require_auth = true rejects it
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -842,7 +913,7 @@ fn test_runtime_provisioner_tar_extract_and_plugin_assets() {
         let tar_gz = std::fs::File::create(&archive_path).unwrap();
         let enc = flate2::write::GzEncoder::new(tar_gz, flate2::Compression::default());
         let mut builder = tar::Builder::new(enc);
-        let content = b"#!/bin/sh\necho ok\n";
+        let content = b"#!/bin/sh\necho 'usage: llama-cli --rpc host:port'\n";
         let mut header = tar::Header::new_gnu();
         header.set_size(content.len() as u64);
         header.set_mode(0o755);

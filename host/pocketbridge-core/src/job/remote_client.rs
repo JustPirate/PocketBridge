@@ -49,6 +49,19 @@ impl RemoteJobClient {
         manifest: &ResultManifestPayload,
         assembled_chunks: &[u8],
     ) -> Result<(), String> {
+        if assembled_chunks.is_empty()
+            && manifest.output_size_bytes > 0
+            && matches!(
+                manifest.adapter_id.as_str(),
+                "distributed_rendering.v1" | "media_ffmpeg.v1"
+            )
+        {
+            return Err(format!(
+                "RESULT_CHUNK missing: manifest for {} declares {} bytes, but 0 RESULT_CHUNK bytes were received",
+                manifest.adapter_id, manifest.output_size_bytes
+            ));
+        }
+
         if !assembled_chunks.is_empty() {
             let mut hasher = Sha256::new();
             hasher.update(assembled_chunks);
@@ -84,6 +97,14 @@ impl RemoteJobClient {
                         return Err(
                             "Output SHA-256 verification mismatch between host and worker".into(),
                         );
+                    }
+                } else if manifest.output_size_bytes > 0 {
+                    let sha = manifest.output_sha256.trim();
+                    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+                        return Err(format!(
+                            "BitExact verification failed: invalid 64-char hex output_sha256 '{}'",
+                            manifest.output_sha256
+                        ));
                     }
                 }
                 Ok(())
@@ -414,7 +435,9 @@ impl RemoteJobClient {
             }
         }
 
-        let mut received_chunks: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut expected_total_chunks: Option<u32> = None;
+        let mut received_chunks: std::collections::BTreeMap<u32, Vec<u8>> =
+            std::collections::BTreeMap::new();
         let mut download_duration_ms = 0.0f64;
         let manifest: ResultManifestPayload;
 
@@ -470,6 +493,28 @@ impl RemoteJobClient {
                 MessageKind::ResultChunk => {
                     let t_chunk_start = Instant::now();
                     let chunk: ResultChunkPayload = serde_json::from_value(env.payload)?;
+                    if chunk.total_chunks == 0 || chunk.chunk_index >= chunk.total_chunks {
+                        return Err(PocketBridgeError::AdapterError(format!(
+                            "Invalid RESULT_CHUNK index {} for total_chunks {}",
+                            chunk.chunk_index, chunk.total_chunks
+                        )));
+                    }
+                    match expected_total_chunks {
+                        None => expected_total_chunks = Some(chunk.total_chunks),
+                        Some(prev) if prev != chunk.total_chunks => {
+                            return Err(PocketBridgeError::AdapterError(format!(
+                                "Mismatched RESULT_CHUNK total_chunks: expected {}, got {} on chunk {}",
+                                prev, chunk.total_chunks, chunk.chunk_index
+                            )));
+                        }
+                        _ => {}
+                    }
+                    if received_chunks.contains_key(&chunk.chunk_index) {
+                        return Err(PocketBridgeError::AdapterError(format!(
+                            "Duplicate RESULT_CHUNK index {}",
+                            chunk.chunk_index
+                        )));
+                    }
                     let bytes = base64::engine::general_purpose::STANDARD
                         .decode(chunk.data_base64.as_bytes())
                         .map_err(|e| {
@@ -489,7 +534,7 @@ impl RemoteJobClient {
                             )));
                         }
                     }
-                    received_chunks.push((chunk.chunk_index, bytes));
+                    received_chunks.insert(chunk.chunk_index, bytes);
                     download_duration_ms += t_chunk_start.elapsed().as_secs_f64() * 1000.0;
                 }
                 MessageKind::ResultManifest => {
@@ -556,11 +601,19 @@ impl RemoteJobClient {
             }
         }
 
-        received_chunks.sort_by_key(|(idx, _)| *idx);
-        let assembled_bytes: Vec<u8> = received_chunks
-            .into_iter()
-            .flat_map(|(_, b)| b.into_iter())
-            .collect();
+        if let Some(total) = expected_total_chunks {
+            if received_chunks.len() != total as usize {
+                return Err(PocketBridgeError::AdapterError(format!(
+                    "Incomplete RESULT_CHUNK sequence: received {} of {} expected chunks",
+                    received_chunks.len(),
+                    total
+                )));
+            }
+        }
+        let mut assembled_bytes = Vec::new();
+        for (_, chunk_bytes) in received_chunks {
+            assembled_bytes.extend_from_slice(&chunk_bytes);
+        }
 
         let remote_total_ms = t_total_start.elapsed().as_secs_f64() * 1000.0;
         let verify_res =
@@ -596,5 +649,286 @@ impl RemoteJobClient {
             manifest,
             output_bytes: assembled_bytes,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::ResultManifestPayload;
+
+    #[test]
+    fn test_verify_manifest_bitexact_without_local_sha_validates_hex_when_nonzero_size() {
+        let bad_manifest = ResultManifestPayload {
+            job_id: "j1".into(),
+            adapter_id: "chunk_transform.v1".into(),
+            status: "succeeded".into(),
+            output_size_bytes: 64,
+            output_sha256: "not-valid-hex".into(),
+            compute_duration_ms: 10,
+            records_processed: 1,
+            metadata: serde_json::Value::Null,
+        };
+        let err =
+            RemoteJobClient::verify_manifest(VerificationMode::BitExact, None, &bad_manifest, &[])
+                .unwrap_err();
+        assert!(err.contains("64-char hex"));
+
+        let good_manifest = ResultManifestPayload {
+            output_sha256: "a".repeat(64),
+            ..bad_manifest
+        };
+        assert!(RemoteJobClient::verify_manifest(
+            VerificationMode::BitExact,
+            None,
+            &good_manifest,
+            &[]
+        )
+        .is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_execute_generic_adapter_job_full_chunk_validation_and_ordering() {
+        // Out-of-order chunks 1 then 0 reassemble in order 0..2
+        {
+            let (mut client, mut server) = tokio::io::duplex(16384);
+            tokio::spawn(async move {
+                let submit = read_envelope(&mut server).await.unwrap();
+                let job_id = submit.payload["job_id"].as_str().unwrap().to_string();
+                write_envelope(&mut server, &Envelope::job_accepted(&job_id, "a1", 1))
+                    .await
+                    .unwrap();
+                write_envelope(
+                    &mut server,
+                    &Envelope::result_chunk(ResultChunkPayload {
+                        job_id: job_id.clone(),
+                        chunk_index: 1,
+                        total_chunks: 2,
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(b"world"),
+                        sha256: None,
+                    }),
+                )
+                .await
+                .unwrap();
+                write_envelope(
+                    &mut server,
+                    &Envelope::result_chunk(ResultChunkPayload {
+                        job_id: job_id.clone(),
+                        chunk_index: 0,
+                        total_chunks: 2,
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(b"hello "),
+                        sha256: None,
+                    }),
+                )
+                .await
+                .unwrap();
+                let full = b"hello world";
+                let sha = format!("{:x}", Sha256::digest(full));
+                write_envelope(
+                    &mut server,
+                    &Envelope::result_manifest(ResultManifestPayload {
+                        job_id,
+                        adapter_id: "media_ffmpeg.v1".into(),
+                        status: "succeeded".into(),
+                        output_size_bytes: full.len(),
+                        output_sha256: sha,
+                        compute_duration_ms: 5,
+                        records_processed: 1,
+                        metadata: serde_json::json!({"ok": true}),
+                    }),
+                )
+                .await
+                .unwrap();
+            });
+
+            let out = RemoteJobClient::execute_generic_adapter_job_full(
+                &mut client,
+                "media_ffmpeg.v1",
+                &serde_json::json!({}),
+                None,
+                None,
+                VerificationMode::SemanticStructural,
+                |_, _| {},
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(out.output_bytes, b"hello world");
+        }
+
+        // Duplicate chunk_index rejected
+        {
+            let (mut client, mut server) = tokio::io::duplex(16384);
+            tokio::spawn(async move {
+                let submit = read_envelope(&mut server).await.unwrap();
+                let job_id = submit.payload["job_id"].as_str().unwrap().to_string();
+                write_envelope(&mut server, &Envelope::job_accepted(&job_id, "a1", 1))
+                    .await
+                    .unwrap();
+                for _ in 0..2 {
+                    let _ = write_envelope(
+                        &mut server,
+                        &Envelope::result_chunk(ResultChunkPayload {
+                            job_id: job_id.clone(),
+                            chunk_index: 0,
+                            total_chunks: 2,
+                            data_base64: base64::engine::general_purpose::STANDARD.encode(b"aa"),
+                            sha256: None,
+                        }),
+                    )
+                    .await;
+                }
+            });
+            let err = RemoteJobClient::execute_generic_adapter_job_full(
+                &mut client,
+                "media_ffmpeg.v1",
+                &serde_json::json!({}),
+                None,
+                None,
+                VerificationMode::SemanticStructural,
+                |_, _| {},
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("Duplicate RESULT_CHUNK"));
+        }
+
+        // chunk_index >= total_chunks rejected
+        {
+            let (mut client, mut server) = tokio::io::duplex(16384);
+            tokio::spawn(async move {
+                let submit = read_envelope(&mut server).await.unwrap();
+                let job_id = submit.payload["job_id"].as_str().unwrap().to_string();
+                write_envelope(&mut server, &Envelope::job_accepted(&job_id, "a1", 1))
+                    .await
+                    .unwrap();
+                let _ = write_envelope(
+                    &mut server,
+                    &Envelope::result_chunk(ResultChunkPayload {
+                        job_id: job_id.clone(),
+                        chunk_index: 2,
+                        total_chunks: 2,
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(b"aa"),
+                        sha256: None,
+                    }),
+                )
+                .await;
+            });
+            let err = RemoteJobClient::execute_generic_adapter_job_full(
+                &mut client,
+                "media_ffmpeg.v1",
+                &serde_json::json!({}),
+                None,
+                None,
+                VerificationMode::SemanticStructural,
+                |_, _| {},
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("Invalid RESULT_CHUNK index"));
+        }
+
+        // Mismatched total_chunks rejected
+        {
+            let (mut client, mut server) = tokio::io::duplex(16384);
+            tokio::spawn(async move {
+                let submit = read_envelope(&mut server).await.unwrap();
+                let job_id = submit.payload["job_id"].as_str().unwrap().to_string();
+                write_envelope(&mut server, &Envelope::job_accepted(&job_id, "a1", 1))
+                    .await
+                    .unwrap();
+                let _ = write_envelope(
+                    &mut server,
+                    &Envelope::result_chunk(ResultChunkPayload {
+                        job_id: job_id.clone(),
+                        chunk_index: 0,
+                        total_chunks: 2,
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(b"aa"),
+                        sha256: None,
+                    }),
+                )
+                .await;
+                let _ = write_envelope(
+                    &mut server,
+                    &Envelope::result_chunk(ResultChunkPayload {
+                        job_id: job_id.clone(),
+                        chunk_index: 1,
+                        total_chunks: 3,
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(b"bb"),
+                        sha256: None,
+                    }),
+                )
+                .await;
+            });
+            let err = RemoteJobClient::execute_generic_adapter_job_full(
+                &mut client,
+                "media_ffmpeg.v1",
+                &serde_json::json!({}),
+                None,
+                None,
+                VerificationMode::SemanticStructural,
+                |_, _| {},
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(err
+                .to_string()
+                .contains("Mismatched RESULT_CHUNK total_chunks"));
+        }
+
+        // Missing chunk (received.len() != total_chunks) rejected
+        {
+            let (mut client, mut server) = tokio::io::duplex(16384);
+            tokio::spawn(async move {
+                let submit = read_envelope(&mut server).await.unwrap();
+                let job_id = submit.payload["job_id"].as_str().unwrap().to_string();
+                write_envelope(&mut server, &Envelope::job_accepted(&job_id, "a1", 1))
+                    .await
+                    .unwrap();
+                write_envelope(
+                    &mut server,
+                    &Envelope::result_chunk(ResultChunkPayload {
+                        job_id: job_id.clone(),
+                        chunk_index: 0,
+                        total_chunks: 2,
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(b"aa"),
+                        sha256: None,
+                    }),
+                )
+                .await
+                .unwrap();
+                write_envelope(
+                    &mut server,
+                    &Envelope::result_manifest(ResultManifestPayload {
+                        job_id,
+                        adapter_id: "media_ffmpeg.v1".into(),
+                        status: "succeeded".into(),
+                        output_size_bytes: 2,
+                        output_sha256: "a".repeat(64),
+                        compute_duration_ms: 5,
+                        records_processed: 1,
+                        metadata: serde_json::json!({"ok": true}),
+                    }),
+                )
+                .await
+                .unwrap();
+            });
+            let err = RemoteJobClient::execute_generic_adapter_job_full(
+                &mut client,
+                "media_ffmpeg.v1",
+                &serde_json::json!({}),
+                None,
+                None,
+                VerificationMode::SemanticStructural,
+                |_, _| {},
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("Incomplete RESULT_CHUNK sequence"));
+        }
     }
 }

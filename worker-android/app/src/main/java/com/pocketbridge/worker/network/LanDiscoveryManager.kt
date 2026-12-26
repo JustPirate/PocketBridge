@@ -82,17 +82,29 @@ class LanDiscoveryManager(private val context: Context) {
 
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
-                isRegistered = true
+                synchronized(this@LanDiscoveryManager) {
+                    isRegistered = true
+                }
                 Log.i(TAG, "NSD service registered: ${info.serviceName} (${info.serviceType}) on port $port")
             }
 
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                isRegistered = false
+                synchronized(this@LanDiscoveryManager) {
+                    isRegistered = false
+                    if (registrationListener === this) {
+                        registrationListener = null
+                    }
+                }
                 Log.e(TAG, "NSD registration failed: errorCode=$errorCode")
             }
 
             override fun onServiceUnregistered(arg0: NsdServiceInfo) {
-                isRegistered = false
+                synchronized(this@LanDiscoveryManager) {
+                    isRegistered = false
+                    if (registrationListener === this) {
+                        registrationListener = null
+                    }
+                }
                 Log.i(TAG, "NSD service unregistered: ${arg0.serviceName}")
             }
 
@@ -109,6 +121,9 @@ class LanDiscoveryManager(private val context: Context) {
             registrationListener = null
         }
     }
+
+    @Synchronized
+    fun isAdvertising(): Boolean = registrationListener != null
 
     @Synchronized
     fun stopAdvertising() {

@@ -290,16 +290,21 @@ class WorkerAuthManager(
             )
         }
 
-        if (proof.clientId.isBlank() || proof.clientNonce.isBlank() || proof.proofHex.isBlank()) {
+        val clientId = proof.clientId
+        val clientNonce = proof.clientNonce
+        val authMode = proof.authMode
+        val proofHex = proof.proofHex
+
+        if (clientId.isNullOrBlank() || clientNonce.isNullOrBlank() || proofHex.isNullOrBlank()) {
             return recordFailure("Missing client_id, client_nonce, or proof_hex", now)
         }
 
-        val proofBytes = hexToBytes(proof.proofHex)
+        val proofBytes = hexToBytes(proofHex)
             ?: return recordFailure("Invalid hex encoding in proof_hex", now)
 
-        val msgBytes = (challengeNonce + proof.clientId + workerId).toByteArray(Charsets.UTF_8)
+        val msgBytes = (challengeNonce + clientId + workerId).toByteArray(Charsets.UTF_8)
 
-        when (proof.authMode) {
+        when (authMode) {
             "pairing_code" -> {
                 val candidates = mutableListOf<Pair<String, Boolean>>()
                 if (activeCode.isNotBlank() && now < activeCodeExpiresAtMs) {
@@ -314,13 +319,13 @@ class WorkerAuthManager(
                     val kPair = derivePairingKey(candidateCode)
                     val expected = hmacSha256(kPair, msgBytes)
                     if (MessageDigest.isEqual(expected, proofBytes)) {
-                        val deriveMsg = ("DERIVE:" + challengeNonce + proof.clientNonce + proof.clientId + workerId)
+                        val deriveMsg = ("DERIVE:" + challengeNonce + clientNonce + clientId + workerId)
                             .toByteArray(Charsets.UTF_8)
                         val pairedToken = hmacSha256(kPair, deriveMsg)
                         val pairedTokenHex = bytesToHex(pairedToken)
 
-                        persisted.peers[proof.clientId] = PairedPeerRecord(
-                            clientId = proof.clientId,
+                        persisted.peers[clientId] = PairedPeerRecord(
+                            clientId = clientId,
                             pairedTokenHex = pairedTokenHex,
                             pairedAtMs = now
                         )
@@ -337,7 +342,7 @@ class WorkerAuthManager(
                         val serverProof = bytesToHex(
                             hmacSha256(
                                 pairedToken,
-                                (proof.clientNonce + challengeNonce + workerId).toByteArray(Charsets.UTF_8)
+                                (clientNonce + challengeNonce + workerId).toByteArray(Charsets.UTF_8)
                             )
                         )
                         return AuthResultPayload(
@@ -351,7 +356,7 @@ class WorkerAuthManager(
             }
 
             "paired_token" -> {
-                val peer = persisted.peers[proof.clientId]
+                val peer = persisted.peers[clientId]
                     ?: return recordFailure("Unknown client_id; pairing required", now)
                 val pairedToken = hexToBytes(peer.pairedTokenHex)
                     ?: return recordFailure("Corrupt stored peer token", now)
@@ -362,7 +367,7 @@ class WorkerAuthManager(
                     val serverProof = bytesToHex(
                         hmacSha256(
                             pairedToken,
-                            (proof.clientNonce + challengeNonce + workerId).toByteArray(Charsets.UTF_8)
+                            (clientNonce + challengeNonce + workerId).toByteArray(Charsets.UTF_8)
                         )
                     )
                     return AuthResultPayload(
@@ -374,7 +379,7 @@ class WorkerAuthManager(
                 return recordFailure("Invalid paired token proof", now)
             }
 
-            else -> return recordFailure("Unsupported auth_mode: ${proof.authMode}", now)
+            else -> return recordFailure("Unsupported auth_mode: ${authMode ?: "null"}", now)
         }
     }
 

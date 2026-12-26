@@ -906,6 +906,22 @@ fn test_all_catalog_manifests_match_workspace_plugins_dir() {
     }
 }
 
+#[test]
+fn test_media_ffmpeg_end_frame_u32_max_does_not_panic() {
+    let reg = AdapterRegistry::with_all_standard();
+    let adapter = reg.get(MEDIA_FFMPEG_ADAPTER_ID).unwrap();
+    let params = serde_json::json!({
+        "width": 64,
+        "height": 64,
+        "frame_count": 4,
+        "start_frame": 0,
+        "end_frame": u32::MAX,
+        "codec": "h264"
+    });
+    // Must either reject cleanly with Err(AdapterError) or saturate without panicking
+    let _ = adapter.estimate_payload_sizes(&params);
+}
+
 fn write_test_wav_16bit_mono(path: &std::path::Path, sample_rate: u32, count: usize, freq_hz: f64) {
     let data_bytes = (count * 2) as u32;
     let riff_size = 36 + data_bytes;

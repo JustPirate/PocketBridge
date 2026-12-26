@@ -53,6 +53,7 @@ impl RuntimeProvisioner {
 
     pub fn with_base_dir(base_dir: impl Into<PathBuf>) -> Self {
         let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(300))
             .user_agent(concat!("PocketBridge/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -122,7 +123,40 @@ impl RuntimeProvisioner {
     }
 
     pub fn resolve_llama_cli(&self) -> Option<PathBuf> {
-        self.resolve_binary("llama-cli")
+        let managed = self.bin_dir().join("llama-cli");
+        if is_executable_file(&managed) && llama_cli_supports_rpc(&managed) {
+            return Some(managed);
+        }
+
+        if let Ok(path_env) = std::env::var("PATH") {
+            for dir in path_env.split(':').filter(|s| !s.is_empty()) {
+                let candidate = PathBuf::from(dir).join("llama-cli");
+                if is_executable_file(&candidate) && llama_cli_supports_rpc(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+
+        if let Some(root) = find_workspace_root() {
+            for rel in [
+                "third_party/llama.cpp/build-host/bin/llama-cli",
+                "build-host/bin/llama-cli",
+            ] {
+                let candidate = root.join(rel);
+                if is_executable_file(&candidate) && llama_cli_supports_rpc(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+
+        for sys_dir in ["/usr/bin", "/usr/local/bin"] {
+            let candidate = PathBuf::from(sys_dir).join("llama-cli");
+            if is_executable_file(&candidate) && llama_cli_supports_rpc(&candidate) {
+                return Some(candidate);
+            }
+        }
+
+        None
     }
 
     pub fn resolve_ggml_rpc_server(&self) -> Option<PathBuf> {
@@ -194,7 +228,8 @@ impl RuntimeProvisioner {
     }
 
     /// Download a `.tar.gz` (or `.tgz`) archive after checking `StorageGuard`, verify its SHA-256
-    /// checksum if provided, and extract its files into `dest_dir`.
+    /// checksum (via `expected_sha256` or fetched `SHA256SUMS`), and extract its files into `dest_dir`.
+    /// Never extracts or runs unverified binaries when no valid SHA-256 checksum can be resolved.
     pub async fn download_and_extract_tar_gz(
         &self,
         url: &str,
@@ -202,6 +237,19 @@ impl RuntimeProvisioner {
         estimated_bytes: u64,
         dest_dir: &Path,
     ) -> Result<Vec<PathBuf>, PocketBridgeError> {
+        let resolved_sha256 = match expected_sha256 {
+            Some(s) => {
+                let trimmed = s.trim();
+                if !is_valid_sha256_hex(trimmed) {
+                    return Err(PocketBridgeError::StorageError(format!(
+                        "Invalid expected SHA-256 digest for {url}: '{trimmed}'"
+                    )));
+                }
+                trimmed.to_string()
+            }
+            None => self.resolve_sha256_from_sums(url).await?,
+        };
+
         StorageGuard::validate_write_destination(dest_dir, estimated_bytes, 100)?;
         std::fs::create_dir_all(dest_dir)?;
 
@@ -238,16 +286,64 @@ impl RuntimeProvisioner {
             file.sync_all()?;
         }
 
-        if let Some(expected) = expected_sha256 {
-            if let Err(e) = Self::verify_sha256(&archive_path, expected) {
-                let _ = std::fs::remove_file(&archive_path);
-                return Err(e);
-            }
+        if let Err(e) = Self::verify_sha256(&archive_path, &resolved_sha256) {
+            let _ = std::fs::remove_file(&archive_path);
+            return Err(e);
         }
 
         let extracted = Self::extract_tar_gz(&archive_path, dest_dir);
         let _ = std::fs::remove_file(&archive_path);
         extracted
+    }
+
+    async fn resolve_sha256_from_sums(
+        &self,
+        archive_url: &str,
+    ) -> Result<String, PocketBridgeError> {
+        let filename = extract_archive_filename(archive_url).ok_or_else(|| {
+            PocketBridgeError::StorageError(format!(
+                "Cannot determine archive filename for SHA-256 verification from URL: {archive_url}"
+            ))
+        })?;
+
+        let mut candidates: Vec<String> = Vec::new();
+        if let Ok(sums_override) = std::env::var("POCKETBRIDGE_SHA256SUMS_URL") {
+            let trimmed = sums_override.trim();
+            if !trimmed.is_empty() {
+                candidates.push(trimmed.to_string());
+            }
+        }
+        if let Some(parent_sums) = derive_parent_sha256sums_url(archive_url) {
+            if !candidates.contains(&parent_sums) {
+                candidates.push(parent_sums);
+            }
+        }
+        let default_sums = format!("{DEFAULT_RELEASE_BASE_URL}/SHA256SUMS");
+        if !candidates.contains(&default_sums) {
+            candidates.push(default_sums);
+        }
+
+        let mut errors: Vec<String> = Vec::new();
+        for sums_url in &candidates {
+            match self.http.get(sums_url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.text().await {
+                    Ok(body) => {
+                        if let Some(digest) = parse_sha256sums_for_filename(&body, &filename) {
+                            return Ok(digest);
+                        }
+                        errors.push(format!("{sums_url}: missing entry for '{filename}'"));
+                    }
+                    Err(e) => errors.push(format!("{sums_url}: failed reading body ({e})")),
+                },
+                Ok(resp) => errors.push(format!("{sums_url}: HTTP {}", resp.status())),
+                Err(e) => errors.push(format!("{sums_url}: {e}")),
+            }
+        }
+
+        Err(PocketBridgeError::StorageError(format!(
+            "Refusing to extract unverified archive '{filename}' from {archive_url}: no valid SHA-256 checksum provided or found in SHA256SUMS ({})",
+            errors.join("; ")
+        )))
     }
 
     /// Extract a local `.tar.gz` archive safely into `dest_dir`, stripping any leading bin/ folder
@@ -275,13 +371,64 @@ impl RuntimeProvisioner {
                     entry_path.display()
                 )));
             }
-            if entry.header().entry_type().is_dir() {
+            let entry_type = entry.header().entry_type();
+            if entry_type.is_dir() {
                 continue;
+            }
+            if entry_type.is_hard_link() {
+                return Err(PocketBridgeError::StorageError(format!(
+                    "Unsupported hard link entry in archive: {}",
+                    entry_path.display()
+                )));
+            }
+            if !entry_type.is_file() && !entry_type.is_symlink() {
+                return Err(PocketBridgeError::StorageError(format!(
+                    "Unsupported special file entry in archive: {}",
+                    entry_path.display()
+                )));
             }
             let Some(file_name) = entry_path.file_name() else {
                 continue;
             };
             let out_path = dest_dir.join(file_name);
+            if entry_type.is_symlink() {
+                let link_name = entry.link_name()?.ok_or_else(|| {
+                    PocketBridgeError::StorageError(format!(
+                        "Symlink entry missing link target in archive: {}",
+                        entry_path.display()
+                    ))
+                })?;
+                let link_str = link_name.to_string_lossy();
+                if link_str.is_empty()
+                    || link_name.is_absolute()
+                    || link_str.starts_with('/')
+                    || link_str.starts_with('\\')
+                    || link_str.contains("..")
+                    || link_str.contains('/')
+                    || link_str.contains('\\')
+                    || link_name.components().any(|c| {
+                        matches!(
+                            c,
+                            std::path::Component::ParentDir
+                                | std::path::Component::RootDir
+                                | std::path::Component::Prefix(_)
+                        )
+                    })
+                {
+                    return Err(PocketBridgeError::StorageError(format!(
+                        "Unsafe symlink target '{}' for archive entry '{}'",
+                        link_str,
+                        entry_path.display()
+                    )));
+                }
+                if out_path.symlink_metadata().is_ok() {
+                    let _ = std::fs::remove_file(&out_path);
+                }
+                entry.unpack(&out_path)?;
+                extracted.push(out_path);
+                continue;
+            }
+
             entry.unpack(&out_path)?;
             #[cfg(unix)]
             {
@@ -330,8 +477,14 @@ impl RuntimeProvisioner {
 
         let url = Self::default_llama_archive_url();
         let sha_override = expected_sha256
-            .map(|s| s.to_string())
-            .or_else(|| std::env::var("POCKETBRIDGE_LLAMA_ARCHIVE_SHA256").ok());
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("POCKETBRIDGE_LLAMA_ARCHIVE_SHA256")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
 
         self.download_and_extract_tar_gz(
             &url,
@@ -343,12 +496,13 @@ impl RuntimeProvisioner {
 
         self.resolve_llama_cli().ok_or_else(|| {
             PocketBridgeError::StorageError(format!(
-                "Downloaded archive from {url} did not contain llama-cli"
+                "Downloaded archive from {url} did not contain an RPC-capable llama-cli"
             ))
         })
     }
 
-    /// Ensure `ffmpeg` is available, downloading checksummed archive if missing.
+    /// Ensure `ffmpeg` is available via `PATH` or `bin_dir()`, or download only if an explicit
+    /// `POCKETBRIDGE_FFMPEG_ARCHIVE_URL` (with checksum) or verified `SHA256SUMS` entry exists.
     pub async fn provision_ffmpeg(
         &self,
         expected_sha256: Option<&str>,
@@ -358,14 +512,47 @@ impl RuntimeProvisioner {
             return Ok(existing);
         }
 
-        let url = Self::default_ffmpeg_archive_url();
+        let custom_url = std::env::var("POCKETBRIDGE_FFMPEG_ARCHIVE_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
         let sha_override = expected_sha256
-            .map(|s| s.to_string())
-            .or_else(|| std::env::var("POCKETBRIDGE_FFMPEG_ARCHIVE_SHA256").ok());
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("POCKETBRIDGE_FFMPEG_ARCHIVE_SHA256")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+
+        let (url, verified_sha) = if let Some(u) = custom_url {
+            let sha = match sha_override {
+                Some(s) => s,
+                None => self.resolve_sha256_from_sums(&u).await.map_err(|e| {
+                    PocketBridgeError::StorageError(format!(
+                        "Cannot download ffmpeg from {u} without POCKETBRIDGE_FFMPEG_ARCHIVE_SHA256 or a verified SHA256SUMS entry ({e}). Install ffmpeg via your system package manager (e.g. `sudo apt install ffmpeg`, `sudo pacman -S ffmpeg`, or `sudo dnf install ffmpeg`)."
+                    ))
+                })?,
+            };
+            (u, sha)
+        } else {
+            let default_url = Self::default_ffmpeg_archive_url();
+            let sha = match sha_override {
+                Some(s) => s,
+                None => self.resolve_sha256_from_sums(&default_url).await.map_err(|_| {
+                    PocketBridgeError::StorageError(
+                        "ffmpeg was not found on PATH or in ~/.pocketbridge/bin/, and no verified ffmpeg release archive is published in SHA256SUMS. Install ffmpeg using your system package manager (e.g. `sudo apt install ffmpeg`, `sudo pacman -S ffmpeg`, `sudo dnf install ffmpeg`) or set POCKETBRIDGE_FFMPEG_ARCHIVE_URL and POCKETBRIDGE_FFMPEG_ARCHIVE_SHA256.".to_string(),
+                    )
+                })?,
+            };
+            (default_url, sha)
+        };
 
         self.download_and_extract_tar_gz(
             &url,
-            sha_override.as_deref(),
+            Some(&verified_sha),
             80 * 1024 * 1024,
             &self.bin_dir(),
         )
@@ -485,4 +672,334 @@ fn find_bundled_plugins_dir(base_dir: &Path) -> Option<PathBuf> {
         PathBuf::from("/usr/share/pocketbridge/plugins"),
     ];
     candidates.into_iter().find(|p| p.is_dir())
+}
+
+pub fn llama_cli_supports_rpc(path: &Path) -> bool {
+    let mut cmd = std::process::Command::new(path);
+    cmd.arg("--help");
+    if let Some(bin_dir) = path.parent() {
+        let existing = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+        let ld_path = if existing.is_empty() {
+            bin_dir.display().to_string()
+        } else {
+            format!("{}:{}", bin_dir.display(), existing)
+        };
+        cmd.env("LD_LIBRARY_PATH", ld_path);
+    }
+    match cmd.output() {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            stdout.contains("--rpc") || stderr.contains("--rpc")
+        }
+        Err(_) => false,
+    }
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn extract_archive_filename(url: &str) -> Option<String> {
+    let clean = url.split(['?', '#']).next().unwrap_or(url);
+    let name = clean.rsplit('/').next()?.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn derive_parent_sha256sums_url(url: &str) -> Option<String> {
+    let clean = url.split(['?', '#']).next().unwrap_or(url);
+    let idx = clean.rfind('/')?;
+    if idx == 0 {
+        return None;
+    }
+    Some(format!("{}/SHA256SUMS", &clean[..idx]))
+}
+
+pub fn parse_sha256sums_for_filename(contents: &str, target_filename: &str) -> Option<String> {
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let digest = parts.next()?.trim();
+        let rest = parts.next()?.trim();
+        if !is_valid_sha256_hex(digest) {
+            continue;
+        }
+        let entry_name = rest.trim_start_matches('*').trim();
+        let stripped = entry_name.strip_prefix("./").unwrap_or(entry_name);
+        if entry_name == target_filename
+            || stripped == target_filename
+            || Path::new(stripped).file_name().and_then(|n| n.to_str()) == Some(target_filename)
+        {
+            return Some(digest.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn make_test_tar_gz(binary_name: &str, body: &[u8]) -> Vec<u8> {
+        let mut tar_buf = Vec::new();
+        {
+            let enc = flate2::write::GzEncoder::new(&mut tar_buf, flate2::Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, format!("bin/{binary_name}"), body)
+                .unwrap();
+            let enc = builder.into_inner().unwrap();
+            enc.finish().unwrap();
+        }
+        tar_buf
+    }
+
+    async fn spawn_http_mock(
+        routes: Vec<(String, u16, Vec<u8>)>,
+    ) -> (String, tokio::sync::oneshot::Sender<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    res = listener.accept() => {
+                        let Ok((mut sock, _)) = res else { break };
+                        let routes_clone = routes.clone();
+                        tokio::spawn(async move {
+                            let mut buf = [0u8; 4096];
+                            let n = sock.read(&mut buf).await.unwrap_or(0);
+                            if n == 0 {
+                                return;
+                            }
+                            let req = String::from_utf8_lossy(&buf[..n]);
+                            let path = req
+                                .lines()
+                                .next()
+                                .and_then(|l| l.split_whitespace().nth(1))
+                                .unwrap_or("/");
+                            let (status, body) = routes_clone
+                                .iter()
+                                .find(|(p, _, _)| p == path)
+                                .map(|(_, s, b)| (*s, b.clone()))
+                                .unwrap_or((404, b"not found".to_vec()));
+                            let header = format!(
+                                "HTTP/1.1 {status} {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                if status == 200 { "OK" } else { "Not Found" },
+                                body.len()
+                            );
+                            let _ = sock.write_all(header.as_bytes()).await;
+                            let _ = sock.write_all(&body).await;
+                            let _ = sock.shutdown().await;
+                        });
+                    }
+                }
+            }
+        });
+
+        (format!("http://{addr}"), stop_tx)
+    }
+
+    #[tokio::test]
+    async fn test_download_rejects_unverified_archive_without_sha256sums() {
+        let temp = tempfile::tempdir().unwrap();
+        let prov = RuntimeProvisioner::with_base_dir(temp.path());
+        let tar_bytes = make_test_tar_gz("llama-cli", b"#!/bin/sh\necho '--rpc'\n");
+
+        let (base_url, stop) =
+            spawn_http_mock(vec![("/llama-rpc.tar.gz".into(), 200, tar_bytes)]).await;
+
+        let err = prov
+            .download_and_extract_tar_gz(
+                &format!("{base_url}/llama-rpc.tar.gz"),
+                None,
+                1024,
+                &prov.bin_dir(),
+            )
+            .await
+            .unwrap_err();
+        let _ = stop.send(());
+
+        assert!(
+            matches!(err, PocketBridgeError::StorageError(_)),
+            "Expected StorageError when SHA256SUMS is missing, got: {err:?}"
+        );
+        assert!(
+            !prov.bin_dir().join("llama-cli").exists(),
+            "Unverified archive must never be extracted"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_download_verifies_via_sha256sums_and_rejects_mismatch() {
+        let temp = tempfile::tempdir().unwrap();
+        let prov = RuntimeProvisioner::with_base_dir(temp.path());
+        let tar_bytes = make_test_tar_gz("llama-cli", b"#!/bin/sh\necho '--rpc'\n");
+        let digest = format!("{:x}", Sha256::digest(&tar_bytes));
+        let sums = format!("{digest}  llama-rpc.tar.gz\n");
+
+        let (base_url, stop) = spawn_http_mock(vec![
+            ("/llama-rpc.tar.gz".into(), 200, tar_bytes.clone()),
+            ("/SHA256SUMS".into(), 200, sums.into_bytes()),
+        ])
+        .await;
+
+        let extracted = prov
+            .download_and_extract_tar_gz(
+                &format!("{base_url}/llama-rpc.tar.gz"),
+                None,
+                1024,
+                &prov.bin_dir(),
+            )
+            .await
+            .unwrap();
+        let _ = stop.send(());
+        assert_eq!(extracted.len(), 1);
+        assert!(prov.bin_dir().join("llama-cli").is_file());
+
+        // Mismatched SHA256SUMS entry must fail and not extract
+        let temp_bad = tempfile::tempdir().unwrap();
+        let prov_bad = RuntimeProvisioner::with_base_dir(temp_bad.path());
+        let bad_sums = format!("{}  llama-rpc.tar.gz\n", "a".repeat(64));
+        let (bad_url, stop_bad) = spawn_http_mock(vec![
+            ("/llama-rpc.tar.gz".into(), 200, tar_bytes),
+            ("/SHA256SUMS".into(), 200, bad_sums.into_bytes()),
+        ])
+        .await;
+
+        let err = prov_bad
+            .download_and_extract_tar_gz(
+                &format!("{bad_url}/llama-rpc.tar.gz"),
+                None,
+                1024,
+                &prov_bad.bin_dir(),
+            )
+            .await
+            .unwrap_err();
+        let _ = stop_bad.send(());
+        assert!(err.to_string().contains("SHA-256 verification failed"));
+        assert!(!prov_bad.bin_dir().join("llama-cli").exists());
+    }
+
+    #[test]
+    fn test_llama_cli_supports_rpc_rejects_non_rpc_binary() {
+        let temp = tempfile::tempdir().unwrap();
+        let non_rpc = temp.path().join("llama-cli-no-rpc");
+        let with_rpc = temp.path().join("llama-cli-rpc");
+
+        std::fs::write(&non_rpc, "#!/bin/sh\necho 'usage: llama-cli -m model'\n").unwrap();
+        std::fs::write(
+            &with_rpc,
+            "#!/bin/sh\necho 'usage: llama-cli --rpc host:port'\n",
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&non_rpc, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&with_rpc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        assert!(!llama_cli_supports_rpc(&non_rpc));
+        assert!(llama_cli_supports_rpc(&with_rpc));
+    }
+
+    #[test]
+    fn test_extract_tar_gz_allows_same_dir_symlink_and_rejects_hardlink_and_traversal_symlink() {
+        let temp = tempfile::tempdir().unwrap();
+
+        // 1. Legitimate same-directory symlink: libllama.so -> libllama.so.0
+        let good_archive = temp.path().join("good_symlink.tar.gz");
+        {
+            let f = std::fs::File::create(&good_archive).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            let mut builder = tar::Builder::new(enc);
+
+            let so_body = b"ELF_FAKE";
+            let mut file_hdr = tar::Header::new_gnu();
+            file_hdr.set_size(so_body.len() as u64);
+            file_hdr.set_mode(0o755);
+            file_hdr.set_cksum();
+            builder
+                .append_data(&mut file_hdr, "bin/libllama.so.0", &so_body[..])
+                .unwrap();
+
+            let mut sym_hdr = tar::Header::new_gnu();
+            sym_hdr.set_entry_type(tar::EntryType::Symlink);
+            sym_hdr.set_size(0);
+            sym_hdr.set_mode(0o777);
+            sym_hdr.set_link_name("libllama.so.0").unwrap();
+            sym_hdr.set_cksum();
+            builder
+                .append_data(&mut sym_hdr, "bin/libllama.so", &[][..])
+                .unwrap();
+
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        let good_dest = temp.path().join("good_dest");
+        let extracted = RuntimeProvisioner::extract_tar_gz(&good_archive, &good_dest).unwrap();
+        assert_eq!(extracted.len(), 2);
+        assert!(good_dest
+            .join("libllama.so")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        // 2. Hardlink rejected
+        let hard_archive = temp.path().join("hardlink.tar.gz");
+        {
+            let f = std::fs::File::create(&hard_archive).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_entry_type(tar::EntryType::Link);
+            hdr.set_size(0);
+            hdr.set_link_name("libllama.so.0").unwrap();
+            hdr.set_cksum();
+            builder.append_data(&mut hdr, "bin/hard", &[][..]).unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        assert!(
+            RuntimeProvisioner::extract_tar_gz(&hard_archive, &temp.path().join("h_dest")).is_err()
+        );
+
+        // 3. Relative path symlink with slash or .. rejected
+        for bad_target in ["../evil", "sub/evil", "sub\\evil"] {
+            let bad_archive = temp.path().join("bad_sym.tar.gz");
+            {
+                let f = std::fs::File::create(&bad_archive).unwrap();
+                let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+                let mut builder = tar::Builder::new(enc);
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_entry_type(tar::EntryType::Symlink);
+                hdr.set_size(0);
+                hdr.set_link_name(bad_target).unwrap();
+                hdr.set_cksum();
+                builder.append_data(&mut hdr, "bin/bad", &[][..]).unwrap();
+                builder.into_inner().unwrap().finish().unwrap();
+            }
+            assert!(
+                RuntimeProvisioner::extract_tar_gz(&bad_archive, &temp.path().join("b_dest"))
+                    .is_err(),
+                "Expected rejection for symlink target '{bad_target}'"
+            );
+        }
+    }
 }

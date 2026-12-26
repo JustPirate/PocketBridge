@@ -1,6 +1,7 @@
 package com.pocketbridge.worker.security
 
 import com.google.common.truth.Truth.assertThat
+import com.google.gson.Gson
 import com.pocketbridge.worker.protocol.AuthProofPayload
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicLong
@@ -228,6 +229,34 @@ class WorkerAuthManagerTest {
         // Only if randomly generated identical 6-digit code would it match; otherwise rejected
         if (auth.getActivePairingCode() != rotatedAgain) {
             assertThat(expiredTtlRes.authenticated).isFalse()
+        }
+    }
+
+    @Test
+    fun testExplicitJsonNullFieldsInAuthProofFailCleanlyAndCountTowardLockout() {
+        val now = AtomicLong(30_000_000L)
+        val auth = WorkerAuthManager(store = InMemoryPeerStore(), clock = { now.get() })
+        val challenge = auth.createChallenge()
+        val gson = Gson()
+
+        val malformedPayloads = listOf(
+            """{"client_id":null,"client_nonce":"a","auth_mode":"pairing_code","proof_hex":"00"}""",
+            """{"client_id":"h1","client_nonce":null,"auth_mode":"pairing_code","proof_hex":"00"}""",
+            """{"client_id":"h1","client_nonce":"a","auth_mode":null,"proof_hex":"00"}""",
+            """{"client_id":"h1","client_nonce":"a","auth_mode":"pairing_code","proof_hex":null}""",
+            """{"client_id":null,"client_nonce":null,"auth_mode":null,"proof_hex":null}"""
+        )
+
+        malformedPayloads.forEachIndexed { idx, json ->
+            val proof = gson.fromJson(json, AuthProofPayload::class.java)
+            val res = auth.verifyProof(challenge.nonce, proof)
+            assertThat(res.authenticated).isFalse()
+            assertThat(res.error).isNotEmpty()
+            if (idx < 4) {
+                assertThat(res.lockedOutSecs).isEqualTo(0L)
+            } else {
+                assertThat(res.lockedOutSecs).isEqualTo(60L)
+            }
         }
     }
 }

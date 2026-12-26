@@ -113,7 +113,14 @@ pub fn render_help_modal(f: &mut Frame, app: &App, area: Rect) {
         Line::from(vec![
             Span::styled("  c              ", Style::default().fg(color_accent())),
             Span::styled(
-                "Setup ADB tcp forwarding & handshake worker phone",
+                "Connect & authenticate worker phone (AOA 2.0 USB / LAN)",
+                style_value(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  p              ", Style::default().fg(color_accent())),
+            Span::styled(
+                "Open Pairing Modal (6-digit code & optional LAN IP:Port)",
                 style_value(),
             ),
         ]),
@@ -321,7 +328,7 @@ pub fn render_help_modal(f: &mut Frame, app: &App, area: Rect) {
         Line::from(vec![
             Span::styled("  r / Enter      ", Style::default().fg(color_accent())),
             Span::styled(
-                "Trigger full preflight system health & ADB audit",
+                "Trigger full preflight system health & connectivity audit",
                 style_value(),
             ),
         ]),

@@ -388,6 +388,13 @@ pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
         "-".to_string()
     };
 
+    let link_kind = match app.transport.transport_kind {
+        Some(pocketbridge_core::TransportKind::Aoa) => "AOA 2.0 USB",
+        Some(pocketbridge_core::TransportKind::Lan) => "LAN TCP",
+        Some(pocketbridge_core::TransportKind::Adb) => "ADB Tunnel",
+        None => "AOA / LAN",
+    };
+
     let line4 = if let Some(temp) = temperature {
         let temp_color = if temp > 45.0 {
             color_error()
@@ -404,7 +411,10 @@ pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
             Span::styled("Thermal:   ", style_label()),
             Span::styled(format!("{:.1} °C", temp), Style::default().fg(temp_color)),
             Span::styled(status_str, Style::default().fg(color_muted())),
-            Span::styled(format!("   Link: USB / ADB ({})", rtt_str), style_value()),
+            Span::styled(
+                format!("   Link: {} ({})", link_kind, rtt_str),
+                style_value(),
+            ),
         ])
     } else {
         Line::from(vec![
@@ -412,7 +422,7 @@ pub fn render_fleet_panel(f: &mut Frame, app: &App, area: Rect) {
             Span::styled("N/A", Style::default().fg(color_muted())),
             Span::styled(
                 if app.transport.is_connected {
-                    format!("   Link: USB / ADB ({})", rtt_str)
+                    format!("   Link: {} ({})", link_kind, rtt_str)
                 } else {
                     format!("   Link: Offline ({})", rtt_str)
                 },

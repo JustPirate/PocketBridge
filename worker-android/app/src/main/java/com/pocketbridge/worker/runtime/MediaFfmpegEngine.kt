@@ -199,12 +199,13 @@ object MediaFfmpegEngine {
             params.frameCount
         }.coerceIn(1, 600)
 
+        val safeCodec = params.codec?.takeIf { it.isNotBlank() } ?: "h264"
         val encoded = backend.encodeFrames(
             width = w,
             height = h,
             frameCount = count,
             startFrame = params.startFrame,
-            codec = params.codec
+            codec = safeCodec
         )
         onProgress(0.9f)
 

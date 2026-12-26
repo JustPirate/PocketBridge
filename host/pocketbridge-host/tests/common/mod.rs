@@ -484,3 +484,141 @@ pub fn create_synthetic_gguf_file() -> tempfile::NamedTempFile {
     tmp.flush().expect("flush synthetic gguf");
     tmp
 }
+
+/// Lightweight in-process mock Ollama HTTP server bound to `127.0.0.1:0` so gateway proxy
+/// tests run deterministically in CI without requiring a live Ollama daemon on port 11434.
+#[allow(dead_code)]
+pub struct MockOllamaServer {
+    pub port: u16,
+    stop_tx: Option<oneshot::Sender<()>>,
+}
+
+#[allow(dead_code)]
+impl MockOllamaServer {
+    pub async fn spawn() -> Self {
+        use axum::{
+            body::{Body, Bytes},
+            http::{header, StatusCode},
+            response::Response,
+            routing::{delete, get, post},
+            Json, Router,
+        };
+
+        async fn version_handler() -> Json<serde_json::Value> {
+            Json(serde_json::json!({ "version": "0.5.7" }))
+        }
+
+        async fn tags_handler() -> Json<serde_json::Value> {
+            Json(serde_json::json!({ "models": [] }))
+        }
+
+        async fn show_handler(body: Bytes) -> (StatusCode, Json<serde_json::Value>) {
+            match serde_json::from_slice::<serde_json::Value>(&body) {
+                Ok(serde_json::Value::Object(map)) => {
+                    let name = map
+                        .get("name")
+                        .or_else(|| map.get("model"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown");
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(serde_json::json!({ "error": format!("model '{name}' not found") })),
+                    )
+                }
+                _ => (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "invalid JSON request body" })),
+                ),
+            }
+        }
+
+        async fn model_not_found_handler(body: Bytes) -> (StatusCode, Json<serde_json::Value>) {
+            let name = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| {
+                    v.get("model")
+                        .or_else(|| v.get("name"))
+                        .and_then(|m| m.as_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "unknown".to_string());
+            (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": format!("model '{name}' not found") })),
+            )
+        }
+
+        async fn pull_stream_handler() -> Response {
+            let stream = futures_util::stream::unfold(0u8, |step| async move {
+                match step {
+                    0 => Some((
+                        Ok::<Bytes, std::convert::Infallible>(Bytes::from_static(
+                            b"{\"status\":\"pulling manifest\"}\n",
+                        )),
+                        1,
+                    )),
+                    1 => {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        Some((
+                            Ok::<Bytes, std::convert::Infallible>(Bytes::from_static(
+                                b"{\"status\":\"pull model manifest\"}\n",
+                            )),
+                            2,
+                        ))
+                    }
+                    _ => None,
+                }
+            });
+
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/x-ndjson")
+                .body(Body::from_stream(stream))
+                .unwrap()
+        }
+
+        async fn fallback_not_found() -> (StatusCode, Json<serde_json::Value>) {
+            (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "endpoint not found" })),
+            )
+        }
+
+        let app = Router::new()
+            .route("/api/version", get(version_handler))
+            .route("/api/tags", get(tags_handler))
+            .route("/api/show", post(show_handler))
+            .route("/api/pull", post(pull_stream_handler))
+            .route("/api/generate", post(model_not_found_handler))
+            .route("/api/chat", post(model_not_found_handler))
+            .route("/api/delete", delete(model_not_found_handler))
+            .fallback(fallback_not_found);
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind MockOllamaServer");
+        let port = listener.local_addr().unwrap().port();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = stop_rx.await;
+                })
+                .await;
+        });
+
+        Self {
+            port,
+            stop_tx: Some(stop_tx),
+        }
+    }
+}
+
+impl Drop for MockOllamaServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}

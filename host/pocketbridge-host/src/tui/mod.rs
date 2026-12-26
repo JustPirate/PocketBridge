@@ -97,7 +97,7 @@ fn build_profile_from_auth(
 
 async fn release_idle_aoa_mux(app: &mut App) {
     if app.transport.transport_kind == Some(TransportKind::Aoa) {
-        app.transport.mux = None;
+        app.transport.clear_mux().await;
         app.session_broker.clear().await;
     }
 }
@@ -213,11 +213,50 @@ pub async fn run() -> Result<()> {
     let res = run_loop(&mut terminal, &mut app).await;
 
     // Graceful teardown
+    shutdown_background_services(&mut app).await;
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
 
     res
+}
+
+async fn shutdown_background_services(app: &mut App) {
+    if let Some(tx) = app.render_cmd_tx.take() {
+        let _ = tx.send(rendering::RenderDispatcherCommand::Stop);
+        drop(tx);
+        if let Some(mut rx) = app.render_event_rx.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                while let Some(ev) = rx.recv().await {
+                    if matches!(ev, rendering::RenderDispatcherEvent::Stopped) {
+                        break;
+                    }
+                }
+            })
+            .await;
+        }
+        app.rendering_plugin_active = false;
+    }
+
+    if let Some(tx) = app.gateway_cmd_tx.take() {
+        if app.llm_plugin_active {
+            let _ = tx.send(crate::gateway::GatewayCommand::Stop);
+            drop(tx);
+            if let Some(mut rx) = app.gateway_event_rx.take() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                    while let Some(ev) = rx.recv().await {
+                        if matches!(ev, crate::gateway::GatewayEvent::Stopped) {
+                            break;
+                        }
+                    }
+                })
+                .await;
+            }
+            app.llm_plugin_active = false;
+        } else {
+            drop(tx);
+        }
+    }
 }
 
 fn update_scheduler_evaluation(app: &mut App) {
@@ -277,7 +316,8 @@ async fn run_loop<B: ratatui::backend::Backend>(
             app.host = telemetry::HostMetrics::poll(&mut cpu_sample).await;
 
             // Worker Heartbeat & RTT query if connected (reuses single multiplexed StreamMux)
-            if app.transport.is_connected {
+            // Skip if an AOA render job is actively holding the transport pipe.
+            if !app.render_in_flight && app.transport.is_connected {
                 let hb_res = tokio::time::timeout(
                     Duration::from_millis(800),
                     app.transport.query_heartbeat(),
@@ -298,7 +338,8 @@ async fn run_loop<B: ratatui::backend::Backend>(
                     }
                     update_scheduler_evaluation(app);
                 }
-            } else if !app.transport.is_connecting
+            } else if !app.render_in_flight
+                && !app.transport.is_connecting
                 && app.config.connectivity.auto_reconnect
                 && !app.transport.auth_required
                 && app.transport.query_heartbeat().await.is_ok()
@@ -845,7 +886,7 @@ async fn run_loop<B: ratatui::backend::Backend>(
                     }
                     KeyCode::Char('d') if app.screen != ActiveScreen::Settings => {
                         app.session_broker.clear().await;
-                        app.transport.mux = None;
+                        app.transport.clear_mux().await;
                         app.transport.is_connected = false;
                         app.transport.is_connecting = false;
                         app.transport.hello = None;
@@ -1539,7 +1580,7 @@ async fn execute_action_by_id(app: &mut App, command_id: &str) {
         }
         "action_disconnect" => {
             app.session_broker.clear().await;
-            app.transport.mux = None;
+            app.transport.clear_mux().await;
             app.transport.is_connected = false;
             app.transport.last_heartbeat = None;
             app.set_status("Worker disconnected.");
@@ -1554,7 +1595,7 @@ async fn handle_pair_submit(app: &mut App, pairing_code: &str, lan_endpoint: &st
 
     let mut transport = UnifiedTransport::new(app.port).with_pairing_code(pairing_code.trim());
     let trimmed_lan = lan_endpoint.trim();
-    if !trimmed_lan.is_empty() {
+    let parsed_lan_host = if !trimmed_lan.is_empty() {
         let (host, port) = if let Some((h, p)) = trimmed_lan.rsplit_once(':') {
             let parsed_port = p.parse::<u16>().unwrap_or(app.port);
             (
@@ -1565,11 +1606,13 @@ async fn handle_pair_submit(app: &mut App, pairing_code: &str, lan_endpoint: &st
             (trimmed_lan.to_string(), app.port)
         };
         transport = transport
-            .with_lan_host(host, port)
+            .with_lan_host(&host, port)
             .with_preference(TransportPreference::LanOnly);
+        Some((host, port))
     } else {
         transport = transport.with_preference(TransportPreference::AoaOrLan);
-    }
+        None
+    };
 
     match transport
         .connect_multiplexed(
@@ -1584,7 +1627,7 @@ async fn handle_pair_submit(app: &mut App, pairing_code: &str, lan_endpoint: &st
             app.session_broker
                 .insert(&wid, std::sync::Arc::clone(&mux))
                 .await;
-            app.transport.mux = Some(mux);
+            app.transport.set_mux(mux).await;
             app.transport.transport_kind = Some(kind);
             app.transport.worker_id = Some(wid.clone());
             app.transport.adb_device = Some(wid.clone());
@@ -1594,6 +1637,13 @@ async fn handle_pair_submit(app: &mut App, pairing_code: &str, lan_endpoint: &st
             app.transport.is_connecting = false;
             app.transport.auth_required = false;
             app.modal = ActiveModal::None;
+
+            {
+                let mut ro = app.render_options.write().await;
+                ro.worker_port = app.port;
+                ro.pairing_code = Some(pairing_code.trim().to_string());
+                ro.lan_host = parsed_lan_host;
+            }
 
             let hb = app.transport.query_heartbeat().await.ok();
             app.worker_profile = Some(build_profile_from_auth(&auth_info, hb.as_ref()));
@@ -1656,7 +1706,7 @@ async fn handle_connect_action(app: &mut App) {
             app.session_broker
                 .insert(&wid, std::sync::Arc::clone(&mux))
                 .await;
-            app.transport.mux = Some(mux);
+            app.transport.set_mux(mux).await;
             app.transport.transport_kind = Some(kind);
             app.transport.worker_id = Some(wid.clone());
             app.transport.adb_device = Some(wid.clone());
@@ -1665,6 +1715,17 @@ async fn handle_connect_action(app: &mut App) {
             app.transport.is_connected = true;
             app.transport.is_connecting = false;
             app.transport.auth_required = false;
+
+            {
+                let mut ro = app.render_options.write().await;
+                ro.worker_port = app.port;
+                ro.lan_host = None;
+                if let Ok(code) = std::env::var("POCKETBRIDGE_PAIR_CODE") {
+                    if !code.trim().is_empty() {
+                        ro.pairing_code = Some(code);
+                    }
+                }
+            }
 
             let hb = app.transport.query_heartbeat().await.ok();
             app.worker_profile = Some(build_profile_from_auth(&auth_info, hb.as_ref()));
@@ -2166,14 +2227,73 @@ async fn handle_plugin_install_action(app: &mut App) {
                     format!("Installed to {}", install_dir.display()),
                 );
                 release_idle_aoa_mux(app).await;
-                if let Ok(sync_note) = manager.sync_to_worker(&installed_manifest, None).await {
-                    app.log(LogSeverity::Info, "plugin", sync_note);
+                let (lan_host, pairing_code) = {
+                    let ro = app.render_options.read().await;
+                    (ro.lan_host.clone(), ro.pairing_code.clone())
+                };
+                let target_port = lan_host.as_ref().map(|(_, p)| *p).unwrap_or(app.port);
+                let lan_host_str = lan_host.as_ref().map(|(h, _)| h.as_str());
+                let pair_code_str = pairing_code.as_deref();
+                let worker_id = app.transport.worker_id.as_deref();
+
+                match manager
+                    .sync_to_worker_with_target(
+                        &installed_manifest,
+                        target_port,
+                        lan_host_str,
+                        pair_code_str,
+                        worker_id,
+                    )
+                    .await
+                {
+                    Ok(ack) => {
+                        app.log(
+                            LogSeverity::Info,
+                            "plugin",
+                            format!(
+                                "Synced '{}' (success={}) to worker over authenticated transport (port {})",
+                                ack.plugin_id, ack.success, target_port
+                            ),
+                        );
+                        app.refresh_plugins();
+                        app.set_status(format!(
+                            "Plugin '{}' installed and synced to worker!",
+                            installed_manifest.name
+                        ));
+                    }
+                    Err(PocketBridgeError::AuthRequired(reason))
+                    | Err(PocketBridgeError::AuthenticationFailed(reason)) => {
+                        app.transport.auth_required = true;
+                        app.log(
+                            LogSeverity::Warn,
+                            "plugin",
+                            format!(
+                                "Installed '{}' locally, but worker sync requires pairing: {reason}",
+                                installed_manifest.name
+                            ),
+                        );
+                        app.refresh_plugins();
+                        app.set_status(format!(
+                            "Installed '{}' locally — press 'p' to pair worker ({reason})",
+                            installed_manifest.name
+                        ));
+                    }
+                    Err(e) => {
+                        app.log(
+                            LogSeverity::Error,
+                            "plugin",
+                            format!(
+                                "Installed '{}' locally, but worker sync failed: {e}",
+                                installed_manifest.name
+                            ),
+                        );
+                        app.refresh_plugins();
+                        app.set_status(format!(
+                            "Installed '{}' locally; worker sync failed: {e}",
+                            installed_manifest.name
+                        ));
+                    }
                 }
-                app.refresh_plugins();
-                app.set_status(format!(
-                    "Plugin '{}' installed successfully!",
-                    installed_manifest.name
-                ));
             }
             Err(e) => {
                 app.log(
@@ -2479,7 +2599,7 @@ async fn handle_run_workload_runner(app: &mut App) {
                 let elapsed_ms = t_launch.elapsed().as_secs_f64() * 1000.0;
                 let target_dev = match mode {
                     ExecutionMode::Local => "Host (Linux CPU)".to_string(),
-                    ExecutionMode::Remote => "Phone (ADB)".to_string(),
+                    ExecutionMode::Remote => "Phone Worker".to_string(),
                     ExecutionMode::Hybrid => "Host + Phone".to_string(),
                 };
                 let _ = tx.send(WorkloadRunnerMessage::Cancelled {
@@ -3281,6 +3401,9 @@ fn handle_settings_left(app: &mut App) {
                 app.config.connectivity.rpc_port = ports[next_pos];
                 app.port = ports[next_pos];
                 app.transport.port = ports[next_pos];
+                if let Ok(mut ro) = app.render_options.try_write() {
+                    ro.worker_port = ports[next_pos];
+                }
                 app.set_status(format!("Worker RPC Port: {}", ports[next_pos]));
             }
             2 => {
@@ -3428,6 +3551,9 @@ fn handle_settings_right(app: &mut App) {
                 app.config.connectivity.rpc_port = ports[next_pos];
                 app.port = ports[next_pos];
                 app.transport.port = ports[next_pos];
+                if let Ok(mut ro) = app.render_options.try_write() {
+                    ro.worker_port = ports[next_pos];
+                }
                 app.set_status(format!("Worker RPC Port: {}", ports[next_pos]));
             }
             2 => {
@@ -3670,4 +3796,43 @@ fn cycle_models_dir(app: &mut App, forward: bool) {
         "Models dir: {}",
         app.config.inference.default_models_dir
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_background_services_stops_render_and_unlinks_socket() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("render_exit_cleanup.sock");
+
+        let mut app = {
+            let _guard = theme::THEME_TEST_MUTEX
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            App::new()
+        };
+        app.render_socket_path = Some(sock_path.clone());
+        app.init_render_dispatcher();
+        app.init_gateway();
+        app.toggle_rendering_plugin();
+        assert!(app.rendering_plugin_active);
+
+        // Wait briefly for render.sock to be bound
+        for _ in 0..40 {
+            if sock_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(sock_path.exists(), "render.sock must exist while active");
+
+        shutdown_background_services(&mut app).await;
+        assert!(!app.rendering_plugin_active);
+        assert!(
+            !sock_path.exists(),
+            "render.sock must be unlinked on TUI shutdown"
+        );
+    }
 }

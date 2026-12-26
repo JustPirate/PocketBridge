@@ -174,21 +174,36 @@ async fn query_worker_ram_bytes(rpc_port: u16) -> Result<u64, (StatusCode, Strin
     ))
 }
 
+fn is_banner_field_line(line: &str, key: &str) -> bool {
+    if let Some(rest) = line.strip_prefix(key) {
+        rest.trim_start().starts_with(':')
+    } else {
+        false
+    }
+}
+
 fn is_banner_or_error_line(line: &str) -> bool {
     let l = line.trim();
     if l.is_empty()
-        || l.starts_with("build")
-        || l.starts_with("model")
-        || l.starts_with("ftype")
-        || l.starts_with("modalities")
-        || l.starts_with("available")
+        || is_banner_field_line(l, "build")
+        || is_banner_field_line(l, "model")
+        || is_banner_field_line(l, "ftype")
+        || is_banner_field_line(l, "modalities")
+        || is_banner_field_line(l, "available")
+        || l.starts_with("available commands:")
         || l.starts_with("using custom system prompt")
         || l.starts_with("system_info:")
         || l.starts_with("system info")
         || l.starts_with("main:")
-        || l.starts_with('/')
+        || l.starts_with("/exit")
+        || l.starts_with("/regen")
+        || l.starts_with("/clear")
+        || l.starts_with("/help")
         || l.starts_with('>')
-        || l.starts_with('[')
+        || l.starts_with("[ Prompt:")
+        || l.starts_with("[info]")
+        || l.starts_with("[error]")
+        || l.starts_with("[warn]")
         || l == "Exiting..."
         || l.starts_with("Exiting...")
         || l.contains('▄')
@@ -207,16 +222,24 @@ fn is_banner_or_error_line(line: &str) -> bool {
         || l_lower.starts_with("gguf_")
         || l_lower.starts_with("srv ")
         || l_lower.starts_with("cmn ")
-        || l_lower.contains("error")
-        || l_lower.contains("failed to")
-        || l_lower.contains("cannot open")
-        || l_lower.contains("cannot access")
-        || l_lower.contains("undefined symbol")
-        || l_lower.contains("symbol lookup error")
-        || l_lower.contains("permission denied")
-        || l_lower.contains("segmentation fault")
-        || l_lower.contains("aborted")
+        || l_lower.starts_with("error:")
+        || l_lower.starts_with("fatal:")
+        || l_lower.starts_with("error loading")
+        || l_lower.starts_with("error while")
+        || l_lower.starts_with("failed to ")
+        || l_lower.starts_with("cannot open ")
+        || l_lower.starts_with("cannot access ")
         || l_lower.starts_with("usage:")
+        || l_lower.starts_with("segmentation fault")
+        || l_lower.starts_with("aborted")
+        || l_lower.contains(": error:")
+        || l_lower.contains(": fatal:")
+        || l_lower.contains("symbol lookup error")
+        || l_lower.contains("undefined symbol")
+        || l_lower.contains("cannot open shared object file")
+        || l_lower.contains("the server exited before becoming ready")
+        || (l_lower.contains("permission denied")
+            && (l_lower.starts_with("cannot ") || l_lower.contains(": permission denied")))
 }
 
 fn could_be_banner_prefix(partial: &str) -> bool {
@@ -230,18 +253,25 @@ fn could_be_banner_prefix(partial: &str) -> bool {
     }
     let lower = t.to_lowercase();
     let starters = [
-        "build",
-        "model",
-        "ftype",
-        "modalities",
-        "available",
-        "using custom",
-        "system_info",
+        "build:",
+        "model:",
+        "ftype:",
+        "modalities:",
+        "available:",
+        "available commands:",
+        "using custom system prompt",
+        "system_info:",
         "system info",
         "main:",
-        "/",
+        "/exit",
+        "/regen",
+        "/clear",
+        "/help",
         ">",
-        "[",
+        "[ prompt:",
+        "[info]",
+        "[error]",
+        "[warn]",
         "exiting...",
         "loading model",
         "llama_",
@@ -250,14 +280,18 @@ fn could_be_banner_prefix(partial: &str) -> bool {
         "srv ",
         "cmn ",
         "usage:",
-        "error",
-        "failed to",
-        "cannot ",
+        "error:",
+        "fatal:",
+        "error loading",
+        "error while",
+        "failed to ",
+        "cannot open ",
+        "cannot access ",
         "undefined symbol",
-        "symbol lookup",
-        "permission denied",
+        "symbol lookup error",
         "segmentation fault",
         "aborted",
+        "the server exited",
     ];
     starters
         .iter()
@@ -1674,5 +1708,47 @@ pub async fn handle_chat(
             serde_json::to_string(&response_body).unwrap_or_default(),
         )
             .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incremental_filter_preserves_error_prose_and_filters_diagnostics() {
+        let mut filter = IncrementalStdoutFilter::new();
+        let mut chunks = Vec::new();
+        chunks
+            .extend(filter.push_bytes(b"Rust uses Result<T, E> for recoverable error handling.\n"));
+        chunks.extend(filter.push_bytes(b"Use the ? operator to propagate errors cleanly."));
+        chunks.extend(filter.finish("Explain Rust error handling."));
+        assert_eq!(
+            chunks.concat(),
+            "Rust uses Result<T, E> for recoverable error handling.\nUse the ? operator to propagate errors cleanly."
+        );
+
+        let mut single = IncrementalStdoutFilter::new();
+        let mut out = single.push_bytes(b"An error in reasoning occurred while parsing.");
+        out.extend(single.finish("Why did it fail?"));
+        assert_eq!(
+            out.concat(),
+            "An error in reasoning occurred while parsing."
+        );
+
+        let mut diag = IncrementalStdoutFilter::new();
+        let mut diag_out =
+            diag.push_bytes(b"error: --model is required\nusage: llama-cli -m m.gguf\n");
+        diag_out.extend(diag.finish("hi"));
+        assert_eq!(diag_out.concat(), "");
+
+        let mut prose_starts = IncrementalStdoutFilter::new();
+        let mut ps_out = prose_starts
+            .push_bytes(b"Build a reliable CLI.\nModels can emit errors.\nAvailable tools help.");
+        ps_out.extend(prose_starts.finish("tips"));
+        assert_eq!(
+            ps_out.concat(),
+            "Build a reliable CLI.\nModels can emit errors.\nAvailable tools help."
+        );
     }
 }

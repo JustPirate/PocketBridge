@@ -48,11 +48,11 @@ pub struct LlmLlamaParams {
     pub seed: u64,
     #[serde(default = "default_rpc_port")]
     pub rpc_port: u16,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rpc_endpoint: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads: Option<usize>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_ram_mb: Option<u64>,
 }
 

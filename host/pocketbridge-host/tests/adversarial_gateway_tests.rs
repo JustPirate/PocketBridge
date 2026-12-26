@@ -1,5 +1,5 @@
 mod common;
-use common::{find_test_model_path, get_free_port, RealRpcServerProcess};
+use common::{find_test_model_path, get_free_port, MockOllamaServer, RealRpcServerProcess};
 
 use std::time::Duration;
 
@@ -410,8 +410,9 @@ async fn test_adversarial_unknown_models_routing() {
     cmd_tx.send(GatewayCommand::Stop).unwrap();
     let _ = event_rx.recv().await.unwrap();
 
-    // Case B: Upstream configured and online -> forwards to real upstream Ollama
-    let upstream_port = 11434;
+    // Case B: Upstream configured and online -> forwards to mock upstream Ollama
+    let mock_ollama = MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
 
     let port_proxied = get_free_port().await;
     let (cmd_tx2, cmd_rx2) = tokio::sync::mpsc::unbounded_channel();

@@ -175,7 +175,8 @@ object LlmLlamaEngine {
         nativeLibDir: String?,
         backend: RpcServerBackend
     ): RpcControlReplyPayload {
-        return when (control.action.lowercase(Locale.US)) {
+        val action = control.action?.lowercase(Locale.US) ?: "status"
+        return when (action) {
             "start" -> backend.start(nativeLibDir, control.port, control.threads)
             "stop" -> backend.stop()
             "status" -> backend.status()
@@ -205,7 +206,9 @@ object LlmLlamaEngine {
         }
 
         onProgress(0.55f)
-        val promptWords = params.prompt.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val safeModel = params.model?.takeIf { it.isNotBlank() } ?: "llama-3-8b"
+        val safePrompt = params.prompt.orEmpty().trim()
+        val promptWords = safePrompt.split(Regex("\\s+")).filter { it.isNotEmpty() }
         val promptTokens = promptWords.size.toLong().coerceAtLeast(1L)
         val genTokens = params.tokens.coerceIn(1L, 4096L)
 
@@ -213,7 +216,7 @@ object LlmLlamaEngine {
         val md = MessageDigest.getInstance("SHA-256")
         val dim = 64
         val state = FloatArray(dim)
-        var rng = params.seed xor params.model.hashCode().toLong()
+        var rng = params.seed xor safeModel.hashCode().toLong()
         for (layer in 0L until params.layers.coerceIn(1L, 128L)) {
             for (i in 0 until dim) {
                 rng = rng * 6364136223846793005L + 1442695040888963407L
@@ -243,7 +246,7 @@ object LlmLlamaEngine {
             append("Evaluated ")
             append(promptTokens)
             append(" prompt tokens on ")
-            append(params.model)
+            append(safeModel)
         }
 
         onProgress(1.0f)

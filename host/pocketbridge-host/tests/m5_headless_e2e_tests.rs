@@ -531,7 +531,8 @@ async fn test_e2e_ollama_interceptor_unreachable_rpc_endpoint_yields_503() {
 
 #[tokio::test]
 async fn test_e2e_ollama_interceptor_upstream_proxy_passthrough() {
-    let upstream_port = 11434;
+    let mock_ollama = common::MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
     let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
     let (stop_tx, stop_rx) = oneshot::channel();

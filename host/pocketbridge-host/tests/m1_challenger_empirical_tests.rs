@@ -327,10 +327,11 @@ async fn test_empirical_api_tags_and_show_truthfulness_and_mock_purge() {
     let _ = stop_tx.send(());
 }
 
-/// 4. Challenge upstream forwarding against REAL system Ollama on 127.0.0.1:11434
+/// 4. Challenge upstream forwarding against mock upstream Ollama server
 #[tokio::test]
 async fn test_empirical_upstream_forwarding_online() {
-    let upstream_port = 11434;
+    let mock_ollama = common::MockOllamaServer::spawn().await;
+    let upstream_port = mock_ollama.port;
     let gateway_port = get_free_port().await;
 
     let (stop_tx, stop_rx) = oneshot::channel::<()>();

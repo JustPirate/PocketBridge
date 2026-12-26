@@ -41,6 +41,16 @@ async fn run_bench_session(
     Ok(report)
 }
 
+fn apply_env_pair_code(mut transport: UnifiedTransport) -> UnifiedTransport {
+    if let Ok(code) = std::env::var("POCKETBRIDGE_PAIR_CODE") {
+        let trimmed = code.trim();
+        if !trimmed.is_empty() {
+            transport = transport.with_pairing_code(trimmed);
+        }
+    }
+    transport
+}
+
 pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
     println!("PocketBridge Link Benchmark");
     println!("--------------------------------");
@@ -54,7 +64,9 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
 
     match mode.as_str() {
         "aoa" => {
-            let unified = UnifiedTransport::new(port).with_preference(TransportPreference::AoaOnly);
+            let unified = apply_env_pair_code(
+                UnifiedTransport::new(port).with_preference(TransportPreference::AoaOnly),
+            );
             println!("Connecting via direct AOA 2.0 USB...");
             let (mut stream, hello, kind) = unified
                 .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
@@ -74,7 +86,9 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
             }
         }
         "lan" => {
-            let unified = UnifiedTransport::new(port).with_preference(TransportPreference::LanOnly);
+            let unified = apply_env_pair_code(
+                UnifiedTransport::new(port).with_preference(TransportPreference::LanOnly),
+            );
             println!("Connecting via guided LAN TCP...");
             let (mut stream, hello, kind) = unified
                 .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
@@ -94,7 +108,9 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
             }
         }
         "adb" => {
-            let unified = UnifiedTransport::new(port).with_preference(TransportPreference::AdbOnly);
+            let unified = apply_env_pair_code(
+                UnifiedTransport::new(port).with_preference(TransportPreference::AdbOnly),
+            );
             println!("Connecting via legacy ADB socket tunnel...");
             let (mut stream, hello, kind) = unified
                 .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
@@ -114,8 +130,9 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
             }
         }
         "auto" => {
-            let unified =
-                UnifiedTransport::new(port).with_preference(TransportPreference::AoaOrLan);
+            let unified = apply_env_pair_code(
+                UnifiedTransport::new(port).with_preference(TransportPreference::AoaOrLan),
+            );
             println!("Connecting via Unified zero-ADB transport (AOA USB / LAN)...");
             let (mut stream, hello, kind) = unified
                 .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
@@ -138,8 +155,9 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
             println!("Executing comparative benchmark: Direct AOA USB vs LAN Direct TCP");
 
             // 1. Try AOA
-            let unified_aoa =
-                UnifiedTransport::new(port).with_preference(TransportPreference::AoaOnly);
+            let unified_aoa = apply_env_pair_code(
+                UnifiedTransport::new(port).with_preference(TransportPreference::AoaOnly),
+            );
             let mut aoa_report = None;
 
             println!("\n[1/2] Attempting direct AOA USB benchmark...");
@@ -170,8 +188,9 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
 
             // 2. Run LAN (or explicit ADB fallback if LAN unavailable and ADB configured)
             println!("\n[2/2] Attempting LAN Direct TCP benchmark...");
-            let unified_lan =
-                UnifiedTransport::new(port).with_preference(TransportPreference::LanOnly);
+            let unified_lan = apply_env_pair_code(
+                UnifiedTransport::new(port).with_preference(TransportPreference::LanOnly),
+            );
             let secondary_report = match unified_lan
                 .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
                 .await
@@ -189,8 +208,9 @@ pub async fn run(runs: u32, port: u16, transport: &str) -> Result<()> {
                     eprintln!(
                         "LAN unavailable ({lan_err}); trying legacy ADB tunnel if attached..."
                     );
-                    let unified_adb =
-                        UnifiedTransport::new(port).with_preference(TransportPreference::AdbOnly);
+                    let unified_adb = apply_env_pair_code(
+                        UnifiedTransport::new(port).with_preference(TransportPreference::AdbOnly),
+                    );
                     match unified_adb
                         .connect_and_handshake("pocketbridge-bench", version, AgentRole::Host)
                         .await

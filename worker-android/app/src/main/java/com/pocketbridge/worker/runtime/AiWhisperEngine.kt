@@ -128,14 +128,16 @@ object AiWhisperEngine {
             }
         }
 
+        val safeModel = params.model?.takeIf { it.isNotBlank() } ?: "whisper-tiny"
+        val safeLanguage = params.language?.takeIf { it.isNotBlank() } ?: "en"
         val featureSha256 = md.digest().joinToString("") { "%02x".format(Locale.US, it) }
         val durationSec = samples.size.toDouble() / sampleRate.toDouble()
         val avgEnergy = energySum / (frameCount.toDouble() * MEL_BANDS.toDouble())
         val transcript = String.format(
             Locale.US,
             "[whisper:%s lang=%s dur=%.2fs frames=%d avg_energy=%.4f]",
-            params.model,
-            params.language,
+            safeModel,
+            safeLanguage,
             durationSec,
             frameCount,
             avgEnergy
@@ -147,7 +149,7 @@ object AiWhisperEngine {
             "frames_processed" to frameCount.toLong(),
             "mel_bands" to MEL_BANDS,
             "transcript" to transcript,
-            "language" to params.language,
+            "language" to safeLanguage,
             "feature_sha256" to featureSha256
         )
 

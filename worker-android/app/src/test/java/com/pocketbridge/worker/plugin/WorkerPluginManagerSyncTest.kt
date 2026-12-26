@@ -147,4 +147,96 @@ class WorkerPluginManagerSyncTest {
         assertThat(pm.isPluginInstalled("browser_cdp.v1")).isFalse()
         assertThat(File(pm.getPluginsDir(), ".staging/browser-cdp").exists()).isFalse()
     }
+
+    @Test
+    fun testPluginSyncRejectsMismatchedOrBlankBeginCompleteSha256() {
+        val baseDir = tempFolder.newFolder("worker_files_mismatch_blank_sha")
+        val pm = WorkerPluginManager(overrideBaseDir = baseDir)
+        val payload = "valid-payload-bytes".toByteArray(Charsets.UTF_8)
+        val actualSha = sha256Hex(payload)
+        val wrongSha = "f".repeat(64)
+
+        fun runSync(pluginId: String, beginSha: String, completeSha: String) = run {
+            val beginAck = pm.beginSync(
+                PluginSyncBeginPayload(
+                    pluginId = pluginId,
+                    adapterId = "ai_whisper.v1",
+                    payloadSizeBytes = payload.size.toLong(),
+                    payloadSha256 = beginSha
+                )
+            )
+            assertThat(beginAck.success).isTrue()
+            val chunkErr = pm.appendSyncChunk(
+                PluginSyncChunkPayload(
+                    pluginId = pluginId,
+                    offset = 0L,
+                    chunkIndex = 0,
+                    dataBase64 = Base64.getEncoder().encodeToString(payload)
+                )
+            )
+            assertThat(chunkErr).isNull()
+            pm.completeSync(PluginSyncCompletePayload(pluginId = pluginId, payloadSha256 = completeSha))
+        }
+
+        // Case 1: COMPLETE overrides BEGIN with actualSha while BEGIN declared wrongSha
+        val mismatchAck = runSync("ai-whisper", wrongSha, actualSha)
+        assertThat(mismatchAck.success).isFalse()
+        assertThat(mismatchAck.error).contains("SHA-256")
+        assertThat(pm.isPluginInstalled("ai_whisper.v1")).isFalse()
+        assertThat(File(pm.getPluginsDir(), ".staging/ai-whisper").exists()).isFalse()
+
+        // Case 2: Both BEGIN and COMPLETE SHA-256 are blank
+        val bothBlankAck = runSync("ai-whisper", "", "")
+        assertThat(bothBlankAck.success).isFalse()
+        assertThat(bothBlankAck.error).contains("SHA-256")
+        assertThat(pm.isPluginInstalled("ai_whisper.v1")).isFalse()
+        assertThat(File(pm.getPluginsDir(), ".staging/ai-whisper").exists()).isFalse()
+
+        // Case 3: BEGIN is valid, COMPLETE is blank
+        val completeBlankAck = runSync("ai-whisper", actualSha, "")
+        assertThat(completeBlankAck.success).isFalse()
+        assertThat(completeBlankAck.error).contains("SHA-256")
+        assertThat(pm.isPluginInstalled("ai_whisper.v1")).isFalse()
+        assertThat(File(pm.getPluginsDir(), ".staging/ai-whisper").exists()).isFalse()
+    }
+
+    @Test
+    fun testBeginSyncVerifiesManifestSha256AgainstPayloadSha256() {
+        val baseDir = tempFolder.newFolder("worker_files_manifest_sha")
+        val pm = WorkerPluginManager(overrideBaseDir = baseDir)
+        val payload = "manifest-sha-check-payload".toByteArray(Charsets.UTF_8)
+        val actualSha = sha256Hex(payload)
+        val wrongSha = "e".repeat(64)
+
+        val mismatchManifest = """
+            {"id":"ai-whisper","name":"Whisper","version":"1.0.0","kind":"AiModel","adapter_id":"ai_whisper.v1","sha256":"$wrongSha"}
+        """.trimIndent()
+        val rejectAck = pm.beginSync(
+            PluginSyncBeginPayload(
+                pluginId = "ai-whisper",
+                adapterId = "ai_whisper.v1",
+                manifestJson = mismatchManifest,
+                payloadSizeBytes = payload.size.toLong(),
+                payloadSha256 = actualSha
+            )
+        )
+        assertThat(rejectAck.success).isFalse()
+        assertThat(rejectAck.error).contains("sha256")
+        assertThat(File(pm.getPluginsDir(), ".staging/ai-whisper").exists()).isFalse()
+
+        val matchManifestUpper = """
+            {"id":"ai-whisper","name":"Whisper","version":"1.0.0","kind":"AiModel","adapter_id":"ai_whisper.v1","sha256":"${actualSha.uppercase(Locale.US)}"}
+        """.trimIndent()
+        val acceptAck = pm.beginSync(
+            PluginSyncBeginPayload(
+                pluginId = "ai-whisper",
+                adapterId = "ai_whisper.v1",
+                manifestJson = matchManifestUpper,
+                payloadSizeBytes = payload.size.toLong(),
+                payloadSha256 = actualSha.lowercase(Locale.US)
+            )
+        )
+        assertThat(acceptAck.success).isTrue()
+        pm.abortStaging("ai-whisper")
+    }
 }

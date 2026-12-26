@@ -519,6 +519,20 @@ pub async fn preflight(model_query: &str, offline: bool, port: u16) -> Result<()
     Ok(())
 }
 
+fn default_logs_dir() -> std::path::PathBuf {
+    let base = std::env::var("POCKETBRIDGE_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .unwrap_or_else(|_| "/tmp".to_string());
+            std::path::PathBuf::from(home).join(".pocketbridge")
+        });
+    base.join("logs")
+}
+
 pub async fn run_inference(
     model_query: &str,
     layers_arg: &str,
@@ -547,6 +561,14 @@ pub async fn run_inference(
     println!("Prompt:           \"{}\"", prompt);
     println!("--------------------------------------------------------------------------");
 
+    let logs_dir = default_logs_dir();
+    if let Err(e) = std::fs::create_dir_all(&logs_dir) {
+        tracing::warn!(
+            "Could not create logs directory {}: {e}",
+            logs_dir.display()
+        );
+    }
+
     let options = pocketbridge_core::InferenceOptions {
         model_path: resolved_path,
         prompt: prompt.to_string(),
@@ -555,8 +577,8 @@ pub async fn run_inference(
         rpc_port: port,
         threads: 6,
         n_predict: 48,
-        host_log_dest: Some(std::path::PathBuf::from("llama-cli-host.log")),
-        device_log_dest: Some(std::path::PathBuf::from("rpc-server-device.log")),
+        host_log_dest: Some(logs_dir.join("llama-cli-host.log")),
+        device_log_dest: Some(logs_dir.join("rpc-server-device.log")),
         timeout_secs: Some(300),
     };
 

@@ -51,6 +51,7 @@ class WorkerPluginManager(
 
     companion object {
         private val VALID_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
         private const val MAX_PLUGIN_BYTES = 256L * 1024L * 1024L
 
         val BUILT_IN_ADAPTERS = setOf(
@@ -176,67 +177,87 @@ class WorkerPluginManager(
 
     @Synchronized
     fun beginSync(begin: PluginSyncBeginPayload): PluginSyncAckPayload {
+        val safePluginId: String = (begin.pluginId as String?) ?: ""
+        var createdStagingDir: File? = null
         return try {
-            validatePluginId(begin.pluginId)
+            validatePluginId(safePluginId)
             if (begin.payloadSizeBytes < 0 || begin.payloadSizeBytes > MAX_PLUGIN_BYTES) {
                 throw IllegalArgumentException("Invalid payload_size_bytes: ${begin.payloadSizeBytes}")
             }
 
+            val safeAdapterId = begin.adapterId.orEmpty()
+            val safeVersion = begin.version?.takeIf { it.isNotBlank() } ?: "1.0.0"
+            val safeName = begin.name.orEmpty()
+            val safeDescription = begin.description.orEmpty()
+            val safeKind = begin.kind?.takeIf { it.isNotBlank() } ?: "Native"
+            val safeManifestJson = begin.manifestJson.orEmpty()
+            val safeSha256 = begin.payloadSha256.orEmpty().trim()
+
+            val manifestText = if (safeManifestJson.isNotBlank()) {
+                val parsed = gson.fromJson(safeManifestJson, MobilePluginManifest::class.java)
+                    ?: throw IllegalArgumentException("Invalid manifest_json")
+                val parsedId: String? = parsed.id
+                if (!parsedId.isNullOrBlank() && parsedId != safePluginId) {
+                    throw IllegalArgumentException("Manifest id '$parsedId' does not match plugin_id '$safePluginId'")
+                }
+                val parsedSha = parsed.sha256?.trim().orEmpty()
+                if (parsedSha.isNotBlank() && !parsedSha.equals(safeSha256, ignoreCase = true)) {
+                    throw SecurityException(
+                        "Manifest sha256 '$parsedSha' does not match payload_sha256 '$safeSha256' for plugin '$safePluginId'"
+                    )
+                }
+                safeManifestJson
+            } else {
+                gson.toJson(
+                    MobilePluginManifest(
+                        id = safePluginId,
+                        name = safeName.ifBlank { safePluginId },
+                        version = safeVersion,
+                        description = safeDescription,
+                        kind = safeKind,
+                        adapter_id = safeAdapterId.ifBlank { safePluginId },
+                        sha256 = safeSha256.ifBlank { null },
+                        size_bytes = begin.payloadSizeBytes
+                    )
+                )
+            }
+
             // Close any leftover staging session for this plugin
-            activeStagings.remove(begin.pluginId)?.let { old ->
+            activeStagings.remove(safePluginId)?.let { old ->
                 try { old.outputStream.close() } catch (_: Exception) {}
                 old.stagingDir.deleteRecursively()
             }
 
             val stagingRoot = File(getPluginsDir(), ".staging")
-            val stagingDir = File(stagingRoot, begin.pluginId)
+            val stagingDir = File(stagingRoot, safePluginId)
             if (stagingDir.exists()) {
                 stagingDir.deleteRecursively()
             }
             if (!stagingDir.mkdirs()) {
                 throw IllegalStateException("Failed to create staging directory: ${stagingDir.absolutePath}")
             }
-
-            val manifestText = if (begin.manifestJson.isNotBlank()) {
-                val parsed = gson.fromJson(begin.manifestJson, MobilePluginManifest::class.java)
-                    ?: throw IllegalArgumentException("Invalid manifest_json")
-                if (parsed.id.isNotBlank() && parsed.id != begin.pluginId) {
-                    throw IllegalArgumentException("Manifest id '${parsed.id}' does not match plugin_id '${begin.pluginId}'")
-                }
-                begin.manifestJson
-            } else {
-                gson.toJson(
-                    MobilePluginManifest(
-                        id = begin.pluginId,
-                        name = begin.name.ifBlank { begin.pluginId },
-                        version = begin.version,
-                        description = begin.description,
-                        kind = begin.kind,
-                        adapter_id = begin.adapterId.ifBlank { begin.pluginId },
-                        sha256 = begin.payloadSha256.ifBlank { null },
-                        size_bytes = begin.payloadSizeBytes
-                    )
-                )
-            }
+            createdStagingDir = stagingDir
 
             File(stagingDir, "manifest.json").writeText(manifestText, Charsets.UTF_8)
 
             val payloadFile = File(stagingDir, "payload.bin")
             val fos = FileOutputStream(payloadFile)
-            activeStagings[begin.pluginId] = StagingSession(
-                pluginId = begin.pluginId,
+            activeStagings[safePluginId] = StagingSession(
+                pluginId = safePluginId,
                 expectedSize = begin.payloadSizeBytes,
-                expectedSha256 = begin.payloadSha256,
+                expectedSha256 = safeSha256,
                 stagingDir = stagingDir,
                 outputStream = fos,
                 digest = MessageDigest.getInstance("SHA-256"),
                 bytesWritten = 0L
             )
 
-            PluginSyncAckPayload(pluginId = begin.pluginId, success = true)
+            PluginSyncAckPayload(pluginId = safePluginId, success = true)
         } catch (e: Exception) {
+            abortStaging(safePluginId)
+            createdStagingDir?.deleteRecursively()
             PluginSyncAckPayload(
-                pluginId = begin.pluginId,
+                pluginId = safePluginId,
                 success = false,
                 error = e.message ?: "Failed to begin plugin sync"
             )
@@ -245,18 +266,19 @@ class WorkerPluginManager(
 
     @Synchronized
     fun appendSyncChunk(chunk: PluginSyncChunkPayload): PluginSyncAckPayload? {
+        val safePluginId: String = (chunk.pluginId as String?) ?: ""
         return try {
-            validatePluginId(chunk.pluginId)
-            val session = activeStagings[chunk.pluginId]
-                ?: throw IllegalStateException("No active sync session for plugin '${chunk.pluginId}'")
+            validatePluginId(safePluginId)
+            val session = activeStagings[safePluginId]
+                ?: throw IllegalStateException("No active sync session for plugin '$safePluginId'")
 
             if (chunk.offset != session.bytesWritten) {
                 throw IllegalStateException(
-                    "Offset mismatch for plugin '${chunk.pluginId}': expected ${session.bytesWritten}, got ${chunk.offset}"
+                    "Offset mismatch for plugin '$safePluginId': expected ${session.bytesWritten}, got ${chunk.offset}"
                 )
             }
 
-            val bytes = Base64.getDecoder().decode(chunk.dataBase64)
+            val bytes = Base64.getDecoder().decode(chunk.dataBase64.orEmpty())
             if (session.bytesWritten + bytes.size > session.expectedSize) {
                 throw IllegalArgumentException(
                     "Chunk exceeds declared payload_size_bytes (${session.expectedSize})"
@@ -268,9 +290,9 @@ class WorkerPluginManager(
             session.bytesWritten += bytes.size
             null // No error; ack is emitted on COMPLETE (or caller checks error)
         } catch (e: Exception) {
-            abortStaging(chunk.pluginId)
+            abortStaging(safePluginId)
             PluginSyncAckPayload(
-                pluginId = chunk.pluginId,
+                pluginId = safePluginId,
                 success = false,
                 error = e.message ?: "Failed to write plugin chunk"
             )
@@ -279,10 +301,11 @@ class WorkerPluginManager(
 
     @Synchronized
     fun completeSync(complete: PluginSyncCompletePayload): PluginSyncAckPayload {
+        val safePluginId: String = (complete.pluginId as String?) ?: ""
         return try {
-            validatePluginId(complete.pluginId)
-            val session = activeStagings.remove(complete.pluginId)
-                ?: throw IllegalStateException("No active sync session for plugin '${complete.pluginId}'")
+            validatePluginId(safePluginId)
+            val session = activeStagings.remove(safePluginId)
+                ?: throw IllegalStateException("No active sync session for plugin '$safePluginId'")
 
             try {
                 session.outputStream.flush()
@@ -293,21 +316,34 @@ class WorkerPluginManager(
             if (session.bytesWritten != session.expectedSize) {
                 session.stagingDir.deleteRecursively()
                 throw IllegalStateException(
-                    "Incomplete payload for '${complete.pluginId}': wrote ${session.bytesWritten} of ${session.expectedSize} bytes"
+                    "Incomplete payload for '$safePluginId': wrote ${session.bytesWritten} of ${session.expectedSize} bytes"
                 )
             }
 
             val actualSha = session.digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
-            val expectedSha = complete.payloadSha256.ifBlank { session.expectedSha256 }
-            if (expectedSha.isNotBlank() && !actualSha.equals(expectedSha, ignoreCase = true)) {
+            val beginSha = session.expectedSha256.trim()
+            val completeSha = complete.payloadSha256.orEmpty().trim()
+            if (!SHA256_HEX_REGEX.matches(beginSha) || !SHA256_HEX_REGEX.matches(completeSha)) {
                 session.stagingDir.deleteRecursively()
                 throw SecurityException(
-                    "SHA-256 verification failed for plugin '${complete.pluginId}': expected $expectedSha, got $actualSha"
+                    "Missing or invalid SHA-256 digest in plugin sync BEGIN/COMPLETE for '$safePluginId'"
+                )
+            }
+            if (!beginSha.equals(completeSha, ignoreCase = true)) {
+                session.stagingDir.deleteRecursively()
+                throw SecurityException(
+                    "SHA-256 mismatch between BEGIN ($beginSha) and COMPLETE ($completeSha) for plugin '$safePluginId'"
+                )
+            }
+            if (!actualSha.equals(beginSha, ignoreCase = true)) {
+                session.stagingDir.deleteRecursively()
+                throw SecurityException(
+                    "SHA-256 verification failed for plugin '$safePluginId': expected $beginSha, got $actualSha"
                 )
             }
 
-            val targetDir = File(getPluginsDir(), complete.pluginId)
-            val backupDir = File(getPluginsDir(), ".backup_${complete.pluginId}")
+            val targetDir = File(getPluginsDir(), safePluginId)
+            val backupDir = File(getPluginsDir(), ".backup_$safePluginId")
             if (backupDir.exists()) backupDir.deleteRecursively()
 
             if (targetDir.exists()) {
@@ -325,11 +361,11 @@ class WorkerPluginManager(
                 backupDir.deleteRecursively()
             }
 
-            PluginSyncAckPayload(pluginId = complete.pluginId, success = true)
+            PluginSyncAckPayload(pluginId = safePluginId, success = true)
         } catch (e: Exception) {
-            abortStaging(complete.pluginId)
+            abortStaging(safePluginId)
             PluginSyncAckPayload(
-                pluginId = complete.pluginId,
+                pluginId = safePluginId,
                 success = false,
                 error = e.message ?: "Failed to finalize plugin sync"
             )
@@ -338,17 +374,18 @@ class WorkerPluginManager(
 
     @Synchronized
     fun removePlugin(pluginId: String): PluginSyncAckPayload {
+        val safePluginId: String = (pluginId as String?) ?: ""
         return try {
-            validatePluginId(pluginId)
-            abortStaging(pluginId)
-            val targetDir = File(getPluginsDir(), pluginId)
+            validatePluginId(safePluginId)
+            abortStaging(safePluginId)
+            val targetDir = File(getPluginsDir(), safePluginId)
             if (targetDir.exists()) {
                 targetDir.deleteRecursively()
             }
-            PluginSyncAckPayload(pluginId = pluginId, success = true)
+            PluginSyncAckPayload(pluginId = safePluginId, success = true)
         } catch (e: Exception) {
             PluginSyncAckPayload(
-                pluginId = pluginId,
+                pluginId = safePluginId,
                 success = false,
                 error = e.message ?: "Failed to remove plugin"
             )

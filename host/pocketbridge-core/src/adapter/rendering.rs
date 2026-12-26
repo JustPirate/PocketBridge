@@ -172,8 +172,8 @@ impl TileCoordinates {
 
     #[inline]
     pub fn is_within_bounds(&self, canvas_width: u32, canvas_height: u32) -> bool {
-        self.x.saturating_add(self.width) <= canvas_width
-            && self.y.saturating_add(self.height) <= canvas_height
+        (self.x as u64) + (self.width as u64) <= (canvas_width as u64)
+            && (self.y as u64) + (self.height as u64) <= (canvas_height as u64)
     }
 }
 
@@ -220,7 +220,8 @@ pub struct FramePartition {
 impl FramePartition {
     pub fn new(worker_id: usize, start_frame: u32, end_frame: u32) -> Self {
         let frame_count = if start_frame <= end_frame {
-            end_frame - start_frame + 1
+            let count_u64 = (end_frame as u64) - (start_frame as u64) + 1;
+            u32::try_from(count_u64).unwrap_or(u32::MAX)
         } else {
             0
         };
@@ -237,6 +238,7 @@ impl FramePartition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceWorker {
     pub worker_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial: Option<String>,
     pub capability_score: u32,
     pub is_local: bool,
@@ -535,14 +537,14 @@ pub fn partition_frame_range(
     }
 
     let total_frames_u64 = (end_frame as u64) - (start_frame as u64) + 1;
-    let active_workers = std::cmp::min(worker_count, total_frames_u64 as usize);
+    let active_workers = std::cmp::min(worker_count as u64, total_frames_u64) as usize;
     let active_workers_u64 = active_workers as u64;
 
     let base_frames = total_frames_u64 / active_workers_u64;
     let remainder = total_frames_u64 % active_workers_u64;
 
     let mut partitions = Vec::with_capacity(active_workers);
-    let mut current_frame = start_frame;
+    let mut current_frame = start_frame as u64;
 
     for i in 0..active_workers {
         let i_u64 = i as u64;
@@ -551,11 +553,21 @@ pub fn partition_frame_range(
         } else {
             base_frames
         };
-        let frame_count = count_u64 as u32;
+        let frame_count = u32::try_from(count_u64).map_err(|_| {
+            RenderingError::CalculationOverflow(format!(
+                "Partition frame count {count_u64} exceeds u32::MAX"
+            ))
+        })?;
 
-        let part_start = current_frame;
-        let part_end = current_frame + frame_count - 1;
-        current_frame += frame_count;
+        let part_start = u32::try_from(current_frame).map_err(|_| {
+            RenderingError::CalculationOverflow(format!(
+                "Partition start frame {current_frame} exceeds u32::MAX"
+            ))
+        })?;
+        let part_end = u32::try_from(current_frame + count_u64 - 1).map_err(|_| {
+            RenderingError::CalculationOverflow("Partition end frame exceeds u32::MAX".into())
+        })?;
+        current_frame += count_u64;
 
         partitions.push(FramePartition {
             worker_id: i,
@@ -980,10 +992,20 @@ impl WorkloadAdapter for DistributedRenderingAdapter {
     ) -> Result<(usize, usize), PocketBridgeError> {
         let job: RenderJob = serde_json::from_value(params.clone())
             .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid RenderJob: {e}")))?;
-        let frame_count = (job.end_frame.saturating_sub(job.start_frame) + 1) as usize;
-        let frame_bytes =
-            (job.width as usize) * (job.height as usize) * job.pixel_format.bytes_per_pixel();
-        let out_bytes = frame_count * frame_bytes;
+        if job.start_frame > job.end_frame {
+            return Err(PocketBridgeError::AdapterError(
+                "start_frame cannot exceed end_frame".into(),
+            ));
+        }
+        let frame_count = (job.end_frame as u64) - (job.start_frame as u64) + 1;
+        let frame_bytes = (job.width as u64)
+            .checked_mul(job.height as u64)
+            .and_then(|p| p.checked_mul(job.pixel_format.bytes_per_pixel() as u64))
+            .ok_or_else(|| PocketBridgeError::AdapterError("Frame byte size overflow".into()))?;
+        let out_bytes_u64 = frame_count
+            .checked_mul(frame_bytes)
+            .ok_or_else(|| PocketBridgeError::AdapterError("Payload byte size overflow".into()))?;
+        let out_bytes = usize::try_from(out_bytes_u64).unwrap_or(usize::MAX);
         let in_size = 1024 * 1024; // Nominal 1MB for scene asset descriptors
         Ok((in_size, out_bytes))
     }
@@ -994,6 +1016,7 @@ impl WorkloadAdapter for DistributedRenderingAdapter {
     ) -> Result<AdapterExecutionResult, PocketBridgeError> {
         let job: RenderJob = serde_json::from_value(params.clone())
             .map_err(|e| PocketBridgeError::AdapterError(format!("Invalid RenderJob: {e}")))?;
+        self.validate_params(params)?;
 
         let t_start = std::time::Instant::now();
         let tile_w = job.tile_width.unwrap_or(job.width);
@@ -1006,8 +1029,14 @@ impl WorkloadAdapter for DistributedRenderingAdapter {
             .map_err(|e| PocketBridgeError::AdapterError(e.to_string()))?;
 
         let duration_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-        let total_bytes =
-            (job.width as usize) * (job.height as usize) * job.pixel_format.bytes_per_pixel();
+        let total_bytes_u64 = (job.width as u64)
+            .checked_mul(job.height as u64)
+            .and_then(|p| p.checked_mul(job.pixel_format.bytes_per_pixel() as u64))
+            .ok_or_else(|| PocketBridgeError::AdapterError("Canvas byte size overflow".into()))?;
+        let total_bytes = usize::try_from(total_bytes_u64).map_err(|_| {
+            PocketBridgeError::AdapterError("Canvas byte size exceeds usize".into())
+        })?;
+        let frame_count = (job.end_frame as u64) - (job.start_frame as u64) + 1;
 
         Ok(AdapterExecutionResult {
             adapter_id: RENDERING_ADAPTER_ID.to_string(),
@@ -1021,7 +1050,7 @@ impl WorkloadAdapter for DistributedRenderingAdapter {
                 self.backend,
                 job.width,
                 job.height,
-                job.end_frame - job.start_frame + 1,
+                frame_count,
                 tiles.len()
             ),
             metadata: Some(serde_json::json!({

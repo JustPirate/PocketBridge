@@ -37,8 +37,10 @@ import kotlinx.coroutines.launch
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicInteger
 
 class WorkerService : Service(), UsbAccessoryManager.Listener {
 
@@ -101,6 +103,7 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
     private val rpcBackend = ProcessRpcServerBackend()
     private var serverSocket: ServerSocket? = null
     private var tcpAcceptJob: Job? = null
+    private val activeTcpClients = AtomicInteger(0)
     private val startTimeMs = System.currentTimeMillis()
 
     private lateinit var wakeLockManager: WakeLockManager
@@ -232,6 +235,10 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
         if (tcpAcceptJob == null || tcpAcceptJob?.isActive != true) {
             restartTcpServer()
         }
+        if (_isLanEnabled.value && !lanDiscoveryManager.isAdvertising()) {
+            lanDiscoveryManager.startAdvertising(PORT, authManager.workerId)
+            log("LAN pairing active: advertising _pocketbridge._tcp. on 0.0.0.0:$PORT")
+        }
         usbAccessoryManager?.start()
 
         if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED ||
@@ -337,11 +344,11 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
                 )
             } finally {
                 if (_activeTransport.value == "AOA") {
-                    _activeTransport.value = "NONE"
+                    _activeTransport.value = if (activeTcpClients.get() > 0) "TCP" else "NONE"
                     val nextStatus = currentStandbyStatus()
                     _statusText.value = nextStatus
                     WorkerNotification.updateIdle(this@WorkerService, nextStatus)
-                    log("AOA session ended; reverted to TCP standby")
+                    log("AOA session ended; reverted to ${if (activeTcpClients.get() > 0) "TCP" else "TCP standby"}")
                 }
             }
         }
@@ -353,7 +360,7 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
         wakeLockManager.releaseAll()
 
         if (_activeTransport.value == "AOA") {
-            _activeTransport.value = "NONE"
+            _activeTransport.value = if (activeTcpClients.get() > 0) "TCP" else "NONE"
             val status = currentStandbyStatus()
             _statusText.value = status
             WorkerNotification.updateIdle(this, status)
@@ -387,7 +394,10 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
 
         tcpAcceptJob = serviceScope.launch(Dispatchers.IO) {
             try {
-                val ss = ServerSocket(PORT, 50, InetAddress.getByName(bindIp))
+                val ss = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(InetAddress.getByName(bindIp), PORT), 50)
+                }
                 serverSocket = ss
                 log("TCP Server listening on $bindIp:$PORT")
 
@@ -409,6 +419,7 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
     }
 
     private suspend fun handleClient(socket: Socket) {
+        activeTcpClients.incrementAndGet()
         if (_activeTransport.value != "AOA") {
             _activeTransport.value = "TCP"
             val status = currentStandbyStatus()
@@ -429,7 +440,8 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
             )
         } finally {
             try { socket.close() } catch (_: Exception) {}
-            if (_activeTransport.value == "TCP") {
+            val remaining = activeTcpClients.decrementAndGet().coerceAtLeast(0)
+            if (remaining == 0 && _isRunning.value && _activeTransport.value == "TCP") {
                 _activeTransport.value = "NONE"
                 val status = currentStandbyStatus()
                 _statusText.value = status

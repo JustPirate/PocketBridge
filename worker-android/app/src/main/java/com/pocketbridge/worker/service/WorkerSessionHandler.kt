@@ -152,6 +152,7 @@ class WorkerSessionHandler(
         val dataOut = DataOutputStream(BufferedOutputStream(rawOutput, FrameCodec.CHUNK_SIZE))
         val sessionJobIds = ConcurrentHashMap.newKeySet<String>()
         val activeTunnels = ConcurrentHashMap<String, Pair<Socket, Job>>()
+        val failedPluginSyncs = mutableSetOf<String>()
 
         var authenticated = !requireAuth
         var pendingChallengeNonce: String? = null
@@ -270,24 +271,31 @@ class WorkerSessionHandler(
                                     workerReceivedAtUnixMs = rxTime,
                                     workerRepliedAtUnixMs = txTime
                                 )
-                                safeWriteEnvelope(
-                                    dataOut,
-                                    Envelope(kind = MessageKind.BENCHMARK_ECHO_REPLY, payload = gson.toJsonTree(echoReply))
-                                )
-                                if (bytesToEcho > 0) {
-                                    val echoedSha = FrameCodec.streamEcho(
-                                        input = dataIn,
-                                        output = dataOut,
-                                        totalBytes = bytesToEcho,
-                                        expectedSha256 = echoPayload.sha256
+                                synchronized(dataOut) {
+                                    FrameCodec.writeEnvelope(
+                                        dataOut,
+                                        Envelope(kind = MessageKind.BENCHMARK_ECHO_REPLY, payload = gson.toJsonTree(echoReply)),
+                                        gson
                                     )
-                                    onLog("[$sessionName] Streamed echo of $bytesToEcho bytes (sha256=$echoedSha)")
+                                    if (bytesToEcho > 0) {
+                                        val echoedSha = FrameCodec.streamEcho(
+                                            input = dataIn,
+                                            output = dataOut,
+                                            totalBytes = bytesToEcho,
+                                            expectedSha256 = echoPayload.sha256
+                                        )
+                                        onLog("[$sessionName] Streamed echo of $bytesToEcho bytes (sha256=$echoedSha)")
+                                    }
                                 }
                             }
 
                             MessageKind.PLUGIN_SYNC_BEGIN -> {
-                                val begin = gson.fromJson(envelope.payload, PluginSyncBeginPayload::class.java)
-                                    ?: PluginSyncBeginPayload(pluginId = "")
+                                val rawBegin = gson.fromJson(envelope.payload, PluginSyncBeginPayload::class.java)
+                                val begin = rawBegin?.let {
+                                    val pid: String? = it.pluginId
+                                    if (pid == null) it.copy(pluginId = "") else it
+                                } ?: PluginSyncBeginPayload(pluginId = "")
+                                failedPluginSyncs.remove(begin.pluginId)
                                 val ack = pluginManager.beginSync(begin)
                                 safeWriteEnvelope(
                                     dataOut,
@@ -296,33 +304,48 @@ class WorkerSessionHandler(
                             }
 
                             MessageKind.PLUGIN_SYNC_CHUNK -> {
-                                val chunk = gson.fromJson(envelope.payload, PluginSyncChunkPayload::class.java)
-                                    ?: PluginSyncChunkPayload(pluginId = "")
-                                val errAck = pluginManager.appendSyncChunk(chunk)
-                                if (errAck != null) {
-                                    safeWriteEnvelope(
-                                        dataOut,
-                                        Envelope(kind = MessageKind.PLUGIN_SYNC_ACK, payload = gson.toJsonTree(errAck))
-                                    )
+                                val rawChunk = gson.fromJson(envelope.payload, PluginSyncChunkPayload::class.java)
+                                val chunk = rawChunk?.let {
+                                    val pid: String? = it.pluginId
+                                    if (pid == null) it.copy(pluginId = "") else it
+                                } ?: PluginSyncChunkPayload(pluginId = "")
+                                if (chunk.pluginId !in failedPluginSyncs) {
+                                    val errAck = pluginManager.appendSyncChunk(chunk)
+                                    if (errAck != null) {
+                                        failedPluginSyncs.add(chunk.pluginId)
+                                        safeWriteEnvelope(
+                                            dataOut,
+                                            Envelope(kind = MessageKind.PLUGIN_SYNC_ACK, payload = gson.toJsonTree(errAck))
+                                        )
+                                    }
                                 }
                             }
 
                             MessageKind.PLUGIN_SYNC_COMPLETE -> {
-                                val complete = gson.fromJson(envelope.payload, PluginSyncCompletePayload::class.java)
-                                    ?: PluginSyncCompletePayload(pluginId = "")
-                                val ack = pluginManager.completeSync(complete)
-                                onLog("[$sessionName] PLUGIN_SYNC_COMPLETE '${complete.pluginId}': success=${ack.success}")
-                                safeWriteEnvelope(
-                                    dataOut,
-                                    Envelope(kind = MessageKind.PLUGIN_SYNC_ACK, payload = gson.toJsonTree(ack))
-                                )
+                                val rawComplete = gson.fromJson(envelope.payload, PluginSyncCompletePayload::class.java)
+                                val complete = rawComplete?.let {
+                                    val pid: String? = it.pluginId
+                                    if (pid == null) it.copy(pluginId = "") else it
+                                } ?: PluginSyncCompletePayload(pluginId = "")
+                                if (failedPluginSyncs.remove(complete.pluginId)) {
+                                    onLog("[$sessionName] PLUGIN_SYNC_COMPLETE '${complete.pluginId}': suppressed duplicate ACK after mid-chunk failure")
+                                } else {
+                                    val ack = pluginManager.completeSync(complete)
+                                    onLog("[$sessionName] PLUGIN_SYNC_COMPLETE '${complete.pluginId}': success=${ack.success}")
+                                    safeWriteEnvelope(
+                                        dataOut,
+                                        Envelope(kind = MessageKind.PLUGIN_SYNC_ACK, payload = gson.toJsonTree(ack))
+                                    )
+                                }
                             }
 
                             MessageKind.PLUGIN_REMOVE -> {
-                                val rem = gson.fromJson(envelope.payload, PluginRemovePayload::class.java)
-                                    ?: PluginRemovePayload(pluginId = "")
-                                val ack = pluginManager.removePlugin(rem.pluginId)
-                                onLog("[$sessionName] PLUGIN_REMOVE '${rem.pluginId}': success=${ack.success}")
+                                val rawRem = gson.fromJson(envelope.payload, PluginRemovePayload::class.java)
+                                val rawPluginId: String? = rawRem?.pluginId
+                                val pluginId = rawPluginId ?: ""
+                                failedPluginSyncs.remove(pluginId)
+                                val ack = pluginManager.removePlugin(pluginId)
+                                onLog("[$sessionName] PLUGIN_REMOVE '$pluginId': success=${ack.success}")
                                 safeWriteEnvelope(
                                     dataOut,
                                     Envelope(kind = MessageKind.PLUGIN_SYNC_ACK, payload = gson.toJsonTree(ack))
@@ -342,94 +365,83 @@ class WorkerSessionHandler(
 
                             MessageKind.RPC_TUNNEL_OPEN -> {
                                 val openReq = gson.fromJson(envelope.payload, RpcTunnelOpenPayload::class.java)
-                                    ?: RpcTunnelOpenPayload(tunnelId = "")
-                                try {
-                                    val targetPort = if (openReq.targetPort in 1024..65535) {
-                                        openReq.targetPort
-                                    } else {
-                                        rpcBackend.activePort()
-                                    }
-                                    val sock = Socket()
-                                    sock.connect(InetSocketAddress("127.0.0.1", targetPort), 2000)
-
-                                    val readerJob = scope.launch(Dispatchers.IO) {
-                                        val buf = ByteArray(32 * 1024)
-                                        try {
-                                            val sockIn = sock.getInputStream()
-                                            while (isActive && !sock.isClosed) {
-                                                val n = sockIn.read(buf)
-                                                if (n == -1) break
-                                                if (n > 0) {
-                                                    val b64 = Base64.getEncoder().encodeToString(buf.copyOf(n))
-                                                    val dataEnv = Envelope(
-                                                        kind = MessageKind.RPC_TUNNEL_DATA,
-                                                        payload = gson.toJsonTree(RpcTunnelDataPayload(openReq.tunnelId, b64))
-                                                    )
-                                                    tryWriteEnvelope(dataOut, dataEnv)
-                                                }
-                                            }
-                                        } catch (_: Exception) {
-                                        } finally {
-                                            activeTunnels.remove(openReq.tunnelId)
-                                            try { sock.close() } catch (_: Exception) {}
-                                            tryWriteEnvelope(
-                                                dataOut,
-                                                Envelope(
-                                                    kind = MessageKind.RPC_TUNNEL_CLOSE,
-                                                    payload = gson.toJsonTree(RpcTunnelClosePayload(openReq.tunnelId, "eof"))
-                                                )
-                                            )
-                                        }
-                                    }
-
-                                    activeTunnels[openReq.tunnelId] = sock to readerJob
-                                    safeWriteEnvelope(
-                                        dataOut,
-                                        Envelope(
-                                            kind = MessageKind.RPC_TUNNEL_OPEN,
-                                            payload = gson.toJsonTree(
-                                                RpcTunnelOpenReplyPayload(openReq.tunnelId, opened = true)
-                                            )
-                                        )
-                                    )
-                                } catch (e: Exception) {
+                                val tunnelId: String? = openReq?.tunnelId
+                                if (openReq == null || tunnelId.isNullOrBlank()) {
+                                    onLog("[$sessionName] Rejected RPC_TUNNEL_OPEN with missing/blank tunnel_id")
                                     safeWriteEnvelope(
                                         dataOut,
                                         Envelope(
                                             kind = MessageKind.RPC_TUNNEL_OPEN,
                                             payload = gson.toJsonTree(
                                                 RpcTunnelOpenReplyPayload(
-                                                    openReq.tunnelId,
+                                                    tunnelId = "",
                                                     opened = false,
-                                                    error = e.message ?: "Tunnel connect failed"
+                                                    error = "Missing or blank tunnel_id"
                                                 )
                                             )
                                         )
                                     )
-                                }
-                            }
-
-                            MessageKind.RPC_TUNNEL_DATA -> {
-                                val dataReq = gson.fromJson(envelope.payload, RpcTunnelDataPayload::class.java)
-                                    ?: RpcTunnelDataPayload(tunnelId = "", dataBase64 = "")
-                                val entry = activeTunnels[dataReq.tunnelId]
-                                if (entry != null) {
+                                } else {
                                     try {
-                                        val raw = Base64.getDecoder().decode(dataReq.dataBase64)
-                                        val sockOut = entry.first.getOutputStream()
-                                        sockOut.write(raw)
-                                        sockOut.flush()
-                                    } catch (e: Exception) {
-                                        activeTunnels.remove(dataReq.tunnelId)?.let { (s, j) ->
-                                            j.cancel()
-                                            try { s.close() } catch (_: Exception) {}
+                                        val targetPort = if (openReq.targetPort in 1024..65535) {
+                                            openReq.targetPort
+                                        } else {
+                                            rpcBackend.activePort()
                                         }
-                                        tryWriteEnvelope(
+                                        val sock = Socket()
+                                        sock.connect(InetSocketAddress("127.0.0.1", targetPort), 2000)
+
+                                        val readerJob = scope.launch(Dispatchers.IO) {
+                                            val buf = ByteArray(32 * 1024)
+                                            try {
+                                                val sockIn = sock.getInputStream()
+                                                while (isActive && !sock.isClosed) {
+                                                    val n = sockIn.read(buf)
+                                                    if (n == -1) break
+                                                    if (n > 0) {
+                                                        val b64 = Base64.getEncoder().encodeToString(buf.copyOf(n))
+                                                        val dataEnv = Envelope(
+                                                            kind = MessageKind.RPC_TUNNEL_DATA,
+                                                            payload = gson.toJsonTree(RpcTunnelDataPayload(tunnelId, b64))
+                                                        )
+                                                        tryWriteEnvelope(dataOut, dataEnv)
+                                                    }
+                                                }
+                                            } catch (_: Exception) {
+                                            } finally {
+                                                activeTunnels.remove(tunnelId)
+                                                try { sock.close() } catch (_: Exception) {}
+                                                tryWriteEnvelope(
+                                                    dataOut,
+                                                    Envelope(
+                                                        kind = MessageKind.RPC_TUNNEL_CLOSE,
+                                                        payload = gson.toJsonTree(RpcTunnelClosePayload(tunnelId, "eof"))
+                                                    )
+                                                )
+                                            }
+                                        }
+
+                                        activeTunnels[tunnelId] = sock to readerJob
+                                        safeWriteEnvelope(
                                             dataOut,
                                             Envelope(
-                                                kind = MessageKind.RPC_TUNNEL_CLOSE,
+                                                kind = MessageKind.RPC_TUNNEL_OPEN,
                                                 payload = gson.toJsonTree(
-                                                    RpcTunnelClosePayload(dataReq.tunnelId, e.message)
+                                                    RpcTunnelOpenReplyPayload(tunnelId, opened = true)
+                                                )
+                                            )
+                                        )
+                                    } catch (e: Exception) {
+                                        safeWriteEnvelope(
+                                            dataOut,
+                                            Envelope(
+                                                kind = MessageKind.RPC_TUNNEL_OPEN,
+                                                payload = gson.toJsonTree(
+                                                    RpcTunnelOpenReplyPayload(
+                                                        tunnelId,
+                                                        opened = false,
+                                                        error = e.message ?: "Tunnel connect failed"
+                                                    )
                                                 )
                                             )
                                         )
@@ -437,34 +449,93 @@ class WorkerSessionHandler(
                                 }
                             }
 
+                            MessageKind.RPC_TUNNEL_DATA -> {
+                                val dataReq = gson.fromJson(envelope.payload, RpcTunnelDataPayload::class.java)
+                                val tunnelId: String? = dataReq?.tunnelId
+                                val dataBase64: String? = dataReq?.dataBase64
+                                if (tunnelId.isNullOrBlank() || dataBase64.isNullOrBlank()) {
+                                    onLog("[$sessionName] Ignored RPC_TUNNEL_DATA with missing/blank tunnel_id or data_base64")
+                                } else {
+                                    val entry = activeTunnels[tunnelId]
+                                    if (entry != null) {
+                                        try {
+                                            val raw = Base64.getDecoder().decode(dataBase64)
+                                            val sockOut = entry.first.getOutputStream()
+                                            sockOut.write(raw)
+                                            sockOut.flush()
+                                        } catch (e: Exception) {
+                                            activeTunnels.remove(tunnelId)?.let { (s, j) ->
+                                                j.cancel()
+                                                try { s.close() } catch (_: Exception) {}
+                                            }
+                                            tryWriteEnvelope(
+                                                dataOut,
+                                                Envelope(
+                                                    kind = MessageKind.RPC_TUNNEL_CLOSE,
+                                                    payload = gson.toJsonTree(
+                                                        RpcTunnelClosePayload(tunnelId, e.message)
+                                                    )
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             MessageKind.RPC_TUNNEL_CLOSE -> {
                                 val closeReq = gson.fromJson(envelope.payload, RpcTunnelClosePayload::class.java)
-                                    ?: RpcTunnelClosePayload(tunnelId = "")
-                                activeTunnels.remove(closeReq.tunnelId)?.let { (s, j) ->
-                                    j.cancel()
-                                    try { s.close() } catch (_: Exception) {}
+                                val tunnelId: String? = closeReq?.tunnelId
+                                if (tunnelId.isNullOrBlank()) {
+                                    onLog("[$sessionName] Ignored RPC_TUNNEL_CLOSE with missing/blank tunnel_id")
+                                } else {
+                                    activeTunnels.remove(tunnelId)?.let { (s, j) ->
+                                        j.cancel()
+                                        try { s.close() } catch (_: Exception) {}
+                                    }
                                 }
                             }
 
                             MessageKind.SUBMIT_JOB -> {
                                 val submit = gson.fromJson(envelope.payload, SubmitJobPayload::class.java)
-                                    ?: throw IOException("Missing payload for SUBMIT_JOB")
-                                onLog("[$sessionName] Received SUBMIT_JOB: id=${submit.jobId}, adapter=${submit.adapterId}")
-                                dispatchSubmitJob(
-                                    submit = submit,
-                                    sessionName = sessionName,
-                                    scope = scope,
-                                    dataOut = dataOut,
-                                    sessionJobIds = sessionJobIds
-                                )
+                                val rawJobId: String? = submit?.jobId
+                                val rawAdapterId: String? = submit?.adapterId
+                                if (submit == null || rawJobId.isNullOrBlank() || rawAdapterId.isNullOrBlank()) {
+                                    onLog("[$sessionName] Rejected SUBMIT_JOB with missing/blank job_id or adapter_id")
+                                    val rej = JobRejectedPayload(
+                                        jobId = rawJobId?.trim().orEmpty(),
+                                        reason = "SUBMIT_JOB requires non-blank job_id and adapter_id",
+                                        code = "INVALID_JOB_REQUEST"
+                                    )
+                                    safeWriteEnvelope(
+                                        dataOut,
+                                        Envelope(kind = MessageKind.JOB_REJECTED, payload = gson.toJsonTree(rej))
+                                    )
+                                } else {
+                                    val safeSubmit = submit.copy(
+                                        inputParameters = (submit.inputParameters as com.google.gson.JsonElement?)
+                                            ?: com.google.gson.JsonObject()
+                                    )
+                                    onLog("[$sessionName] Received SUBMIT_JOB: id=$rawJobId, adapter=$rawAdapterId")
+                                    dispatchSubmitJob(
+                                        submit = safeSubmit,
+                                        sessionName = sessionName,
+                                        scope = scope,
+                                        dataOut = dataOut,
+                                        sessionJobIds = sessionJobIds
+                                    )
+                                }
                             }
 
                             MessageKind.CANCEL_JOB -> {
                                 val cancelPayload = gson.fromJson(envelope.payload, CancelJobPayload::class.java)
-                                    ?: CancelJobPayload(jobId = "", reason = "")
-                                onLog("[$sessionName] Received CANCEL_JOB for ${cancelPayload.jobId}")
-                                taskRuntime.cancelJob(cancelPayload.jobId)
-                                sessionJobIds.remove(cancelPayload.jobId)
+                                val cancelJobId: String? = cancelPayload?.jobId
+                                if (cancelJobId.isNullOrBlank()) {
+                                    onLog("[$sessionName] Ignored CANCEL_JOB with missing/blank job_id")
+                                } else {
+                                    onLog("[$sessionName] Received CANCEL_JOB for $cancelJobId")
+                                    taskRuntime.cancelJob(cancelJobId)
+                                    sessionJobIds.remove(cancelJobId)
+                                }
                             }
 
                             else -> {
@@ -599,6 +670,7 @@ class WorkerSessionHandler(
                 val manifest: ResultManifestPayload = when (submit.adapterId) {
                     ChunkTransformEngine.ADAPTER_ID -> {
                         val params = gson.fromJson(submit.inputParameters, ChunkTransformParams::class.java)
+                            ?: ChunkTransformParams()
                         val (sha256Hex, computeMs) = ChunkTransformEngine.execute(
                             recordCount = params.recordCount,
                             rounds = params.rounds,
@@ -618,12 +690,14 @@ class WorkerSessionHandler(
 
                     ImageBatchEngine.ADAPTER_ID -> {
                         val params = gson.fromJson(submit.inputParameters, ImageBatchParams::class.java)
+                            ?: ImageBatchParams()
+                        val safeOp = params.operation?.takeIf { it.isNotBlank() } ?: "grayscale_invert"
                         val (sha256Hex, computeMs, totalBytes) = ImageBatchEngine.execute(
                             imageCount = params.imageCount,
                             width = params.width,
                             height = params.height,
                             seed = params.seed,
-                            operation = params.operation,
+                            operation = safeOp,
                             startImageIndex = params.startImageIndex,
                             onProgress = reportProgress
                         )
@@ -640,6 +714,7 @@ class WorkerSessionHandler(
 
                     DataAnalyticsEngine.ADAPTER_ID -> {
                         val params = gson.fromJson(submit.inputParameters, DataAnalyticsParams::class.java)
+                            ?: DataAnalyticsParams()
                         val res = DataAnalyticsEngine.execute(
                             recordCount = params.recordCount,
                             seed = params.seed,

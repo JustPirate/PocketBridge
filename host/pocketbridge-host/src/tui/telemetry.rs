@@ -254,6 +254,7 @@ pub struct TransportTelemetry {
     pub hello: Option<HelloPayload>,
     pub last_error: Option<String>,
     pub mux: Option<Arc<StreamMux>>,
+    pub mux_slot: Arc<tokio::sync::Mutex<Option<Arc<StreamMux>>>>,
 }
 
 impl std::fmt::Debug for TransportTelemetry {
@@ -291,7 +292,22 @@ impl TransportTelemetry {
             hello: None,
             last_error: None,
             mux: None,
+            mux_slot: Arc::new(tokio::sync::Mutex::new(None)),
         }
+    }
+
+    pub async fn clear_mux(&mut self) {
+        if let Some(m) = self.mux.take() {
+            m.shutdown();
+        }
+        if let Some(m) = self.mux_slot.lock().await.take() {
+            m.shutdown();
+        }
+    }
+
+    pub async fn set_mux(&mut self, mux: Arc<StreamMux>) {
+        self.mux = Some(Arc::clone(&mux));
+        *self.mux_slot.lock().await = Some(mux);
     }
 
     /// Checks if telemetry data has become stale (> 5 seconds since last heartbeat)
@@ -324,10 +340,12 @@ impl TransportTelemetry {
     /// Interface 0 contention.
     pub async fn query_heartbeat(&mut self) -> Result<HeartbeatPayload, String> {
         let mux = if let Some(ref existing) = self.mux {
-            if existing.is_alive() {
+            let slot_alive = self.mux_slot.lock().await.is_some();
+            if existing.is_alive() && slot_alive {
                 Arc::clone(existing)
             } else {
                 self.mux = None;
+                *self.mux_slot.lock().await = None;
                 self.establish_mux().await?
             }
         } else {
@@ -348,6 +366,7 @@ impl TransportTelemetry {
             Err(e) => {
                 if !mux.is_alive() {
                     self.mux = None;
+                    *self.mux_slot.lock().await = None;
                     self.is_connected = false;
                 }
                 let msg = e.to_string();
@@ -381,7 +400,7 @@ impl TransportTelemetry {
                 self.auth_mode = auth_info.auth_mode_used.clone();
                 self.hello = Some(auth_info.worker_hello);
                 self.auth_required = false;
-                self.mux = Some(Arc::clone(&mux));
+                self.set_mux(Arc::clone(&mux)).await;
                 Ok(mux)
             }
             Err(PocketBridgeError::AuthRequired(msg)) => {

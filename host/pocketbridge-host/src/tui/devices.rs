@@ -211,6 +211,12 @@ fn render_devices_table(f: &mut Frame, app: &App, area: Rect) {
     };
 
     if is_wide {
+        let transport_label = match t.transport_kind {
+            Some(pocketbridge_core::TransportKind::Aoa) => "AOA 2.0 USB".to_string(),
+            Some(pocketbridge_core::TransportKind::Lan) => format!("LAN TCP :{}", t.port),
+            Some(pocketbridge_core::TransportKind::Adb) => format!("ADB tcp:{}", t.port),
+            None => format!("AOA 2.0 / LAN :{}", t.port),
+        };
         rows.push(
             Row::new(vec![
                 Span::styled(
@@ -222,7 +228,7 @@ fn render_devices_table(f: &mut Frame, app: &App, area: Rect) {
                     Style::default().fg(color_accent()),
                 ),
                 Span::styled(&dev_id, style_value()),
-                Span::styled("USB / ADB tcp:9876", style_value()),
+                Span::styled(transport_label, style_value()),
                 Span::styled(state_str, Style::default().fg(state_color)),
                 Span::styled(worker_cpu, style_value()),
                 Span::styled(worker_ram, style_value()),
@@ -404,7 +410,7 @@ fn render_device_details(f: &mut Frame, app: &App, area: Rect) {
         if !t.is_connected && worker_prof.is_none() {
             vec![
                 Line::from(Span::styled("Worker phone is not currently connected.", Style::default().fg(color_error()))),
-                Line::from(Span::raw("Please plug in your phone via USB-C with USB debugging enabled, then press 'c'.")),
+                Line::from(Span::raw("Connect your phone via USB-C (AOA 2.0) or Local Network, then press 'c' or 'p' to pair.")),
                 Line::from(vec![
                     Span::styled("Cluster Topology:  ", style_label()),
                     Span::styled("0 worker nodes connected. Multi-device cluster validation requires >= 2 physical phones (Status: ", Style::default().fg(color_warning())),
@@ -429,18 +435,23 @@ fn render_device_details(f: &mut Frame, app: &App, area: Rect) {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "N/A".to_string());
 
-            let (adb_state_str, adb_state_color) = if t.adb_device.is_some() {
-                ("Authorized (ADB)", color_success())
+            let (auth_state_str, auth_state_color) = if t.is_connected {
+                let mode = t.auth_mode.as_deref().unwrap_or("Authenticated");
+                (format!("Paired ({mode})"), color_success())
+            } else if t.auth_required {
+                ("Pairing Required [p]".to_string(), color_warning())
+            } else if t.adb_device.is_some() {
+                ("Paired / Known".to_string(), color_success())
             } else {
-                ("No Device / Offline", color_error())
+                ("No Device / Offline".to_string(), color_error())
             };
 
             let (sock_state_str, sock_state_color) = if t.is_connected {
-                ("Active (tcp:9876)", color_success())
+                (format!("Active (tcp:{})", t.port), color_success())
             } else if t.is_connecting {
-                ("Connecting...", color_warning())
+                ("Connecting...".to_string(), color_warning())
             } else {
-                ("Disconnected", color_error())
+                ("Disconnected".to_string(), color_error())
             };
 
             let (worker_state_str, worker_state_color) =
@@ -473,8 +484,8 @@ fn render_device_details(f: &mut Frame, app: &App, area: Rect) {
                 ]),
                 Line::from(vec![
                     Span::styled("Readiness States:  ", style_label()),
-                    Span::styled("ADB: ", Style::default().fg(color_muted())),
-                    Span::styled(adb_state_str, Style::default().fg(adb_state_color)),
+                    Span::styled("Auth: ", Style::default().fg(color_muted())),
+                    Span::styled(auth_state_str, Style::default().fg(auth_state_color)),
                     Span::styled(" | Socket: ", Style::default().fg(color_muted())),
                     Span::styled(sock_state_str, Style::default().fg(sock_state_color)),
                     Span::styled(" | Engine: ", Style::default().fg(color_muted())),
@@ -529,12 +540,21 @@ fn render_device_details(f: &mut Frame, app: &App, area: Rect) {
                 )));
             }
 
+            let link_desc = match t.transport_kind {
+                Some(pocketbridge_core::TransportKind::Aoa) => {
+                    "AOA 2.0 USB Direct (zero-ADB)".to_string()
+                }
+                Some(pocketbridge_core::TransportKind::Lan) => {
+                    format!("LAN Direct TCP (port {})", t.port)
+                }
+                Some(pocketbridge_core::TransportKind::Adb) => {
+                    format!("Optional ADB Tunnel (127.0.0.1:{})", t.port)
+                }
+                None => format!("Zero-ADB AOA 2.0 / LAN (port {})", t.port),
+            };
             lines.push(Line::from(vec![
                 Span::styled("Transport Link:    ", style_label()),
-                Span::styled(
-                    format!("USB via ADB port forward (127.0.0.1:{})", t.port),
-                    style_value(),
-                ),
+                Span::styled(link_desc, style_value()),
                 Span::styled("   Measured RTT: ", style_label()),
                 Span::styled(
                     t.rtt_ms

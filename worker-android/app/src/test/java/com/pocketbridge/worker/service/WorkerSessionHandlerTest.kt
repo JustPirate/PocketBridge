@@ -472,4 +472,230 @@ class WorkerSessionHandlerTest {
         targetServer.close()
         scope.cancel()
     }
+
+    @Test
+    fun testPluginSyncMidChunkFailureSuppressesDuplicateCompleteAckAndAllowsRetry() = runBlocking {
+        val (handler, auth) = createHandler()
+        val pair = openPipePair()
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val sessionJob = scope.launch {
+            handler.handleSession(pair.serverIn, pair.serverOut, "test-mid-chunk-ack", scope)
+        }
+
+        authenticateClient(pair, auth)
+
+        val pluginPayload = "whisper-descriptor-v2".toByteArray(Charsets.UTF_8)
+        val pluginSha = MessageDigest.getInstance("SHA-256")
+            .digest(pluginPayload)
+            .joinToString("") { "%02x".format(Locale.US, it) }
+
+        // 1. BEGIN -> 1 ACK (success=true)
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_SYNC_BEGIN,
+                payload = gson.toJsonTree(
+                    PluginSyncBeginPayload(
+                        pluginId = "ai-whisper",
+                        adapterId = "ai_whisper.v1",
+                        payloadSizeBytes = pluginPayload.size.toLong(),
+                        payloadSha256 = pluginSha
+                    )
+                )
+            ),
+            gson
+        )
+        val beginAck = gson.fromJson(FrameCodec.readEnvelope(pair.clientIn, gson).payload, PluginSyncAckPayload::class.java)
+        assertThat(beginAck.success).isTrue()
+
+        // 2. CHUNK with bad offset -> 1 error ACK; subsequent CHUNK & COMPLETE must NOT emit extra ACKs
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_SYNC_CHUNK,
+                payload = gson.toJsonTree(
+                    PluginSyncChunkPayload("ai-whisper", 999L, 0, Base64.getEncoder().encodeToString(pluginPayload))
+                )
+            ),
+            gson
+        )
+        val chunkErrAck = gson.fromJson(FrameCodec.readEnvelope(pair.clientIn, gson).payload, PluginSyncAckPayload::class.java)
+        assertThat(chunkErrAck.success).isFalse()
+
+        // Follow-up chunk and COMPLETE for the aborted transfer
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_SYNC_CHUNK,
+                payload = gson.toJsonTree(
+                    PluginSyncChunkPayload("ai-whisper", 0L, 1, Base64.getEncoder().encodeToString(pluginPayload))
+                )
+            ),
+            gson
+        )
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_SYNC_COMPLETE,
+                payload = gson.toJsonTree(PluginSyncCompletePayload("ai-whisper", pluginSha))
+            ),
+            gson
+        )
+
+        // 3. HEARTBEAT immediately after COMPLETE must read HEARTBEAT (no duplicate PLUGIN_SYNC_ACK in stream)
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(kind = MessageKind.HEARTBEAT, payload = gson.toJsonTree(HeartbeatPayload(uptimeMs = 42L))),
+            gson
+        )
+        val hb = FrameCodec.readEnvelope(pair.clientIn, gson)
+        assertThat(hb.kind).isEqualTo(MessageKind.HEARTBEAT)
+
+        // 4. Retry BEGIN -> CHUNK -> COMPLETE for same pluginId succeeds cleanly
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_SYNC_BEGIN,
+                payload = gson.toJsonTree(
+                    PluginSyncBeginPayload(
+                        pluginId = "ai-whisper",
+                        adapterId = "ai_whisper.v1",
+                        payloadSizeBytes = pluginPayload.size.toLong(),
+                        payloadSha256 = pluginSha
+                    )
+                )
+            ),
+            gson
+        )
+        val retryBeginAck = gson.fromJson(FrameCodec.readEnvelope(pair.clientIn, gson).payload, PluginSyncAckPayload::class.java)
+        assertThat(retryBeginAck.success).isTrue()
+
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_SYNC_CHUNK,
+                payload = gson.toJsonTree(
+                    PluginSyncChunkPayload("ai-whisper", 0L, 0, Base64.getEncoder().encodeToString(pluginPayload))
+                )
+            ),
+            gson
+        )
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_SYNC_COMPLETE,
+                payload = gson.toJsonTree(PluginSyncCompletePayload("ai-whisper", pluginSha))
+            ),
+            gson
+        )
+        val retryCompAck = gson.fromJson(FrameCodec.readEnvelope(pair.clientIn, gson).payload, PluginSyncAckPayload::class.java)
+        assertThat(retryCompAck.success).isTrue()
+
+        FrameCodec.writeEnvelope(pair.clientOut, Envelope(kind = MessageKind.GOODBYE), gson)
+        sessionJob.join()
+        scope.cancel()
+    }
+
+    @Test
+    fun testGsonInjectedNullStringsAcrossPayloadsDoNotCrashSession() = runBlocking {
+        val (handler, auth) = createHandler()
+        val pair = openPipePair()
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val sessionJob = scope.launch {
+            handler.handleSession(pair.serverIn, pair.serverOut, "test-null-strings", scope)
+        }
+
+        authenticateClient(pair, auth)
+
+        // SUBMIT_JOB with null adapter_id and null input_parameters
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.SUBMIT_JOB,
+                payload = gson.fromJson("""{"job_id":"j1","adapter_id":null,"input_parameters":null}""", com.google.gson.JsonElement::class.java)
+            ),
+            gson
+        )
+        val rej1 = FrameCodec.readEnvelope(pair.clientIn, gson)
+        assertThat(rej1.kind).isEqualTo(MessageKind.JOB_REJECTED)
+
+        // RPC_TUNNEL_OPEN with null tunnel_id
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.RPC_TUNNEL_OPEN,
+                payload = gson.fromJson("""{"tunnel_id":null,"target_port":50052}""", com.google.gson.JsonElement::class.java)
+            ),
+            gson
+        )
+        val openErr = gson.fromJson(FrameCodec.readEnvelope(pair.clientIn, gson).payload, RpcTunnelOpenReplyPayload::class.java)
+        assertThat(openErr.opened).isFalse()
+
+        // RPC_TUNNEL_DATA with null data_base64 and null tunnel_id
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.RPC_TUNNEL_DATA,
+                payload = gson.fromJson("""{"tunnel_id":"t1","data_base64":null}""", com.google.gson.JsonElement::class.java)
+            ),
+            gson
+        )
+
+        // PLUGIN_SYNC_BEGIN / CHUNK / COMPLETE / REMOVE with null plugin_id
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_SYNC_BEGIN,
+                payload = gson.fromJson("""{"plugin_id":null}""", com.google.gson.JsonElement::class.java)
+            ),
+            gson
+        )
+        val pBeginAck = gson.fromJson(FrameCodec.readEnvelope(pair.clientIn, gson).payload, PluginSyncAckPayload::class.java)
+        assertThat(pBeginAck.success).isFalse()
+
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_SYNC_CHUNK,
+                payload = gson.fromJson("""{"plugin_id":null}""", com.google.gson.JsonElement::class.java)
+            ),
+            gson
+        )
+        val pChunkAck = gson.fromJson(FrameCodec.readEnvelope(pair.clientIn, gson).payload, PluginSyncAckPayload::class.java)
+        assertThat(pChunkAck.success).isFalse()
+
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_SYNC_COMPLETE,
+                payload = gson.fromJson("""{"plugin_id":null}""", com.google.gson.JsonElement::class.java)
+            ),
+            gson
+        )
+        // Suppressed because mid-chunk failed for pluginId=""!
+
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(
+                kind = MessageKind.PLUGIN_REMOVE,
+                payload = gson.fromJson("""{"plugin_id":null}""", com.google.gson.JsonElement::class.java)
+            ),
+            gson
+        )
+        val pRemAck = gson.fromJson(FrameCodec.readEnvelope(pair.clientIn, gson).payload, PluginSyncAckPayload::class.java)
+        assertThat(pRemAck.success).isFalse()
+
+        // Session still alive
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(kind = MessageKind.HEARTBEAT, payload = gson.toJsonTree(HeartbeatPayload(uptimeMs = 1L))),
+            gson
+        )
+        val hb = FrameCodec.readEnvelope(pair.clientIn, gson)
+        assertThat(hb.kind).isEqualTo(MessageKind.HEARTBEAT)
+
+        FrameCodec.writeEnvelope(pair.clientOut, Envelope(kind = MessageKind.GOODBYE), gson)
+        sessionJob.join()
+        scope.cancel()
+    }
 }

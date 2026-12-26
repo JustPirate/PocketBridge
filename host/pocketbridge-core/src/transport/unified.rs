@@ -637,6 +637,7 @@ impl StreamMux {
         let rpc_waiters_r = Arc::clone(&rpc_control_waiters);
         let open_waiters_r = Arc::clone(&tunnel_open_waiters);
         let tunnels_r = Arc::clone(&active_tunnels);
+        let writer_tx_r = writer_tx.clone();
 
         let reader_task = tokio::spawn(async move {
             loop {
@@ -663,8 +664,23 @@ impl StreamMux {
                                     let tx_opt =
                                         tunnels_r.lock().await.get(&data.tunnel_id).cloned();
                                     if let Some(tx) = tx_opt {
-                                        if tx.send(bytes).await.is_err() {
+                                        if tx
+                                            .send_timeout(bytes, Duration::from_millis(500))
+                                            .await
+                                            .is_err()
+                                        {
+                                            warn!(
+                                                "Closing stalled/dead RPC tunnel {}",
+                                                data.tunnel_id
+                                            );
                                             tunnels_r.lock().await.remove(&data.tunnel_id);
+                                            let _ =
+                                                writer_tx_r.try_send(Envelope::rpc_tunnel_close(
+                                                    &data.tunnel_id,
+                                                    Some(
+                                                        "tunnel receiver stalled or closed".into(),
+                                                    ),
+                                                ));
                                         }
                                     }
                                 }
@@ -679,18 +695,17 @@ impl StreamMux {
                         }
                         MessageKind::Heartbeat => {
                             let mut waiters = hb_waiters_r.lock().await;
-                            if !waiters.is_empty() {
-                                let tx = waiters.remove(0);
-                                let _ = tx.send(env);
-                            } else {
-                                let _ = control_tx.send(env);
-                            }
+                            deliver_to_waiters(&mut waiters, env, &control_tx);
                         }
                         MessageKind::RpcControl => {
                             let mut waiters = rpc_waiters_r.lock().await;
+                            deliver_to_waiters(&mut waiters, env, &control_tx);
+                        }
+                        MessageKind::JobError => {
+                            let mut waiters = rpc_waiters_r.lock().await;
+                            waiters.retain(|w| !w.is_closed());
                             if !waiters.is_empty() {
-                                let tx = waiters.remove(0);
-                                let _ = tx.send(env);
+                                deliver_to_waiters(&mut waiters, env, &control_tx);
                             } else {
                                 let _ = control_tx.send(env);
                             }
@@ -708,6 +723,8 @@ impl StreamMux {
             alive_r.store(false, Ordering::SeqCst);
             tunnels_r.lock().await.clear();
             open_waiters_r.lock().await.clear();
+            hb_waiters_r.lock().await.clear();
+            rpc_waiters_r.lock().await.clear();
         });
 
         Self {
@@ -752,7 +769,11 @@ impl StreamMux {
         timeout: Duration,
     ) -> Result<HeartbeatPayload, PocketBridgeError> {
         let (tx, rx) = oneshot::channel();
-        self.heartbeat_waiters.lock().await.push(tx);
+        {
+            let mut waiters = self.heartbeat_waiters.lock().await;
+            waiters.retain(|w| !w.is_closed());
+            waiters.push(tx);
+        }
 
         let hb = Envelope::heartbeat(HeartbeatPayload {
             uptime_ms,
@@ -765,7 +786,11 @@ impl StreamMux {
             thermal_status: None,
         });
         if let Err(e) = self.send_envelope(hb).await {
-            self.heartbeat_waiters.lock().await.pop();
+            drop(rx);
+            self.heartbeat_waiters
+                .lock()
+                .await
+                .retain(|w| !w.is_closed());
             return Err(e);
         }
 
@@ -789,7 +814,11 @@ impl StreamMux {
         timeout: Duration,
     ) -> Result<RpcControlResponsePayload, PocketBridgeError> {
         let (tx, rx) = oneshot::channel();
-        self.rpc_control_waiters.lock().await.push(tx);
+        {
+            let mut waiters = self.rpc_control_waiters.lock().await;
+            waiters.retain(|w| !w.is_closed());
+            waiters.push(tx);
+        }
 
         let req = Envelope::rpc_control_request(RpcControlRequestPayload {
             action: action.to_string(),
@@ -797,7 +826,11 @@ impl StreamMux {
             port,
         });
         if let Err(e) = self.send_envelope(req).await {
-            self.rpc_control_waiters.lock().await.pop();
+            drop(rx);
+            self.rpc_control_waiters
+                .lock()
+                .await
+                .retain(|w| !w.is_closed());
             return Err(e);
         }
 
@@ -822,23 +855,29 @@ impl StreamMux {
         Ok(payload)
     }
 
+    /// Acquire an exclusive handle to the control/job envelope lane inside `StreamMux`.
+    pub async fn acquire_control_channel(&self) -> ControlChannel {
+        let guard = Arc::clone(&self.control_lock).lock_owned().await;
+        let mut rx_guard = Arc::clone(&self.control_rx).lock_owned().await;
+        // Drain any stale unconsumed messages before starting a fresh control transaction
+        while rx_guard.try_recv().is_ok() {}
+        ControlChannel {
+            _guard: guard,
+            writer_tx: self.writer_tx.clone(),
+            control_rx: rx_guard,
+            alive: Arc::clone(&self.alive),
+        }
+    }
+
     /// Execute a serialized control/job/plugin-sync exchange on the multiplexed stream.
     /// Guarantees only one control-plane request-response sequence uses `control_rx` at a time,
     /// while `RPC_TUNNEL_*` traffic continues concurrently without blocking.
     pub async fn with_control_channel<F, Fut, T>(&self, f: F) -> Result<T, PocketBridgeError>
     where
-        F: FnOnce(ControlChannel<'_>) -> Fut,
+        F: FnOnce(ControlChannel) -> Fut,
         Fut: std::future::Future<Output = Result<T, PocketBridgeError>>,
     {
-        let _guard = self.control_lock.lock().await;
-        let mut rx_guard = self.control_rx.lock().await;
-        // Drain any stale unconsumed messages before starting a fresh control transaction
-        while rx_guard.try_recv().is_ok() {}
-        let ch = ControlChannel {
-            writer_tx: &self.writer_tx,
-            control_rx: &mut rx_guard,
-            alive: &self.alive,
-        };
+        let ch = self.acquire_control_channel().await;
         f(ch).await
     }
 
@@ -917,14 +956,36 @@ impl Drop for StreamMux {
     }
 }
 
-/// Exclusive handle to the control/job envelope lane inside `StreamMux`.
-pub struct ControlChannel<'a> {
-    writer_tx: &'a mpsc::Sender<Envelope>,
-    control_rx: &'a mut mpsc::UnboundedReceiver<Envelope>,
-    alive: &'a AtomicBool,
+fn deliver_to_waiters(
+    waiters: &mut Vec<oneshot::Sender<Envelope>>,
+    mut env: Envelope,
+    control_tx: &mpsc::UnboundedSender<Envelope>,
+) {
+    waiters.retain(|w| !w.is_closed());
+    while !waiters.is_empty() {
+        let tx = waiters.remove(0);
+        if tx.is_closed() {
+            continue;
+        }
+        match tx.send(env) {
+            Ok(()) => return,
+            Err(returned) => {
+                env = returned;
+            }
+        }
+    }
+    let _ = control_tx.send(env);
 }
 
-impl<'a> ControlChannel<'a> {
+/// Exclusive handle to the control/job envelope lane inside `StreamMux`.
+pub struct ControlChannel {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    writer_tx: mpsc::Sender<Envelope>,
+    control_rx: tokio::sync::OwnedMutexGuard<mpsc::UnboundedReceiver<Envelope>>,
+    alive: Arc<AtomicBool>,
+}
+
+impl ControlChannel {
     pub async fn write(&self, env: Envelope) -> Result<(), PocketBridgeError> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(PocketBridgeError::ConnectionFailed(
@@ -1031,7 +1092,7 @@ impl LocalRpcTunnel {
         let mux_w = Arc::clone(&mux);
         let tid_w = tunnel_id.clone();
 
-        let local_to_mux = tokio::spawn(async move {
+        let mut local_to_mux = tokio::spawn(async move {
             let mut buf = vec![0u8; RPC_TUNNEL_CHUNK_SIZE];
             loop {
                 match tcp_read.read(&mut buf).await {
@@ -1067,21 +1128,39 @@ impl LocalRpcTunnel {
             }
         });
 
-        let mux_to_local = tokio::spawn(async move {
+        let mux_m = Arc::clone(&mux);
+        let tid_m = tunnel_id.clone();
+
+        let mut mux_to_local = tokio::spawn(async move {
+            let mut write_err = false;
             while let Some(bytes) = from_remote_rx.recv().await {
                 if tcp_write.write_all(&bytes).await.is_err() {
+                    write_err = true;
                     break;
                 }
                 if tcp_write.flush().await.is_err() {
+                    write_err = true;
                     break;
                 }
+            }
+            if write_err {
+                let _ = mux_m
+                    .send_envelope(Envelope::rpc_tunnel_close(
+                        &tid_m,
+                        Some("local write error".into()),
+                    ))
+                    .await;
             }
             let _ = tcp_write.shutdown().await;
         });
 
         tokio::select! {
-            _ = local_to_mux => {},
-            _ = mux_to_local => {},
+            _ = &mut local_to_mux => {
+                mux_to_local.abort();
+            },
+            _ = &mut mux_to_local => {
+                local_to_mux.abort();
+            },
         }
         mux.active_tunnels.lock().await.remove(&tunnel_id);
     }
@@ -1136,5 +1215,130 @@ impl SessionBroker {
         for (_, mux) in map.drain() {
             mux.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_stream_mux_with_control_channel_async_closure_compiles_and_works() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let env = read_envelope(&mut sock).await.unwrap();
+            write_envelope(&mut sock, &Envelope::job_accepted("j-ctl", "a1", 1))
+                .await
+                .unwrap();
+            env.kind
+        });
+
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mux = StreamMux::new(TransportStream::Lan(tcp));
+        let reply = mux
+            .with_control_channel(|mut ch| async move {
+                ch.write(Envelope::job_started("j-ctl", 1)).await?;
+                ch.read().await
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(reply.kind, MessageKind::JobAccepted);
+        assert_eq!(srv.await.unwrap(), MessageKind::JobStarted);
+    }
+
+    #[tokio::test]
+    async fn test_stream_mux_routes_job_error_to_rpc_control_and_survives_stalled_tunnel() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            // 1. Respond to RPC_CONTROL with JobError
+            let env1 = read_envelope(&mut sock).await.unwrap();
+            assert_eq!(env1.kind, MessageKind::RpcControl);
+            write_envelope(
+                &mut sock,
+                &Envelope::job_error("", "RPC_UNAVAILABLE", "ggml-rpc missing"),
+            )
+            .await
+            .unwrap();
+
+            // 2. Accept tunnel open, flood >256 chunks without consumer draining, then answer heartbeat
+            let env2 = read_envelope(&mut sock).await.unwrap();
+            assert_eq!(env2.kind, MessageKind::RpcTunnelOpen);
+            let open_req: crate::protocol::RpcTunnelOpenRequestPayload =
+                serde_json::from_value(env2.payload).unwrap();
+            write_envelope(
+                &mut sock,
+                &Envelope::rpc_tunnel_open_response(open_req.tunnel_id.clone(), true, None),
+            )
+            .await
+            .unwrap();
+
+            let b64 = base64::engine::general_purpose::STANDARD.encode(b"xxxx");
+            for _ in 0..270 {
+                if write_envelope(
+                    &mut sock,
+                    &Envelope::rpc_tunnel_data(&open_req.tunnel_id, b64.clone()),
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+            }
+
+            while let Ok(env) = read_envelope(&mut sock).await {
+                if env.kind == MessageKind::Heartbeat {
+                    write_envelope(
+                        &mut sock,
+                        &Envelope::heartbeat(HeartbeatPayload {
+                            uptime_ms: 99,
+                            cpu_usage_percent: None,
+                            memory_used_bytes: None,
+                            memory_total_bytes: None,
+                            temperature_celsius: None,
+                            battery_percent: Some(77),
+                            battery_charging: None,
+                            thermal_status: None,
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                    break;
+                }
+            }
+        });
+
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mux = StreamMux::new(TransportStream::Lan(tcp));
+
+        // 1. JobError must immediately wake rpc_control
+        let err = mux
+            .rpc_control("start", 4, 50052, Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("RPC_UNAVAILABLE"));
+
+        // 2. Open a tunnel and deliberately hold _rx without reading it (stalled consumer)
+        let _rx = mux
+            .open_tunnel_channel("stalled-t1".into(), 50052, Duration::from_secs(2))
+            .await
+            .unwrap();
+        // Wait for the server to flood >256 frames and trigger stalled tunnel eviction
+        let hb = mux
+            .request_heartbeat(1, Duration::from_secs(3))
+            .await
+            .expect("Heartbeat must not wedge when a single tunnel consumer stalls");
+        assert_eq!(hb.battery_percent, Some(77));
+
+        mux.shutdown();
+        let _ = srv.await;
     }
 }

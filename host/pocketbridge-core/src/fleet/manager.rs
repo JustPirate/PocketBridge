@@ -224,6 +224,7 @@ pub struct FleetManager {
     pub nodes: Vec<WorkerNode>,
     adb_fallback: bool,
     pairing_code: Option<String>,
+    paired_store_path: Option<std::path::PathBuf>,
     broker: Arc<SessionBroker>,
     node_transports: HashMap<String, TransportKind>,
 }
@@ -241,6 +242,7 @@ impl FleetManager {
             nodes: Vec::new(),
             adb_fallback: false,
             pairing_code: None,
+            paired_store_path: None,
             broker: Arc::new(SessionBroker::new()),
             node_transports: HashMap::new(),
         }
@@ -248,6 +250,11 @@ impl FleetManager {
 
     pub fn with_adb_fallback(mut self, enabled: bool) -> Self {
         self.adb_fallback = enabled;
+        self
+    }
+
+    pub fn with_paired_store_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.paired_store_path = Some(path.into());
         self
     }
 
@@ -898,14 +905,22 @@ impl FleetManager {
     /// Discover and authenticate Android workers without ADB:
     /// 1. Direct USB AOA 2.0 (`UnifiedTransport` AoaOnly)
     /// 2. Guided LAN mDNS `_pocketbridge._tcp.local.` + `paired_devices.json` endpoints
+    ///
+    /// If a worker is reachable via AOA or LAN and fails authentication (`AuthRequired` or
+    /// `AuthenticationFailed`) and no other zero-ADB worker succeeds, the auth error is propagated
+    /// so `discover_and_setup()` never silently falls back to ADB.
     pub async fn discover_and_setup_zero_adb(&mut self) -> Result<usize, PocketBridgeError> {
         let mut discovered = 0usize;
+        let mut auth_error: Option<PocketBridgeError> = None;
 
         // 1. Try direct AOA USB if a candidate/accessory device is on the bus
         let mut aoa_transport =
             UnifiedTransport::new(self.base_port).with_preference(TransportPreference::AoaOnly);
         if let Some(ref code) = self.pairing_code {
             aoa_transport = aoa_transport.with_pairing_code(code);
+        }
+        if let Some(ref store_path) = self.paired_store_path {
+            aoa_transport = aoa_transport.with_paired_store_path(store_path);
         }
         if aoa_transport.aoa().check_available() {
             match aoa_transport
@@ -929,9 +944,12 @@ impl FleetManager {
                     .await;
                     discovered += 1;
                 }
-                Err(PocketBridgeError::AuthRequired(msg))
-                | Err(PocketBridgeError::AuthenticationFailed(msg)) => {
-                    warn!("AOA worker discovered but requires/failed auth: {msg}");
+                Err(e @ PocketBridgeError::AuthRequired(_))
+                | Err(e @ PocketBridgeError::AuthenticationFailed(_)) => {
+                    warn!("AOA worker discovered but requires/failed auth: {e}");
+                    if auth_error.is_none() {
+                        auth_error = Some(e);
+                    }
                 }
                 Err(e) => {
                     debug!("AOA worker probe skipped: {e}");
@@ -946,7 +964,11 @@ impl FleetManager {
                 lan_candidates.push((dev.host, dev.port));
             }
         }
-        if let Ok(store) = PairedDevicesStore::load_default() {
+        let store_res = match &self.paired_store_path {
+            Some(path) => PairedDevicesStore::load(path),
+            None => PairedDevicesStore::load_default(),
+        };
+        if let Ok(store) = store_res {
             for rec in store.list_workers() {
                 if let Some(ref host) = rec.host_hint {
                     let port = rec.port_hint.unwrap_or(self.base_port);
@@ -963,6 +985,9 @@ impl FleetManager {
                 .with_lan_host(&host, port);
             if let Some(ref code) = self.pairing_code {
                 lan_transport = lan_transport.with_pairing_code(code);
+            }
+            if let Some(ref store_path) = self.paired_store_path {
+                lan_transport = lan_transport.with_paired_store_path(store_path);
             }
             match lan_transport
                 .connect_multiplexed(
@@ -990,13 +1015,22 @@ impl FleetManager {
                     .await;
                     discovered += 1;
                 }
-                Err(PocketBridgeError::AuthRequired(msg))
-                | Err(PocketBridgeError::AuthenticationFailed(msg)) => {
-                    warn!("LAN worker at {host}:{port} requires/failed auth: {msg}");
+                Err(e @ PocketBridgeError::AuthRequired(_))
+                | Err(e @ PocketBridgeError::AuthenticationFailed(_)) => {
+                    warn!("LAN worker at {host}:{port} requires/failed auth: {e}");
+                    if auth_error.is_none() {
+                        auth_error = Some(e);
+                    }
                 }
                 Err(e) => {
                     debug!("LAN candidate {host}:{port} unreachable: {e}");
                 }
+            }
+        }
+
+        if discovered == 0 {
+            if let Some(err) = auth_error {
+                return Err(err);
             }
         }
 
@@ -1274,5 +1308,62 @@ mod tests {
             .allocate_free_port_excluding(9876, &HashSet::new())
             .expect("allocates port");
         assert!(port >= 9876);
+    }
+
+    #[tokio::test]
+    async fn test_discover_and_setup_propagates_auth_error_without_adb_fallback() {
+        use crate::auth::WorkerAuthState;
+        use tokio::net::TcpListener;
+
+        // Case 1: Worker requires pairing (no pairing code supplied) -> AuthRequired, never ADB fallback
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut st = WorkerAuthState::new("w-fleet-auth").with_code("654321");
+                let _ = st
+                    .authenticate_stream(&mut sock, "MockPhone", "1.0.0")
+                    .await;
+            }
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let store_path = temp.path().join("paired_devices.json");
+        let mut store = PairedDevicesStore::load(&store_path).unwrap();
+        // Record a LAN hint for an unauthenticated/different worker_id so FleetManager probes 127.0.0.1:port
+        store
+            .upsert_worker(
+                "other-worker",
+                [1u8; 32],
+                Some("127.0.0.1".into()),
+                Some(port),
+                Some("MockPhone".into()),
+            )
+            .unwrap();
+
+        let mut fleet = FleetManager::new(port)
+            .with_adb_fallback(true)
+            .with_paired_store_path(&store_path);
+        let err = fleet.discover_and_setup().await.unwrap_err();
+        assert!(
+            matches!(err, PocketBridgeError::AuthRequired(_)),
+            "Expected AuthRequired (no silent ADB fallback), got: {err:?}"
+        );
+
+        // Case 2: Wrong pairing code supplied -> AuthenticationFailed, never ADB fallback
+        let mut fleet_bad = FleetManager::new(port)
+            .with_adb_fallback(true)
+            .with_pairing_code("000000")
+            .with_paired_store_path(&store_path);
+        let err2 = fleet_bad.discover_and_setup().await.unwrap_err();
+        assert!(
+            matches!(err2, PocketBridgeError::AuthenticationFailed(_)),
+            "Expected AuthenticationFailed (no silent ADB fallback), got: {err2:?}"
+        );
+
+        srv.abort();
     }
 }

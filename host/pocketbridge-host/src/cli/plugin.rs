@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use pocketbridge_core::{
-    collect_host_profile, find_catalog_plugin, DeviceProfile, PluginManager, ADAPTER_ID,
-    DEFAULT_PORT,
+    collect_host_profile, find_catalog_plugin, DeviceProfile, PluginManager, PocketBridgeError,
+    ADAPTER_ID, DEFAULT_PORT,
 };
 
 #[derive(Subcommand, Debug)]
@@ -94,18 +94,23 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
                 vec![manifest]
             };
 
+            let pair_code = std::env::var("POCKETBRIDGE_PAIR_CODE")
+                .ok()
+                .filter(|s| !s.trim().is_empty());
+
             // 1. Host profile
             let host_profile = collect_host_profile()
                 .await
                 .context("Failed to collect host hardware profile")?;
             let host_ram_mb = host_profile.ram_total_bytes / (1024 * 1024);
 
-            // 2. Query worker profile over authenticated zero-ADB UnifiedTransport if connected
-            let worker_profile: Option<DeviceProfile> =
-                match crate::cli::connect::probe_worker_session(port).await {
-                    Ok((_, _, _, prof, _)) => Some(prof),
-                    Err(_) => None,
-                };
+            // 2. Probe worker session once over authenticated zero-ADB UnifiedTransport (honoring --port & POCKETBRIDGE_PAIR_CODE)
+            let mut worker_session = crate::cli::connect::probe_worker_session(port).await.ok();
+            let worker_profile: Option<DeviceProfile> = worker_session
+                .as_ref()
+                .map(|(_, _, _, prof, _)| prof.clone());
+
+            let mut installed_manifests = Vec::with_capacity(plugins_to_install.len());
 
             for manifest in plugins_to_install {
                 println!("\nInstalling Plugin: '{}' ({})", manifest.id, manifest.name);
@@ -142,21 +147,71 @@ pub async fn execute(cmd: PluginCommands) -> Result<()> {
                     manager.plugin_dir_for(&installed_manifest.id)?.display()
                 );
 
-                // 5. Worker sync over authenticated transport (no adb run-as)
-                let sync_note = manager.sync_to_worker(&installed_manifest, None).await?;
-                println!(">> [Sync] {}", sync_note);
+                installed_manifests.push(installed_manifest);
+            }
 
-                println!(
-                    "--------------------------------------------------------------------------"
-                );
-                println!(
-                    "Plugin '{}' (v{}) successfully installed!",
-                    installed_manifest.name, installed_manifest.version
-                );
-                println!(
-                    "Adapter '{}' is now active. Run: pocketbridge run -a {}",
-                    installed_manifest.adapter_id, installed_manifest.adapter_id
-                );
+            // 5. Sync all installed plugins over the single authenticated TransportStream (or honor --port)
+            if let Some((ref mut stream, ref auth_info, kind, _, _)) = worker_session {
+                let acks = manager
+                    .sync_many_to_worker_over_stream(stream, &installed_manifests)
+                    .await
+                    .context("Failed to sync plugin(s) over authenticated worker stream")?;
+                for (installed_manifest, ack) in installed_manifests.iter().zip(acks.iter()) {
+                    println!(
+                        ">> [Sync] Synced '{}' to worker '{}' via {} (success={})",
+                        ack.plugin_id, auth_info.worker_id, kind, ack.success
+                    );
+                    println!(
+                        "--------------------------------------------------------------------------"
+                    );
+                    println!(
+                        "Plugin '{}' (v{}) successfully installed!",
+                        installed_manifest.name, installed_manifest.version
+                    );
+                    println!(
+                        "Adapter '{}' is now active. Run: pocketbridge run -a {}",
+                        installed_manifest.adapter_id, installed_manifest.adapter_id
+                    );
+                }
+            } else {
+                for installed_manifest in &installed_manifests {
+                    let sync_note = match manager
+                        .sync_to_worker_with_target(
+                            installed_manifest,
+                            port,
+                            None,
+                            pair_code.as_deref(),
+                            None,
+                        )
+                        .await
+                    {
+                        Ok(ack) => format!(
+                            "Synced '{}' (success={}) to worker over authenticated transport (port {})",
+                            ack.plugin_id, ack.success, port
+                        ),
+                        Err(e @ PocketBridgeError::AuthRequired(_))
+                        | Err(e @ PocketBridgeError::AuthenticationFailed(_))
+                        | Err(e @ PocketBridgeError::PluginError(_)) => {
+                            return Err(e.into());
+                        }
+                        Err(_) => {
+                            "Installed locally on host (worker sync queued when phone connects)"
+                                .to_string()
+                        }
+                    };
+                    println!(">> [Sync] {}", sync_note);
+                    println!(
+                        "--------------------------------------------------------------------------"
+                    );
+                    println!(
+                        "Plugin '{}' (v{}) successfully installed!",
+                        installed_manifest.name, installed_manifest.version
+                    );
+                    println!(
+                        "Adapter '{}' is now active. Run: pocketbridge run -a {}",
+                        installed_manifest.adapter_id, installed_manifest.adapter_id
+                    );
+                }
             }
         }
 

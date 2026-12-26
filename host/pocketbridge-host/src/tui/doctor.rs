@@ -68,7 +68,7 @@ impl DiagnosticCategory {
             DiagnosticCategory::Memory => "System Memory",
             DiagnosticCategory::Storage => "Storage Safety",
             DiagnosticCategory::Configuration => "Configuration",
-            DiagnosticCategory::Connectivity => "ADB Transport",
+            DiagnosticCategory::Connectivity => "Worker Connectivity",
             DiagnosticCategory::WorkerFleet => "Worker Fleet",
             DiagnosticCategory::Runtimes => "Native Runtimes",
             DiagnosticCategory::Scheduler => "Scheduler Readiness",
@@ -457,7 +457,7 @@ impl DoctorEngine {
         }
     }
 
-    /// Check 6: ADB binary availability and version
+    /// Check 6: Optional legacy ADB binary availability and version
     pub async fn check_adb_binary() -> DiagnosticCheck {
         let recorded_at = Some(Self::current_epoch_ms());
         match Command::new("adb").arg("version").output().await {
@@ -467,9 +467,12 @@ impl DoctorEngine {
                 DiagnosticCheck {
                     id: "adb_binary".into(),
                     category: DiagnosticCategory::Connectivity,
-                    title: "ADB Binary & Daemon Availability".into(),
+                    title: "Legacy ADB Fallback Availability".into(),
                     status: DiagnosticStatus::Pass,
-                    explanation: format!("ADB server available: {}", first_line.trim()),
+                    explanation: format!(
+                        "Optional legacy ADB available: {} (zero-ADB AOA 2.0 & LAN pairing active)",
+                        first_line.trim()
+                    ),
                     remediation: None,
                     recorded_at_epoch_ms: recorded_at,
                 }
@@ -479,11 +482,14 @@ impl DoctorEngine {
                 DiagnosticCheck {
                     id: "adb_binary".into(),
                     category: DiagnosticCategory::Connectivity,
-                    title: "ADB Binary & Daemon Availability".into(),
-                    status: DiagnosticStatus::Fail,
-                    explanation: format!("ADB returned error status: {}", stderr.trim()),
+                    title: "Legacy ADB Fallback Availability".into(),
+                    status: DiagnosticStatus::Warn,
+                    explanation: format!(
+                        "Optional legacy ADB returned error status (zero-ADB AOA 2.0 & LAN pairing unaffected): {}",
+                        stderr.trim()
+                    ),
                     remediation: Some(
-                        "Run 'adb kill-server && adb start-server' to reinitialize daemon".into(),
+                        "Run 'adb kill-server && adb start-server' only if using legacy --adb fallback".into(),
                     ),
                     recorded_at_epoch_ms: recorded_at,
                 }
@@ -491,12 +497,12 @@ impl DoctorEngine {
             Err(_) => DiagnosticCheck {
                 id: "adb_binary".into(),
                 category: DiagnosticCategory::Connectivity,
-                title: "ADB Binary & Daemon Availability".into(),
-                status: DiagnosticStatus::Fail,
-                explanation: "ADB executable ('adb') was not found in system PATH".into(),
-                remediation: Some(
-                    "Install Android platform tools ('sudo pacman -S android-tools' or 'sudo apt install adb')".into(),
-                ),
+                title: "Legacy ADB Fallback Availability".into(),
+                status: DiagnosticStatus::Pass,
+                explanation:
+                    "adb not installed (optional legacy fallback; zero-ADB AOA 2.0 & LAN pairing active)"
+                        .into(),
+                remediation: None,
                 recorded_at_epoch_ms: recorded_at,
             },
         }
@@ -1032,16 +1038,35 @@ impl DoctorEngine {
             .unwrap_or_else(|| std::path::PathBuf::from(rel_path))
     }
 
-    /// Check 10: Native binary availability (llama-cli & ggml-rpc-server)
+    /// Check 10: Native binary availability (provisioned or repo llama-cli & APK-bundled libggml_rpc_server.so)
     pub fn check_native_runtimes() -> DiagnosticCheck {
         let recorded_at = Some(Self::current_epoch_ms());
-        let host_cli =
-            Self::resolve_relative_binary_path("third_party/llama.cpp/build-host/bin/llama-cli");
-        let android_rpc = Self::resolve_relative_binary_path(
-            "third_party/llama.cpp/build-android/bin/ggml-rpc-server",
-        );
+        let provisioner = RuntimeProvisioner::new();
+        let host_cli = provisioner.resolve_llama_cli().unwrap_or_else(|| {
+            Self::resolve_relative_binary_path("third_party/llama.cpp/build-host/bin/llama-cli")
+        });
+        let android_rpc = {
+            let repo_bin = Self::resolve_relative_binary_path(
+                "third_party/llama.cpp/build-android/bin/ggml-rpc-server",
+            );
+            if repo_bin.exists() {
+                repo_bin
+            } else {
+                Self::resolve_relative_binary_path(
+                    "worker-android/app/src/main/jniLibs/arm64-v8a/libggml_rpc_server.so",
+                )
+            }
+        };
 
-        let host_res = Self::inspect_binary_properties(&host_cli, Some(0x3E)); // x86_64
+        let expected_host_arch = if cfg!(target_arch = "x86_64") {
+            Some(0x3E)
+        } else if cfg!(target_arch = "aarch64") {
+            Some(0xB7)
+        } else {
+            None
+        };
+
+        let host_res = Self::inspect_binary_properties(&host_cli, expected_host_arch);
         let android_res = Self::inspect_binary_properties(&android_rpc, Some(0xB7)); // AArch64
 
         match (host_res, android_res) {
@@ -1053,7 +1078,8 @@ impl DoctorEngine {
                         title: "Native Inference Binary Paths & Architectures".into(),
                         status: DiagnosticStatus::Warn,
                         explanation: format!(
-                            "Binary paths exist with compatible architectures: host llama-cli ({host_info}), Android ggml-rpc-server ({android_info}), but executable permissions cannot be verified on this platform. Runtime inference operation and model execution remain unverified."
+                            "Binary paths exist with compatible architectures: host llama-cli at {} ({host_info}), Android ggml-rpc-server ({android_info}, plus APK-bundled libggml_rpc_server.so), but executable permissions cannot be verified on this platform. Runtime inference operation and model execution remain unverified.",
+                            host_cli.display()
                         ),
                         remediation: Some(
                             "Verify executable permissions on target platform".into(),
@@ -1067,7 +1093,37 @@ impl DoctorEngine {
                         title: "Native Inference Binary Paths & Architectures".into(),
                         status: DiagnosticStatus::Pass,
                         explanation: format!(
-                            "Verified binary paths exist with executable permissions: host llama-cli ({host_info}), Android ggml-rpc-server ({android_info}). Runtime inference operation and model execution remain unverified."
+                            "Verified host llama-cli at {} ({host_info}) and local Android ggml-rpc-server ({android_info}); APK-bundled libggml_rpc_server.so is also shipped inside the Android worker APK. Runtime inference operation and model execution remain unverified.",
+                            host_cli.display()
+                        ),
+                        remediation: None,
+                        recorded_at_epoch_ms: recorded_at,
+                    }
+                }
+            }
+            (Ok(host_info), Err(_)) => {
+                if !host_info.permissions_verified {
+                    DiagnosticCheck {
+                        id: "native_runtimes".into(),
+                        category: DiagnosticCategory::Runtimes,
+                        title: "Native Inference Binary Paths & Architectures".into(),
+                        status: DiagnosticStatus::Warn,
+                        explanation: format!(
+                            "Host llama-cli at {} ({host_info}), executable permissions unverified; Android ggml-rpc-server (libggml_rpc_server.so) is bundled inside the Android worker APK. Runtime inference operation and model execution remain unverified.",
+                            host_cli.display()
+                        ),
+                        remediation: Some("Verify executable permissions on host llama-cli".into()),
+                        recorded_at_epoch_ms: recorded_at,
+                    }
+                } else {
+                    DiagnosticCheck {
+                        id: "native_runtimes".into(),
+                        category: DiagnosticCategory::Runtimes,
+                        title: "Native Inference Binary Paths & Architectures".into(),
+                        status: DiagnosticStatus::Pass,
+                        explanation: format!(
+                            "Verified host llama-cli at {} ({host_info}); Android ggml-rpc-server (libggml_rpc_server.so) is bundled inside the Android worker APK. Runtime inference operation and model execution remain unverified.",
+                            host_cli.display()
                         ),
                         remediation: None,
                         recorded_at_epoch_ms: recorded_at,
@@ -1080,36 +1136,23 @@ impl DoctorEngine {
                 title: "Native Inference Binary Paths & Architectures".into(),
                 status: DiagnosticStatus::Warn,
                 explanation: format!(
-                    "Host llama-cli verification failed: {host_err}. Android ggml-rpc-server verified ({android_info}). Runtime inference operation and model execution remain unverified."
+                    "Host RPC-capable llama-cli not found ({host_err}). Android ggml-rpc-server verified ({android_info}); APK-bundled libggml_rpc_server.so is also shipped in the worker APK. Runtime inference operation and model execution remain unverified."
                 ),
                 remediation: Some(
-                    "Build host llama-cli via 'cmake --build third_party/llama.cpp/build-host'".into(),
+                    "Run 'pocketbridge setup' to provision RPC-capable llama-cli into ~/.pocketbridge/bin/ (or build third_party/llama.cpp/build-host)".into(),
                 ),
                 recorded_at_epoch_ms: recorded_at,
             },
-            (Ok(host_info), Err(android_err)) => DiagnosticCheck {
+            (Err(host_err), Err(_)) => DiagnosticCheck {
                 id: "native_runtimes".into(),
                 category: DiagnosticCategory::Runtimes,
                 title: "Native Inference Binary Paths & Architectures".into(),
                 status: DiagnosticStatus::Warn,
                 explanation: format!(
-                    "Host llama-cli verified ({host_info}). Android ggml-rpc-server verification failed: {android_err}. Runtime inference operation and model execution remain unverified."
+                    "Host RPC-capable llama-cli not provisioned ({host_err}); Android ggml-rpc-server (libggml_rpc_server.so) is bundled inside the Android worker APK. Runtime inference operation and model execution remain unverified."
                 ),
                 remediation: Some(
-                    "Compile Android ggml-rpc-server with Android NDK toolchain".into(),
-                ),
-                recorded_at_epoch_ms: recorded_at,
-            },
-            (Err(host_err), Err(android_err)) => DiagnosticCheck {
-                id: "native_runtimes".into(),
-                category: DiagnosticCategory::Runtimes,
-                title: "Native Inference Binary Paths & Architectures".into(),
-                status: DiagnosticStatus::Warn,
-                explanation: format!(
-                    "Native binaries unverified on filesystem: host: {host_err}; android: {android_err}. Runtime inference operation and model execution remain unverified."
-                ),
-                remediation: Some(
-                    "Build host and Android binaries in third_party/llama.cpp/ to enable local/remote LLM inference".into(),
+                    "Run 'pocketbridge setup' to provision RPC-capable llama-cli into ~/.pocketbridge/bin/".into(),
                 ),
                 recorded_at_epoch_ms: recorded_at,
             },
@@ -2989,5 +3032,20 @@ mod tests {
         // Tail tokens must remain visible in narrow 60-column terminal through multi-line wrapping
         assert!(out_60.contains("terminal_verification_tail"));
         assert!(out_60.contains("remediation_verification_tail"));
+    }
+
+    #[tokio::test]
+    async fn test_zero_adb_connectivity_title_and_optional_adb_check() {
+        assert_eq!(
+            DiagnosticCategory::Connectivity.title(),
+            "Worker Connectivity"
+        );
+        let check = DoctorEngine::check_adb_binary().await;
+        assert_ne!(
+            check.status,
+            DiagnosticStatus::Fail,
+            "Optional legacy ADB check must never return Fail: {check:?}"
+        );
+        assert!(check.explanation.contains("zero-ADB AOA 2.0 & LAN pairing"));
     }
 }

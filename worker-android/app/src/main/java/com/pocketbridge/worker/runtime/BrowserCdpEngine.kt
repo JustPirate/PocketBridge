@@ -203,14 +203,41 @@ object BrowserCdpEngine {
         val tStart = System.currentTimeMillis()
         onProgress(0.2f)
 
-        val tabCount = (params.tabs ?: params.activeTabs).coerceIn(1, 32)
+        val tabsEl = params.tabs
+        val fallbackTabs = if (params.totalTabs > 0) params.totalTabs else params.activeTabs
+        val requestedTabs = when {
+            tabsEl == null || tabsEl.isJsonNull -> fallbackTabs
+            tabsEl.isJsonArray -> {
+                val arrSize = tabsEl.asJsonArray.size()
+                if (arrSize > 0) arrSize else fallbackTabs
+            }
+            tabsEl.isJsonPrimitive && tabsEl.asJsonPrimitive.isNumber -> {
+                val num = runCatching { tabsEl.asInt }.getOrDefault(0)
+                if (num > 0) num else fallbackTabs
+            }
+            else -> fallbackTabs
+        }
+        val tabCount = requestedTabs.coerceIn(1, 32)
         var lastOutput = WebRenderOutput("", "", "", "dom_parser")
         val md = MessageDigest.getInstance("SHA-256")
         var totalDomLen = 0L
 
         for (t in 0 until tabCount) {
+            val tabUrl = if (tabsEl != null && tabsEl.isJsonArray && t < tabsEl.asJsonArray.size()) {
+                val item = tabsEl.asJsonArray.get(t)
+                if (item != null && item.isJsonObject) {
+                    item.asJsonObject.get("url")
+                        ?.takeIf { it.isJsonPrimitive && !it.isJsonNull }
+                        ?.asString
+                        ?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
             val rendered = backend.render(
-                url = params.url,
+                url = tabUrl ?: params.url,
                 html = params.html,
                 jsEval = params.jsEval,
                 width = params.width,

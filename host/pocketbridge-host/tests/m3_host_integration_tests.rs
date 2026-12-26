@@ -736,3 +736,316 @@ fn test_m3_sync_rendering_toggle_pair_modal_and_all_7_plugins_in_tui() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_m3_render_dispatcher_rejects_unauthenticated_worker() {
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+
+    // 1. Worker requires pairing code "111222"; dispatcher uses wrong pairing code "999000"
+    let (worker_port, worker_stop) =
+        spawn_authenticated_mock_render_worker("mock-render-unauth", "111222", false).await;
+
+    let sock_path = tmp_dir.path().join("render_unauth.sock");
+    let out_path = tmp_dir.path().join("unauth_never.rgba");
+    let opts = RenderDispatchOptions {
+        worker_port,
+        lan_host: Some(("127.0.0.1".to_string(), worker_port)),
+        pairing_code: Some("999000".to_string()),
+        require_auth: true,
+        adb_fallback: false,
+    };
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mgr = spawn_render_dispatcher(Some(sock_path.clone()), opts, cmd_rx, event_tx);
+    cmd_tx.send(RenderDispatcherCommand::Start).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(3), event_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let job = RenderJob {
+        job_id: "m3-unauth-reject-01".to_string(),
+        backend: RendererBackend::Blender,
+        scene_path: "/scenes/cube.blend".to_string(),
+        output_path: out_path.to_string_lossy().to_string(),
+        output_format: "rgba".to_string(),
+        width: 4,
+        height: 4,
+        start_frame: 1,
+        end_frame: 1,
+        tile_width: Some(2),
+        tile_height: Some(2),
+        pixel_format: PixelFormat::Rgba8,
+        extra_args: Vec::new(),
+    };
+
+    let stream = UnixStream::connect(&sock_path).await.unwrap();
+    let (reader, mut writer) = stream.into_split();
+    writer
+        .write_all(format!("{}\n", serde_json::to_string(&job).unwrap()).as_bytes())
+        .await
+        .unwrap();
+    writer.flush().await.unwrap();
+
+    let mut lines = BufReader::new(reader).lines();
+    let mut terminal = None;
+    while let Ok(Ok(Some(line))) =
+        tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await
+    {
+        let ev: RenderDispatcherEvent = serde_json::from_str(&line).unwrap();
+        if matches!(
+            ev,
+            RenderDispatcherEvent::JobCompleted { .. } | RenderDispatcherEvent::JobFailed { .. }
+        ) {
+            terminal = Some(ev);
+            break;
+        }
+    }
+    assert!(
+        matches!(terminal, Some(RenderDispatcherEvent::JobFailed { .. })),
+        "RenderDispatcherManager must emit JobFailed for unauthenticated worker, got: {terminal:?}"
+    );
+    assert!(
+        !out_path.exists(),
+        "Output file must not be created when worker auth fails"
+    );
+
+    cmd_tx.send(RenderDispatcherCommand::Stop).unwrap();
+    drop(cmd_tx);
+    let _ = mgr.await;
+    let _ = worker_stop.send(());
+
+    // 2. Even if require_auth=false, worker returning JOB_ERROR(UNAUTHENTICATED) on SubmitJob must fail
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let reject_port = listener.local_addr().unwrap().port();
+    let (r_stop_tx, mut r_stop_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut r_stop_rx => break,
+                res = listener.accept() => {
+                    let Ok((mut s, _)) = res else { break };
+                    tokio::spawn(async move {
+                        if let Ok(hello_env) = read_envelope(&mut s).await {
+                            if hello_env.kind == MessageKind::Hello {
+                                let reply = Envelope::hello(
+                                    "mock-unauth-enforcer",
+                                    "1.0.0",
+                                    pocketbridge_core::AgentRole::Worker,
+                                );
+                                let _ = write_envelope(&mut s, &reply).await;
+                            }
+                        }
+                        if let Ok(job_env) = read_envelope(&mut s).await {
+                            if job_env.kind == MessageKind::SubmitJob {
+                                let req: SubmitJobPayload = serde_json::from_value(job_env.payload).unwrap();
+                                let err = Envelope::job_error(
+                                    req.job_id,
+                                    "UNAUTHENTICATED",
+                                    "Session must authenticate before submitting render jobs",
+                                );
+                                let _ = write_envelope(&mut s, &err).await;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    });
+
+    let out_path_2 = tmp_dir.path().join("unauth_never_2.rgba");
+    let opts_2 = RenderDispatchOptions {
+        worker_port: reject_port,
+        lan_host: Some(("127.0.0.1".to_string(), reject_port)),
+        pairing_code: None,
+        require_auth: false,
+        adb_fallback: false,
+    };
+    let (ev_tx2, _ev_rx2) = tokio::sync::mpsc::unbounded_channel();
+    let res_2 = pocketbridge_host::tui::rendering::dispatch_render_job(
+        RenderJob {
+            job_id: "m3-unauth-reject-02".to_string(),
+            output_path: out_path_2.to_string_lossy().to_string(),
+            ..job
+        },
+        &opts_2,
+        &ev_tx2,
+        None,
+    )
+    .await;
+    assert!(
+        res_2.is_err(),
+        "JOB_ERROR(UNAUTHENTICATED) must be rejected"
+    );
+    assert!(!out_path_2.exists());
+    let _ = r_stop_tx.send(());
+}
+
+#[tokio::test]
+async fn test_m3_render_dispatcher_multi_frame_partition_dispatch_and_live_options() {
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let sock_path = tmp_dir.path().join("render_multiframe.sock");
+    let out_path = tmp_dir.path().join("multiframe_out.bin");
+
+    // Mock authenticated worker that returns deterministic per-partition frame payloads
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let worker_port = listener.local_addr().unwrap().port();
+    let (worker_stop, mut stop_rx) = oneshot::channel::<()>();
+
+    tokio::spawn(async move {
+        let mut auth_state = WorkerAuthState::new("mock-frame-worker").with_code("314159");
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                res = listener.accept() => {
+                    let Ok((mut stream, _)) = res else { break };
+                    if auth_state
+                        .authenticate_stream(&mut stream, "FrameWorker", "1.0.0")
+                        .await
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    while let Ok(env) = read_envelope(&mut stream).await {
+                        if env.kind != MessageKind::SubmitJob {
+                            continue;
+                        }
+                        let req: SubmitJobPayload = serde_json::from_value(env.payload).unwrap();
+                        let _ = write_envelope(&mut stream, &Envelope::job_accepted(&req.job_id, "a1", 1)).await;
+
+                        let sf = req.input_parameters.get("start_frame").and_then(|v| v.as_u64()).unwrap_or(1) as u8;
+                        let fc = req.input_parameters.get("frame_count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+                        // 32 bytes per frame
+                        let bytes = vec![sf; fc * 32];
+                        let sha = format!("{:x}", Sha256::digest(&bytes));
+
+                        let _ = write_envelope(
+                            &mut stream,
+                            &Envelope::result_chunk(ResultChunkPayload {
+                                job_id: req.job_id.clone(),
+                                chunk_index: 0,
+                                total_chunks: 1,
+                                data_base64: base64_encode(&bytes),
+                                sha256: Some(sha.clone()),
+                            }),
+                        ).await;
+
+                        let _ = write_envelope(
+                            &mut stream,
+                            &Envelope::result_manifest(ResultManifestPayload {
+                                job_id: req.job_id,
+                                adapter_id: req.adapter_id,
+                                status: "succeeded".into(),
+                                output_size_bytes: bytes.len(),
+                                output_sha256: sha,
+                                compute_duration_ms: 4,
+                                records_processed: fc as u64,
+                                metadata: serde_json::json!({"mode": "frames", "start_frame": sf}),
+                            }),
+                        ).await;
+                    }
+                }
+            }
+        }
+    });
+
+    // Start dispatcher with stale initial options, then update via SharedRenderOptions RwLock
+    let shared_opts = Arc::new(tokio::sync::RwLock::new(RenderDispatchOptions {
+        worker_port: 1,
+        lan_host: None,
+        pairing_code: None,
+        require_auth: true,
+        adb_fallback: false,
+    }));
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mgr = pocketbridge_host::tui::rendering::spawn_render_dispatcher_shared(
+        Some(sock_path.clone()),
+        Arc::clone(&shared_opts),
+        None,
+        None,
+        cmd_rx,
+        ev_tx,
+    );
+    cmd_tx.send(RenderDispatcherCommand::Start).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(3), ev_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Update shared_opts dynamically (simulating handle_pair_submit / Settings port change)
+    {
+        let mut w = shared_opts.write().await;
+        w.worker_port = worker_port;
+        w.lan_host = Some(("127.0.0.1".to_string(), worker_port));
+        w.pairing_code = Some("314159".to_string());
+    }
+
+    let job = RenderJob {
+        job_id: "m3-multiframe-01".to_string(),
+        backend: RendererBackend::Ffmpeg,
+        scene_path: "/scenes/anim.mp4".to_string(),
+        output_path: out_path.to_string_lossy().to_string(),
+        output_format: "raw".to_string(),
+        width: 16,
+        height: 16,
+        start_frame: 1,
+        end_frame: 8,
+        tile_width: None,
+        tile_height: None,
+        pixel_format: PixelFormat::Rgba8,
+        extra_args: Vec::new(),
+    };
+
+    let us = UnixStream::connect(&sock_path).await.unwrap();
+    let (ur, mut uw) = us.into_split();
+    uw.write_all(format!("{}\n", serde_json::to_string(&job).unwrap()).as_bytes())
+        .await
+        .unwrap();
+    uw.flush().await.unwrap();
+
+    let mut lines = BufReader::new(ur).lines();
+    let mut progress_count = 0usize;
+    let mut completed = None;
+    while let Ok(Ok(Some(line))) =
+        tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await
+    {
+        let ev: RenderDispatcherEvent = serde_json::from_str(&line).unwrap();
+        match ev {
+            RenderDispatcherEvent::SliceProgress { .. } => progress_count += 1,
+            RenderDispatcherEvent::JobCompleted {
+                slices,
+                bytes_written,
+                sha256,
+                ..
+            } => {
+                completed = Some((slices, bytes_written, sha256));
+                break;
+            }
+            RenderDispatcherEvent::JobFailed { error, .. } => {
+                panic!("Multi-frame partition dispatch failed: {error}");
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(progress_count, 4, "8 frames should partition into 4 slices");
+    let (slices, bytes_written, sha256) = completed.expect("Expected JobCompleted");
+    assert_eq!(slices, 4);
+    assert_eq!(bytes_written, 8 * 32);
+    let written = std::fs::read(&out_path).unwrap();
+    assert_eq!(written.len(), 8 * 32);
+    assert_eq!(format!("{:x}", Sha256::digest(&written)), sha256);
+    // Verify frame partitions concatenated in order: frames 1..=2 (1), 3..=4 (3), 5..=6 (5), 7..=8 (7)
+    assert_eq!(&written[0..64], &[1u8; 64]);
+    assert_eq!(&written[64..128], &[3u8; 64]);
+    assert_eq!(&written[128..192], &[5u8; 64]);
+    assert_eq!(&written[192..256], &[7u8; 64]);
+
+    cmd_tx.send(RenderDispatcherCommand::Stop).unwrap();
+    drop(cmd_tx);
+    let _ = mgr.await;
+    let _ = worker_stop.send(());
+}

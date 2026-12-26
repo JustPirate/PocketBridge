@@ -7,6 +7,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::catalog::{default_catalog, find_catalog_plugin, planned_catalog};
 use super::manifest::{CapabilityStatus, PluginManifest};
+use crate::auth::PairedDevicesStore;
 use crate::error::PocketBridgeError;
 use crate::profiler::DeviceProfile;
 use crate::protocol::{
@@ -358,12 +359,13 @@ impl PluginManager {
     }
 
     /// Sync an installed plugin over an authenticated `AsyncRead + AsyncWrite` stream using
-    /// `PLUGIN_SYNC_BEGIN` -> 64 KiB `PLUGIN_SYNC_CHUNK` -> `PLUGIN_SYNC_COMPLETE` -> `PLUGIN_SYNC_ACK`.
-    pub async fn sync_to_worker_over_stream<S>(
+    /// `PLUGIN_SYNC_BEGIN` -> 64 KiB `PLUGIN_SYNC_CHUNK` -> `PLUGIN_SYNC_COMPLETE` -> `PLUGIN_SYNC_ACK`,
+    /// returning the worker's `PluginSyncAckPayload`.
+    async fn sync_to_worker_over_stream_ack<S>(
         &self,
         manifest: &PluginManifest,
         stream: &mut S,
-    ) -> Result<String, PocketBridgeError>
+    ) -> Result<(PluginSyncAckPayload, usize, String), PocketBridgeError>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
@@ -382,7 +384,7 @@ impl PluginManager {
             payload_sha256: payload_sha256.clone(),
         });
         write_envelope(stream, &begin_env).await?;
-        expect_sync_ack(stream, &manifest.id).await?;
+        let _ = expect_sync_ack(stream, &manifest.id).await?;
 
         let mut offset = 0u64;
         for (chunk_idx, chunk) in payload_bytes.chunks(PLUGIN_SYNC_CHUNK_SIZE).enumerate() {
@@ -402,14 +404,49 @@ impl PluginManager {
             payload_sha256: payload_sha256.clone(),
         });
         write_envelope(stream, &complete_env).await?;
-        expect_sync_ack(stream, &manifest.id).await?;
+        let ack = expect_sync_ack(stream, &manifest.id).await?;
+
+        Ok((ack, payload_bytes.len(), payload_sha256))
+    }
+
+    /// Sync an installed plugin over an authenticated `AsyncRead + AsyncWrite` stream using
+    /// `PLUGIN_SYNC_BEGIN` -> 64 KiB `PLUGIN_SYNC_CHUNK` -> `PLUGIN_SYNC_COMPLETE` -> `PLUGIN_SYNC_ACK`.
+    pub async fn sync_to_worker_over_stream<S>(
+        &self,
+        manifest: &PluginManifest,
+        stream: &mut S,
+    ) -> Result<String, PocketBridgeError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let (_ack, len, sha) = self
+            .sync_to_worker_over_stream_ack(manifest, stream)
+            .await?;
 
         Ok(format!(
             "Synced '{}' ({} bytes, sha256={}) to worker over authenticated transport",
-            manifest.id,
-            payload_bytes.len(),
-            payload_sha256
+            manifest.id, len, sha
         ))
+    }
+
+    /// Sync multiple installed plugins sequentially over a single authenticated stream,
+    /// reusing the connection and returning each plugin's `PluginSyncAckPayload`.
+    pub async fn sync_many_to_worker_over_stream<S>(
+        &self,
+        stream: &mut S,
+        manifests: &[PluginManifest],
+    ) -> Result<Vec<PluginSyncAckPayload>, PocketBridgeError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let mut acks = Vec::with_capacity(manifests.len());
+        for manifest in manifests {
+            let (ack, _, _) = self
+                .sync_to_worker_over_stream_ack(manifest, stream)
+                .await?;
+            acks.push(ack);
+        }
+        Ok(acks)
     }
 
     /// Remove a plugin from a connected worker over an authenticated stream via `PLUGIN_REMOVE`.
@@ -423,16 +460,20 @@ impl PluginManager {
     {
         PluginManifest::validate_id(plugin_id)?;
         write_envelope(stream, &Envelope::plugin_remove(plugin_id)).await?;
-        expect_sync_ack(stream, plugin_id).await
+        let _ = expect_sync_ack(stream, plugin_id).await?;
+        Ok(())
     }
 
-    /// Sync an installed plugin to an Android worker over authenticated zero-ADB transport
-    /// (AOA USB or LAN TCP). Never uses `adb push` or `adb shell run-as`.
-    pub async fn sync_to_worker(
+    /// Sync an installed plugin to a specific worker target (honoring `transport_port`, optional
+    /// `lan_host`, `pair_code`, and `worker_id`) over authenticated zero-ADB transport.
+    pub async fn sync_to_worker_with_target(
         &self,
         manifest: &PluginManifest,
-        _device_serial: Option<&str>,
-    ) -> Result<String, PocketBridgeError> {
+        transport_port: u16,
+        lan_host: Option<&str>,
+        pair_code: Option<&str>,
+        worker_id: Option<&str>,
+    ) -> Result<PluginSyncAckPayload, PocketBridgeError> {
         manifest.validate()?;
         let plugin_dir = self.plugin_dir_for(&manifest.id)?;
         if !plugin_dir.exists() {
@@ -442,25 +483,74 @@ impl PluginManager {
             )));
         }
 
-        let transport =
-            UnifiedTransport::new(DEFAULT_PORT).with_preference(TransportPreference::AoaOrLan);
+        let mut transport = UnifiedTransport::new(transport_port);
+        if let Some(host) = lan_host.map(str::trim).filter(|h| !h.is_empty()) {
+            transport = transport
+                .with_lan_host(host, transport_port)
+                .with_preference(TransportPreference::LanOnly);
+        } else {
+            transport = transport.with_preference(TransportPreference::AoaOrLan);
+            if let Some(wid) = worker_id.map(str::trim).filter(|w| !w.is_empty()) {
+                if let Ok(store) = PairedDevicesStore::load_default() {
+                    if let Some(rec) = store.get_worker(wid) {
+                        if let Some(ref host_hint) = rec.host_hint {
+                            transport = transport.with_lan_host(host_hint, transport_port);
+                        }
+                    }
+                }
+            }
+        }
 
-        match transport
+        if let Some(code) = pair_code.map(str::trim).filter(|c| !c.is_empty()) {
+            transport = transport.with_pairing_code(code);
+        } else if let Ok(env_code) = std::env::var("POCKETBRIDGE_PAIR_CODE") {
+            let trimmed = env_code.trim();
+            if !trimmed.is_empty() {
+                transport = transport.with_pairing_code(trimmed);
+            }
+        }
+
+        let (mut stream, auth_info, _kind) = transport
             .connect_and_authenticate(
                 "pocketbridge-plugin-sync",
                 env!("CARGO_PKG_VERSION"),
                 AgentRole::Host,
             )
+            .await?;
+
+        if let Some(expected_wid) = worker_id.map(str::trim).filter(|w| !w.is_empty()) {
+            if auth_info.worker_id != expected_wid {
+                return Err(PocketBridgeError::PluginError(format!(
+                    "Connected to worker '{}', but expected worker '{}'",
+                    auth_info.worker_id, expected_wid
+                )));
+            }
+        }
+
+        let (ack, _, _) = self
+            .sync_to_worker_over_stream_ack(manifest, &mut stream)
+            .await?;
+        Ok(ack)
+    }
+
+    /// Sync an installed plugin to an Android worker over authenticated zero-ADB transport
+    /// (AOA USB or LAN TCP). Never uses `adb push` or `adb shell run-as`.
+    pub async fn sync_to_worker(
+        &self,
+        manifest: &PluginManifest,
+        device_serial: Option<&str>,
+    ) -> Result<String, PocketBridgeError> {
+        match self
+            .sync_to_worker_with_target(manifest, DEFAULT_PORT, None, None, device_serial)
             .await
         {
-            Ok((mut stream, _auth, kind)) => {
-                let note = self
-                    .sync_to_worker_over_stream(manifest, &mut stream)
-                    .await?;
-                Ok(format!("{note} via {kind}"))
-            }
+            Ok(ack) => Ok(format!(
+                "Synced '{}' (success={}) to worker over authenticated transport",
+                ack.plugin_id, ack.success
+            )),
             Err(e @ PocketBridgeError::AuthRequired(_))
-            | Err(e @ PocketBridgeError::AuthenticationFailed(_)) => Err(e),
+            | Err(e @ PocketBridgeError::AuthenticationFailed(_))
+            | Err(e @ PocketBridgeError::PluginError(_)) => Err(e),
             Err(_) => Ok(
                 "Installed locally on host (worker sync queued when phone connects)".to_string(),
             ),
@@ -468,7 +558,10 @@ impl PluginManager {
     }
 }
 
-async fn expect_sync_ack<S>(stream: &mut S, plugin_id: &str) -> Result<(), PocketBridgeError>
+async fn expect_sync_ack<S>(
+    stream: &mut S,
+    plugin_id: &str,
+) -> Result<PluginSyncAckPayload, PocketBridgeError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -476,7 +569,10 @@ where
     validate_sync_ack_envelope(env, plugin_id)
 }
 
-fn validate_sync_ack_envelope(env: Envelope, plugin_id: &str) -> Result<(), PocketBridgeError> {
+fn validate_sync_ack_envelope(
+    env: Envelope,
+    plugin_id: &str,
+) -> Result<PluginSyncAckPayload, PocketBridgeError> {
     match env.kind {
         MessageKind::PluginSyncAck => {
             let ack: PluginSyncAckPayload = serde_json::from_value(env.payload)?;
@@ -488,7 +584,7 @@ fn validate_sync_ack_envelope(env: Envelope, plugin_id: &str) -> Result<(), Pock
                         .unwrap_or_else(|| "unknown worker error".to_string())
                 )));
             }
-            Ok(())
+            Ok(ack)
         }
         MessageKind::JobError => {
             let err: JobErrorPayload = serde_json::from_value(env.payload)?;
@@ -501,5 +597,75 @@ fn validate_sync_ack_envelope(env: Envelope, plugin_id: &str) -> Result<(), Pock
             expected: "PLUGIN_SYNC_ACK".into(),
             got: format!("{other:?}"),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_sync_many_to_worker_over_stream_reuses_single_stream() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = PluginManager::new(tmp.path().join("plugins"));
+
+        let mut manifests = Vec::new();
+        for id in ["image-batch", "data-analytics"] {
+            let m = mgr.install_from_catalog(id, 16384, None).unwrap();
+            manifests.push(m);
+        }
+
+        let (mut client_stream, mut server_stream) = tokio::io::duplex(64 * 1024);
+        let srv = tokio::spawn(async move {
+            let mut synced_ids = Vec::new();
+            while let Ok(env) = read_envelope(&mut server_stream).await {
+                match env.kind {
+                    MessageKind::PluginSyncBegin => {
+                        let begin: PluginSyncBeginPayload =
+                            serde_json::from_value(env.payload).unwrap();
+                        write_envelope(
+                            &mut server_stream,
+                            &Envelope::plugin_sync_ack(PluginSyncAckPayload {
+                                plugin_id: begin.plugin_id,
+                                success: true,
+                                error: None,
+                            }),
+                        )
+                        .await
+                        .unwrap();
+                    }
+                    MessageKind::PluginSyncChunk => {}
+                    MessageKind::PluginSyncComplete => {
+                        let comp: PluginSyncCompletePayload =
+                            serde_json::from_value(env.payload).unwrap();
+                        synced_ids.push(comp.plugin_id.clone());
+                        write_envelope(
+                            &mut server_stream,
+                            &Envelope::plugin_sync_ack(PluginSyncAckPayload {
+                                plugin_id: comp.plugin_id,
+                                success: true,
+                                error: None,
+                            }),
+                        )
+                        .await
+                        .unwrap();
+                    }
+                    _ => break,
+                }
+            }
+            synced_ids
+        });
+
+        let acks = mgr
+            .sync_many_to_worker_over_stream(&mut client_stream, &manifests)
+            .await
+            .unwrap();
+        drop(client_stream);
+        let server_ids = srv.await.unwrap();
+
+        assert_eq!(acks.len(), 2);
+        assert_eq!(acks[0].plugin_id, "image-batch");
+        assert_eq!(acks[1].plugin_id, "data-analytics");
+        assert_eq!(server_ids, vec!["image-batch", "data-analytics"]);
     }
 }

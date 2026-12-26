@@ -585,28 +585,29 @@ where
     let client_nonce = generate_nonce_hex();
 
     // Decide whether to use explicit pairing_code or stored paired_token
-    let (auth_mode, proof_hex, expected_paired_token) = if let Some(code) = opts.pairing_code {
-        let k_pair = derive_pairing_key(code.trim());
-        let proof = compute_auth_proof(&k_pair, &challenge.nonce, &client_id, &worker_id);
-        let derived_token = derive_paired_token(
-            &k_pair,
-            &challenge.nonce,
-            &client_nonce,
-            &client_id,
-            &worker_id,
-        );
-        ("pairing_code".to_string(), proof, derived_token)
-    } else if let Some(record) = store.get_worker(&worker_id) {
-        let token = decode_token_hex(&record.paired_token_hex)?;
-        let proof = compute_auth_proof(&token, &challenge.nonce, &client_id, &worker_id);
-        ("paired_token".to_string(), proof, token)
-    } else {
-        return Err(PocketBridgeError::AuthRequired(format!(
-            "Worker '{}' requires pairing code (no stored paired_token found in {})",
-            worker_id,
-            store.path().display()
-        )));
-    };
+    let (auth_mode, proof_hex, expected_paired_token) =
+        if let Some(code) = opts.pairing_code.map(str::trim).filter(|c| !c.is_empty()) {
+            let k_pair = derive_pairing_key(code);
+            let proof = compute_auth_proof(&k_pair, &challenge.nonce, &client_id, &worker_id);
+            let derived_token = derive_paired_token(
+                &k_pair,
+                &challenge.nonce,
+                &client_nonce,
+                &client_id,
+                &worker_id,
+            );
+            ("pairing_code".to_string(), proof, derived_token)
+        } else if let Some(record) = store.get_worker(&worker_id) {
+            let token = decode_token_hex(&record.paired_token_hex)?;
+            let proof = compute_auth_proof(&token, &challenge.nonce, &client_id, &worker_id);
+            ("paired_token".to_string(), proof, token)
+        } else {
+            return Err(PocketBridgeError::AuthRequired(format!(
+                "Worker '{}' requires pairing code (no stored paired_token found in {})",
+                worker_id,
+                store.path().display()
+            )));
+        };
 
     let proof_env = Envelope::auth_proof(AuthProofPayload {
         client_id: client_id.clone(),
@@ -779,6 +780,12 @@ impl WorkerAuthState {
     {
         let hello_env = read_envelope(stream).await?;
         if hello_env.kind != MessageKind::Hello {
+            let err_env = Envelope::job_error(
+                "",
+                "UNAUTHENTICATED",
+                format!("Expected HELLO before {:?}", hello_env.kind),
+            );
+            let _ = write_envelope(stream, &err_env).await;
             return Err(PocketBridgeError::UnexpectedMessage {
                 expected: "HELLO".into(),
                 got: format!("{:?}", hello_env.kind),
@@ -886,6 +893,7 @@ impl WorkerAuthState {
                     let mut lock_secs = 0u64;
                     if self.failed_attempts >= self.max_attempts {
                         self.lockout_until = Some(Instant::now() + self.lockout_duration);
+                        self.failed_attempts = 0;
                         lock_secs = self.lockout_duration.as_secs();
                     }
                     let res = Envelope::auth_result(AuthResultPayload {
@@ -927,6 +935,7 @@ impl WorkerAuthState {
                         let mut lock_secs = 0u64;
                         if self.failed_attempts >= self.max_attempts {
                             self.lockout_until = Some(Instant::now() + self.lockout_duration);
+                            self.failed_attempts = 0;
                             lock_secs = self.lockout_duration.as_secs();
                         }
                         let res = Envelope::auth_result(AuthResultPayload {

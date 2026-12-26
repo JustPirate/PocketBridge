@@ -29,7 +29,7 @@ fn default_codec() -> String {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaFfmpegParams {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_path: Option<String>,
     #[serde(default = "default_width")]
     pub width: u32,
@@ -41,9 +41,9 @@ pub struct MediaFfmpegParams {
     pub codec: String,
     #[serde(default)]
     pub start_frame: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_frame: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<String>,
 }
 
@@ -84,7 +84,10 @@ impl MediaFfmpegParams {
     pub fn effective_frame_count(&self) -> u32 {
         if let Some(end) = self.end_frame {
             if end >= self.start_frame {
-                return (end - self.start_frame + 1).clamp(1, 3600);
+                return end
+                    .saturating_sub(self.start_frame)
+                    .saturating_add(1)
+                    .clamp(1, 3600);
             }
         }
         self.frame_count.clamp(1, 3600)
@@ -136,6 +139,14 @@ impl WorkloadAdapter for MediaFfmpegAdapter {
                 "frame_count ({}) must be in range 1..=3600",
                 parsed.frame_count
             )));
+        }
+        if let Some(end_frame) = parsed.end_frame {
+            if parsed.start_frame > end_frame {
+                return Err(PocketBridgeError::AdapterError(format!(
+                    "Invalid frame range: start_frame ({}) > end_frame ({})",
+                    parsed.start_frame, end_frame
+                )));
+            }
         }
         let _ = parsed.normalized_codec()?;
         Ok(())
