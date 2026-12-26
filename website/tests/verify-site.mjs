@@ -1384,8 +1384,57 @@ async function runDesktopVerification(browser, baseUrl) {
     logStep('Verified AudienceSwitcher (End Users <-> Developers)');
 
     // CapabilityShelves (#capabilities) + Screenshot 2
+    await page.mouse.move(0, 0);
     await scrollToSection(page, 'capabilities');
     await settleAnimations(page, 350);
+
+    const shelfAlignment = await page.evaluate(() => {
+      const blocks = Array.from(document.querySelectorAll('#capabilities .pb-shelf-block'));
+      return blocks.map((block, idx) => {
+        const header = block.querySelector('.pb-shelf-header');
+        const track = block.querySelector('.pb-shelf-track');
+        const cards = Array.from(block.querySelectorAll('.pb-cap-card-btn')).slice(0, 3);
+        if (!header || !track || cards.length < 3) {
+          return { idx, ok: false, reason: 'missing shelf structure' };
+        }
+        const hRect = header.getBoundingClientRect();
+        const firstRect = cards[0].getBoundingClientRect();
+        const thirdRect = cards[2].getBoundingClientRect();
+        const titleTops = cards.map((c) => Math.round(c.querySelector('.pb-cap-title').getBoundingClientRect().top));
+        const noteRects = cards.map((c) => {
+          const r = c.querySelector('.pb-cap-note-wrap').getBoundingClientRect();
+          return { top: Math.round(r.top), bottom: Math.round(r.bottom) };
+        });
+        const footerTops = cards.map((c) => Math.round(c.querySelector('.pb-cap-footer').getBoundingClientRect().top));
+        return {
+          idx,
+          ok: true,
+          leftDelta: Math.abs(firstRect.left - hRect.left),
+          rightDelta: Math.abs(thirdRect.right - hRect.right),
+          titleTopSpread: Math.max(...titleTops) - Math.min(...titleTops),
+          noteTopSpread: Math.max(...noteRects.map((n) => n.top)) - Math.min(...noteRects.map((n) => n.top)),
+          noteBottomSpread: Math.max(...noteRects.map((n) => n.bottom)) - Math.min(...noteRects.map((n) => n.bottom)),
+          footerTopSpread: Math.max(...footerTops) - Math.min(...footerTops),
+        };
+      });
+    });
+    assert(shelfAlignment.length === 2, `Expected 2 shelves in #capabilities, got ${shelfAlignment.length}`);
+    for (const s of shelfAlignment) {
+      assert(s.ok, `Shelf ${s.idx} alignment probe failed: ${s.reason}`);
+      assert(
+        s.leftDelta <= 2 && s.rightDelta <= 2,
+        `Shelf ${s.idx} outer edges misaligned with container header (leftDelta=${s.leftDelta}, rightDelta=${s.rightDelta})`,
+      );
+      assert(
+        s.titleTopSpread <= 2 &&
+          s.noteTopSpread <= 2 &&
+          s.noteBottomSpread <= 2 &&
+          s.footerTopSpread <= 2,
+        `Shelf ${s.idx} card internals misaligned: ${JSON.stringify(s)}`,
+      );
+    }
+    logStep('Verified CapabilityShelves container and card-internal alignment');
+
     await page.screenshot({ path: path.join(VERIFICATION_DIR, 'desktop-shelves.png'), fullPage: false });
     logStep('Captured desktop-shelves.png');
 

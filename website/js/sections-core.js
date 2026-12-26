@@ -146,14 +146,18 @@ export function mountCapabilityShelves({ audience = 'all', onInspectCapability }
     );
 
     const scrollTrack = (direction) => {
-      const step = Math.max(300, Math.round(cardWidthPx * 0.95));
+      const gap = parseFloat(window.getComputedStyle(trackEl).columnGap || window.getComputedStyle(trackEl).gap || '20') || 20;
+      const firstCard = trackEl.querySelector('.pb-shelf-item');
+      const cardStep = firstCard
+        ? Math.round(firstCard.getBoundingClientRect().width + gap)
+        : Math.max(280, Math.round(cardWidthPx * 0.95));
       trackEl.scrollBy({
-        left: direction * step,
+        left: direction * cardStep,
         behavior: prefersReducedMotion() ? 'auto' : 'smooth',
       });
     };
 
-    const headerContainer = createEl('div', { className: 'pb-container' }, [
+    const shelfContainer = createEl('div', { className: 'pb-container' }, [
       createEl('div', { className: 'pb-shelf-header' }, [
         createEl('h3', { className: 'pb-shelf-heading' }, [
           `${title} `,
@@ -185,11 +189,11 @@ export function mountCapabilityShelves({ audience = 'all', onInspectCapability }
           ),
         ]),
       ]),
+      trackEl,
     ]);
 
     return createEl('div', { className: 'pb-shelf-block' }, [
-      headerContainer,
-      trackEl,
+      shelfContainer,
     ]);
   }
 

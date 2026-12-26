@@ -203,18 +203,13 @@ pre,
 
 .pb-shelf-track {
   display: flex;
+  align-items: stretch;
   gap: 20px;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
-  scroll-padding-inline: max(
-    var(--pb-gutter),
-    calc((100% - var(--pb-container-max)) / 2 + var(--pb-gutter))
-  );
-  padding-block: 8px 18px;
-  padding-inline: max(
-    var(--pb-gutter),
-    calc((100% - var(--pb-container-max)) / 2 + var(--pb-gutter))
-  );
+  scroll-padding-inline: 8px;
+  margin-inline: -8px;
+  padding: 8px 8px 18px;
   scrollbar-width: none;
   min-width: 0;
 }
@@ -1339,6 +1334,7 @@ pre,
 }
 
 .pb-aud-steps {
+  margin-top: auto;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
@@ -1513,18 +1509,17 @@ pre,
   background: transparent;
   padding: 0;
   text-align: left;
-  width: min(var(--pb-cap-w, 390px), calc(100vw - (var(--pb-gutter) * 2) - 12px));
+  width: calc((100% - 40px) / 3);
   display: flex;
 }
 
 .pb-cap-surface {
   width: 100%;
-  min-height: 318px;
+  min-height: 332px;
   padding: 22px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 18px;
+  gap: 16px;
 }
 
 .pb-cap-top {
@@ -1563,6 +1558,7 @@ pre,
 }
 
 .pb-cap-body {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1572,7 +1568,7 @@ pre,
 .pb-cap-title {
   font-size: 1.25rem;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.22;
   letter-spacing: -0.025em;
   color: var(--pb-ink);
 }
@@ -1584,14 +1580,14 @@ pre,
 }
 
 .pb-cap-note-wrap {
-  margin-top: 6px;
-  padding: 10px 12px;
+  margin-top: auto;
+  padding: 11px 12px;
   border-radius: var(--pb-radius-sm);
   background: var(--pb-bg-tint);
   border: 1px solid var(--pb-hairline);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -1606,6 +1602,7 @@ pre,
 .pb-cap-note-text {
   font-size: 0.8125rem;
   line-height: 1.45;
+  min-height: calc(3 * 1.45em);
   color: var(--pb-ink-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -1641,6 +1638,22 @@ pre,
   font-weight: 600;
   color: var(--pb-accent);
   flex-shrink: 0;
+}
+
+@media (max-width: 1119px) {
+  .pb-cap-card-btn {
+    width: calc((100% - 20px) / 2);
+  }
+}
+
+@media (max-width: 640px) {
+  .pb-cap-card-btn {
+    width: 100%;
+  }
+
+  .pb-cap-note-text {
+    min-height: 0;
+  }
 }
 
 @media (max-width: 420px) {
