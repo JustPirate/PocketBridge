@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Test Plan Snapshot (October 22, 2026):** Hybrid fleet E2E test infrastructure doc preserved for traceability. For the full `v1.0.0` verification layers (including auth, AOA 2.0, LAN, gateway, render IPC, Android release lint/signing, and packaging), see [docs/TEST_PLAN.md](docs/TEST_PLAN.md). For current `v1.0.0` documentation, see [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [TODO.md](TODO.md).
+
+---
+
 # E2E Test Infrastructure: Three-Node Hybrid Fleet Execution
 
 ## Overview

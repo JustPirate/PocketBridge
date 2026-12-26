@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Research Snapshot (October 12, 2026):** Related-work survey preserved verbatim. Note that PocketBridge `v1.0.0` no longer depends on Termux or mandatory ADB — it ships a signed Android worker app with USB AOA 2.0, opt-in mDNS LAN pairing, mutual auth, and bundled `libggml_rpc_server.so`. For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # Research, Feasibility, and Related Work
 
 **Research snapshot date:** 12 October 2026. Links should be checked again before implementation because repositories and Android behavior change.

@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Request Log (October 2026):** Original development request preserved verbatim for provenance. All `v1.0.0` milestones (zero-ADB AOA 2.0 + LAN pairing, auth, gateway, render dispatcher, 7 plugins, signed APK, Linux packaging, CI) are now complete on `main`. For current `v1.0.0` documentation, see [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [TODO.md](TODO.md).
+
+---
+
 # Original User Request
 
 ## Initial Request — 2026-10-16T04:43:42Z

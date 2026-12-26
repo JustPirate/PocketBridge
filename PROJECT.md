@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Milestone Plan (October 2026):** Earlier three-node hybrid fleet & cockpit planning snapshot preserved for traceability. All planned milestones (including TUI redesign, Ollama gateway real streaming, and active Rendering Dispatcher) are now implemented in `v1.0.0`. For current `v1.0.0` documentation, see [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [TODO.md](TODO.md).
+
+---
+
 # Project: PocketBridge Three-Node Hybrid Fleet Execution System
 
 ## Architecture

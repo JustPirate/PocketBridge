@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Test Delivery Snapshot (October 22, 2026):** Three-node fleet E2E suite report preserved verbatim. For `v1.0.0` verification status (`765/765` Rust tests, `81/81` Android unit tests, `lintRelease`, signed APK, `dist/SHA256SUMS`), see [TODO.md](TODO.md) and [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
+
+---
+
 # TEST_READY: Three-Node Hybrid Fleet E2E Test Suite
 
 ## Executive Summary

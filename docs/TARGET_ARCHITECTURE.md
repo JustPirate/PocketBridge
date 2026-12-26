@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Target Spec (October 19, 2026 — Achieved in `v1.0.0`):** Earlier target architecture preserved for traceability. For the as-built `v1.0.0` architecture, see [ARCHITECTURE.md](ARCHITECTURE.md). For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # PocketBridge — Target Architecture Specification
 
 **Document Version:** 1.0.0  

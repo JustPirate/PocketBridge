@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical MVP Specification (October 12, 2026):** Original exploratory MVP spec preserved verbatim (companion copy of [PROJECT.md](PROJECT.md)). For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # Project Specification
 
 ## 1. Summary

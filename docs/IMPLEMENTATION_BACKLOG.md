@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Backlog Snapshot (October 30, 2026 — Superseded by `v1.0.0`):** Backlog items below are preserved for traceability; core readiness, security, zero-ADB transport, UI polish, plugins, CI, and packaging are complete in `v1.0.0`. Remaining release-publishing checks and optional post-1.0 items live in [TODO.md](../TODO.md). For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # PocketBridge — Prioritized Implementation Backlog
 
 **Document Version:** 1.2.0 (Post-Audit Finalized)  

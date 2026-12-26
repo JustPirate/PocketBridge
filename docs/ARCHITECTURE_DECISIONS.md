@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical ADR Archive (October 19, 2026):** Detailed historical ADRs preserved verbatim. For updated `v1.0.0` decisions (superseding ADB-only and documenting zero-ADB AOA 2.0/LAN, mutual HMAC-SHA256 auth, in-band RPC tunneling, real-streaming Ollama gateway, and Linux/APK packaging), see [DECISIONS.md](DECISIONS.md). For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # Architecture Decision Records (ADRs)
 
 These records document architectural and design decisions, trade-offs, historical rationale, and open questions across the evolution of **PocketBridge** into a distributed computing resource pool.

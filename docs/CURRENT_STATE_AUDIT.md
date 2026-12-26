@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Audit Snapshot (October 19, 2026 — Superseded by `v1.0.0`):** Findings below reflect the repo on Oct 19, 2026 (prior to Dec 2026 `v1.0.0` work). Clippy errors, hardcoded paths, `adb run-as` plugin sync, debug APK signing, Ollama gateway streaming/errors/`11434` conflicts, Rendering Dispatcher, and the 5 planned plugins have all been resolved in `v1.0.0`. For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # PocketBridge — Evidence-Based Current-State Audit
 
 **Audit Date:** October 19, 2026  

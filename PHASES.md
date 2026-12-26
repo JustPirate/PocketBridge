@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Phase Plan (Pre-`v1.0.0`):** Earlier master phase roadmap preserved for traceability. All items through `v1.0.0` (including zero-ADB AOA 2.0/LAN, mutual auth, all 7 runnable plugins, Linux installer/deb/PKGBUILD, and signed Android release APK) are now implemented. For current `v1.0.0` documentation, see [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [TODO.md](TODO.md).
+
+---
+
 # PocketBridge — Master Phases Roadmap to Version 1.0 (v1.0.0)
 
 This document defines the complete development roadmap for **PocketBridge** from initial inception through the **Version 1.0 (v1.0.0) Production Release**. Every phase defines a strict architectural milestone with technical objectives, subsystem mapping, detailed implementation steps, wire protocol envelopes, and empirical exit criteria.

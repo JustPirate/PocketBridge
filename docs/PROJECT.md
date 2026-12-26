@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical MVP Specification (October 12, 2026):** Original exploratory MVP spec preserved verbatim. PocketBridge has since shipped `v1.0.0` with zero-ADB AOA 2.0 + opt-in LAN pairing, mutual HMAC-SHA256 auth, 7 runnable plugins, Ollama gateway streaming, active Rendering Dispatcher, signed Android APK, and Linux installers. For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # Project Specification
 
 ## 1. Summary

@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Verification Report (October 15, 2026):** Early host-side audit preserved verbatim for traceability. For current `v1.0.0` architecture and test coverage, see [TEST_PLAN.md](TEST_PLAN.md) and [TODO.md](../TODO.md). For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # PocketBridge: Host-Side Verification & Audit Report
 **Target Distributed System:** Arch Linux Laptop (x86_64) + Samsung Galaxy S25 Ultra (Snapdragon 8 Elite, aarch64)  
 **Target Model:** Google Gemma 2 27B Instruct GGUF (`gemma-2-27b-it`)  

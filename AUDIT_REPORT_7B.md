@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Audit Record (October 19, 2026 — ADB Era):** Empirical Mistral 7B dual-device trial preserved verbatim for traceability. PocketBridge `v1.0.0` now uses zero-ADB USB AOA 2.0 / opt-in LAN pairing with mutual HMAC-SHA256 auth and in-band `libggml_rpc_server.so` tunneling. For current `v1.0.0` documentation, see [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [TODO.md](TODO.md).
+
+---
+
 # PocketBridge — 7B Distributed Inference Trial & Capacity Report
 
 **Trial Date:** October 19, 2026  

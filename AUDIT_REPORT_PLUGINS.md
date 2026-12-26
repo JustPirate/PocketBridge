@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Audit Record (October 19, 2026):** Pre-`v1.0.0` plugin audit preserved verbatim for traceability. In `v1.0.0`, all 7 catalog plugins (`image-batch`, `data-analytics`, `llm-llama`, `ai-whisper`, `browser-cdp`, `media-ffmpeg`, `phone-cluster`) ship with runnable host/Android implementations and checksummed `payload.bin` bundles synced over the authenticated transport (no `adb run-as`). For current `v1.0.0` documentation, see [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [TODO.md](TODO.md).
+
+---
+
 # PocketBridge — Plugin Subsystem Architecture Audit & Hardware Validation Report
 
 **Date**: October 19, 2026  

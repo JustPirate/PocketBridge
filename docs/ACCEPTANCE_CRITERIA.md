@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Acceptance Snapshot (October 19, 2026):** Pre-`v1.0.0` acceptance criteria preserved for traceability. The `v1.0.0` release passes strict `rustfmt`, `clippy -D warnings`, `765/765` Rust tests, `81/81` Android unit tests, `lintRelease`, signed `assembleRelease`, and `dist/SHA256SUMS`; final live S25 Ultra AOA/LAN verification and GitHub Release publishing remain tracked in [TODO.md](../TODO.md). For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # PocketBridge — Objective Acceptance Criteria & Measurable Milestones
 
 **Document Version:** 1.2.0 (Post-Audit Finalized)  

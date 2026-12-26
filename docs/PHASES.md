@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Phase Specification (October 15, 2026):** Early phase-by-phase plan preserved for traceability. See [ROADMAP.md](ROADMAP.md) and [TODO.md](../TODO.md) for current `v1.0.0` status. For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # PocketBridge — Master Phases Roadmap to Version 1.0 (v1.0.0)
 
 This document defines the complete development roadmap for **PocketBridge** from initial inception through the **Version 1.0 (v1.0.0) Production Release**. Every phase defines a strict architectural milestone with technical objectives, subsystem mapping, detailed implementation steps, wire protocol envelopes, and empirical exit criteria.

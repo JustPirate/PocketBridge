@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Verification Report (October 17, 2026 — ADB Era):** Empirical host/hardware baseline preserved verbatim for traceability. Note: older wire-framing references and ADB-only notes are superseded by `v1.0.0`. For current `v1.0.0` documentation, see [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [TODO.md](TODO.md).
+
+---
+
 # PocketBridge: Host & Hardware Verification & Audit Report
 **Target Distributed System:** Arch Linux Laptop (x86_64, Intel i5-13420H) + Samsung Galaxy S25 Ultra (Snapdragon 8 Elite, aarch64)  
 **Primary Target Models:** Google Gemma 2 27B GGUF & Meta Llama 3.2 1B Instruct GGUF  

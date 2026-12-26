@@ -1,3 +1,8 @@
+<!-- v1.0.0-status-banner -->
+> **Historical Roadmap Snapshot (October 19, 2026 — Superseded by `v1.0.0`):** Detailed earlier roadmap preserved for traceability. See [ROADMAP.md](ROADMAP.md) for current `v1.0.0` status and remaining release checks. For current `v1.0.0` documentation, see [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../TODO.md).
+
+---
+
 # PocketBridge — Phased Implementation Roadmap
 
 **Document Version:** 1.2.0 (Post-Audit Finalized)  
