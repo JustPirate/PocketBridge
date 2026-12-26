@@ -18,9 +18,15 @@ object ChunkTransformEngine {
         try {
             System.loadLibrary("pocketbridge_native")
             nativeLoaded = true
-            android.util.Log.i("ChunkTransformEngine", "Loaded native C++ acceleration engine (pocketbridge_native.so)")
+            try {
+                android.util.Log.i("ChunkTransformEngine", "Loaded native C++ acceleration engine (pocketbridge_native.so)")
+            } catch (_: Throwable) {
+            }
         } catch (t: Throwable) {
-            android.util.Log.w("ChunkTransformEngine", "Native library not available, falling back to Kotlin: ${t.message}")
+            try {
+                android.util.Log.w("ChunkTransformEngine", "Native library not available, falling back to Kotlin: ${t.message}")
+            } catch (_: Throwable) {
+            }
             nativeLoaded = false
         }
     }

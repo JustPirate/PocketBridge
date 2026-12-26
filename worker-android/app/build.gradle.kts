@@ -1,6 +1,67 @@
+import org.gradle.api.GradleException
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+
+fun resolveSigningParam(propKey: String, envKey: String): String? {
+    val propVal = keystoreProperties.getProperty(propKey)?.trim()
+    if (!propVal.isNullOrEmpty()) return propVal
+    val envVal = System.getenv(envKey)?.trim()
+    if (!envVal.isNullOrEmpty()) return envVal
+    return null
+}
+
+val releaseStorePath = resolveSigningParam("storeFile", "POCKETBRIDGE_KEYSTORE_PATH")
+val releaseStorePassword = resolveSigningParam("storePassword", "POCKETBRIDGE_KEYSTORE_PASSWORD")
+val releaseKeyAlias = resolveSigningParam("keyAlias", "POCKETBRIDGE_KEY_ALIAS")
+val releaseKeyPassword = resolveSigningParam("keyPassword", "POCKETBRIDGE_KEY_PASSWORD")
+
+val releaseKeystoreFile = releaseStorePath?.let { path ->
+    val candidate = file(path)
+    if (candidate.exists()) candidate else rootProject.file(path)
+}
+
+val hasCompleteReleaseSigning =
+    releaseKeystoreFile != null &&
+        releaseKeystoreFile.exists() &&
+        !releaseStorePassword.isNullOrEmpty() &&
+        !releaseKeyAlias.isNullOrEmpty() &&
+        !releaseKeyPassword.isNullOrEmpty()
+
+val stagedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
+
+val ggmlAndroidBinDir: File? = listOfNotNull(
+    System.getenv("POCKETBRIDGE_ANDROID_GGML_DIR")?.takeIf { it.isNotBlank() }?.let { file(it) },
+    rootProject.file("../third_party/llama.cpp/build-android/bin")
+).firstOrNull { dir ->
+    dir.exists() && File(dir, "ggml-rpc-server").exists()
+}
+
+val stageGgmlRpcJniLibs by tasks.registering(Copy::class) {
+    val outArm64Dir = stagedJniLibsDir.map { it.dir("arm64-v8a") }
+    into(outArm64Dir)
+    if (ggmlAndroidBinDir != null) {
+        from(ggmlAndroidBinDir) {
+            include("ggml-rpc-server")
+            rename { "libggml_rpc_server.so" }
+        }
+        from(ggmlAndroidBinDir) {
+            include("libggml*.so", "libomp.so")
+        }
+    }
+    doFirst {
+        outArm64Dir.get().asFile.mkdirs()
+    }
 }
 
 android {
@@ -26,15 +87,38 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(stagedJniLibsDir)
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     lint {
-        checkReleaseBuilds = false
-        abortOnError = false
+        checkReleaseBuilds = true
+        abortOnError = true
     }
 
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            if (hasCompleteReleaseSigning) {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
@@ -45,7 +129,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -60,10 +144,43 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(stageGgmlRpcJniLibs)
+}
+
+gradle.taskGraph.whenReady {
+    val buildingRelease = allTasks.any { task ->
+        val name = task.name.lowercase()
+        name.contains("release") && (
+            name.contains("assemble") ||
+                name.contains("package") ||
+                name.contains("bundle") ||
+                name.contains("sign") ||
+                name.contains("validatesigning")
+            )
+    }
+    if (buildingRelease && !hasCompleteReleaseSigning) {
+        val missing = mutableListOf<String>()
+        if (releaseStorePath.isNullOrEmpty()) {
+            missing += "storeFile / POCKETBRIDGE_KEYSTORE_PATH"
+        } else if (releaseKeystoreFile == null || !releaseKeystoreFile.exists()) {
+            missing += "existing keystore file at '$releaseStorePath'"
+        }
+        if (releaseStorePassword.isNullOrEmpty()) missing += "storePassword / POCKETBRIDGE_KEYSTORE_PASSWORD"
+        if (releaseKeyAlias.isNullOrEmpty()) missing += "keyAlias / POCKETBRIDGE_KEY_ALIAS"
+        if (releaseKeyPassword.isNullOrEmpty()) missing += "keyPassword / POCKETBRIDGE_KEY_PASSWORD"
+        throw GradleException(
+            "Release build requires valid release signing credentials (debug fallback is disabled). " +
+                "Provide worker-android/keystore.properties or POCKETBRIDGE_KEYSTORE_* env vars. Missing: ${missing.joinToString(", ")}"
+        )
     }
 }
 

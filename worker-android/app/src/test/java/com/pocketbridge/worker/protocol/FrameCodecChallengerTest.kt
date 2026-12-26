@@ -77,13 +77,11 @@ class FrameCodecChallengerTest {
         val dataIn = DataInputStream(bin)
 
         // gson.fromJson("", Envelope::class.java) returns null.
-        // Because FrameCodec.readEnvelope returns non-nullable Envelope, Kotlin's runtime
-        // null-safety check throws NullPointerException ("fromJson(...) must not be null").
-        // This confirms that length == 0 is not guarded by `if (length < 0)` in FrameCodec.kt.
-        val ex = assertThrows(NullPointerException::class.java) {
+        // FrameCodec.readEnvelope validates non-null Envelope and throws IOException.
+        val ex = assertThrows(java.io.IOException::class.java) {
             FrameCodec.readEnvelope(dataIn, gson)
         }
-        assertThat(ex).hasMessageThat().contains("fromJson(...) must not be null")
+        assertThat(ex).hasMessageThat().contains("Malformed or null JSON envelope")
     }
 
     @Test

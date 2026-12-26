@@ -1,0 +1,799 @@
+package com.pocketbridge.worker.service
+
+import com.google.gson.Gson
+import com.pocketbridge.worker.BuildConfig
+import com.pocketbridge.worker.plugin.WorkerPluginManager
+import com.pocketbridge.worker.protocol.AiWhisperParams
+import com.pocketbridge.worker.protocol.AuthProofPayload
+import com.pocketbridge.worker.protocol.BenchmarkEchoPayload
+import com.pocketbridge.worker.protocol.BenchmarkEchoReplyPayload
+import com.pocketbridge.worker.protocol.BrowserCdpParams
+import com.pocketbridge.worker.protocol.CancelJobPayload
+import com.pocketbridge.worker.protocol.ChunkTransformParams
+import com.pocketbridge.worker.protocol.DataAnalyticsParams
+import com.pocketbridge.worker.protocol.DistributedRenderParams
+import com.pocketbridge.worker.protocol.Envelope
+import com.pocketbridge.worker.protocol.FrameCodec
+import com.pocketbridge.worker.protocol.HeartbeatPayload
+import com.pocketbridge.worker.protocol.HelloPayload
+import com.pocketbridge.worker.protocol.ImageBatchParams
+import com.pocketbridge.worker.protocol.JobAcceptedPayload
+import com.pocketbridge.worker.protocol.JobCancelledPayload
+import com.pocketbridge.worker.protocol.JobErrorPayload
+import com.pocketbridge.worker.protocol.JobProgressPayload
+import com.pocketbridge.worker.protocol.JobRejectedPayload
+import com.pocketbridge.worker.protocol.JobStartedPayload
+import com.pocketbridge.worker.protocol.LlmModelParams
+import com.pocketbridge.worker.protocol.MediaFfmpegParams
+import com.pocketbridge.worker.protocol.MessageKind
+import com.pocketbridge.worker.protocol.PhoneClusterParams
+import com.pocketbridge.worker.protocol.PluginRemovePayload
+import com.pocketbridge.worker.protocol.PluginSyncBeginPayload
+import com.pocketbridge.worker.protocol.PluginSyncChunkPayload
+import com.pocketbridge.worker.protocol.PluginSyncCompletePayload
+import com.pocketbridge.worker.protocol.ResultChunkPayload
+import com.pocketbridge.worker.protocol.ResultManifestPayload
+import com.pocketbridge.worker.protocol.RpcControlPayload
+import com.pocketbridge.worker.protocol.RpcTunnelClosePayload
+import com.pocketbridge.worker.protocol.RpcTunnelDataPayload
+import com.pocketbridge.worker.protocol.RpcTunnelOpenPayload
+import com.pocketbridge.worker.protocol.RpcTunnelOpenReplyPayload
+import com.pocketbridge.worker.protocol.SubmitJobPayload
+import com.pocketbridge.worker.runtime.AiWhisperEngine
+import com.pocketbridge.worker.runtime.BrowserCdpEngine
+import com.pocketbridge.worker.runtime.ChunkTransformEngine
+import com.pocketbridge.worker.runtime.DataAnalyticsEngine
+import com.pocketbridge.worker.runtime.DistributedRenderingEngine
+import com.pocketbridge.worker.runtime.ImageBatchEngine
+import com.pocketbridge.worker.runtime.LlmLlamaEngine
+import com.pocketbridge.worker.runtime.MediaCodecBackend
+import com.pocketbridge.worker.runtime.MediaFfmpegEngine
+import com.pocketbridge.worker.runtime.PhoneClusterEngine
+import com.pocketbridge.worker.runtime.RpcServerBackend
+import com.pocketbridge.worker.runtime.TaskRuntime
+import com.pocketbridge.worker.runtime.WebRendererBackend
+import com.pocketbridge.worker.security.WorkerAuthManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+class WorkerSessionHandler(
+    private val authManager: WorkerAuthManager,
+    private val pluginManager: WorkerPluginManager,
+    private val taskRuntime: TaskRuntime,
+    private val rpcBackend: RpcServerBackend,
+    private val webRendererBackend: WebRendererBackend,
+    private val mediaCodecBackend: MediaCodecBackend,
+    private val nativeLibDir: String?,
+    private val requireAuth: Boolean = true,
+    private val agentVersion: String = BuildConfig.VERSION_NAME,
+    private val isPausedProvider: () -> Boolean = { false },
+    private val heartbeatProvider: () -> HeartbeatPayload = { HeartbeatPayload(uptimeMs = 0L) },
+    private val onWakeLockAcquire: (String) -> Unit = {},
+    private val onWakeLockRelease: (String) -> Unit = {},
+    private val onProgressNotification: (String, Float, Long) -> Unit = { _, _, _ -> },
+    private val onIdleNotification: () -> Unit = {},
+    private val onLog: (String) -> Unit = {}
+) {
+    private val gson = Gson()
+
+    companion object {
+        private const val RESULT_CHUNK_RAW_BYTES = 48 * 1024
+    }
+
+    private fun safeWriteEnvelope(dataOut: DataOutputStream, envelope: Envelope) {
+        synchronized(dataOut) {
+            FrameCodec.writeEnvelope(dataOut, envelope, gson)
+        }
+    }
+
+    private fun tryWriteEnvelope(dataOut: DataOutputStream, envelope: Envelope) {
+        try {
+            safeWriteEnvelope(dataOut, envelope)
+        } catch (_: IOException) {
+        }
+    }
+
+    private fun emitResultChunks(dataOut: DataOutputStream, jobId: String, bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        val totalChunks = ((bytes.size + RESULT_CHUNK_RAW_BYTES - 1) / RESULT_CHUNK_RAW_BYTES).coerceAtLeast(1)
+        val md = MessageDigest.getInstance("SHA-256")
+        var offset = 0
+        var chunkIdx = 0
+        while (offset < bytes.size) {
+            val len = minOf(RESULT_CHUNK_RAW_BYTES, bytes.size - offset)
+            val slice = bytes.copyOfRange(offset, offset + len)
+            md.reset()
+            val chunkSha = md.digest(slice).joinToString("") { "%02x".format(Locale.US, it) }
+            val chunkPayload = ResultChunkPayload(
+                jobId = jobId,
+                chunkIndex = chunkIdx,
+                totalChunks = totalChunks,
+                dataBase64 = Base64.getEncoder().encodeToString(slice),
+                sha256 = chunkSha
+            )
+            safeWriteEnvelope(
+                dataOut,
+                Envelope(kind = MessageKind.RESULT_CHUNK, payload = gson.toJsonTree(chunkPayload))
+            )
+            offset += len
+            chunkIdx++
+        }
+    }
+
+    suspend fun handleSession(
+        rawInput: InputStream,
+        rawOutput: OutputStream,
+        sessionName: String,
+        scope: CoroutineScope,
+        isCancelled: () -> Boolean = { false },
+        onClose: () -> Unit = {}
+    ) {
+        onLog("[$sessionName] Starting transport session (requireAuth=$requireAuth)")
+        val dataIn = DataInputStream(BufferedInputStream(rawInput, FrameCodec.CHUNK_SIZE))
+        val dataOut = DataOutputStream(BufferedOutputStream(rawOutput, FrameCodec.CHUNK_SIZE))
+        val sessionJobIds = ConcurrentHashMap.newKeySet<String>()
+        val activeTunnels = ConcurrentHashMap<String, Pair<Socket, Job>>()
+
+        var authenticated = !requireAuth
+        var pendingChallengeNonce: String? = null
+
+        try {
+            while (scope.isActive && !isCancelled()) {
+                val envelope = try {
+                    FrameCodec.readEnvelope(dataIn, gson)
+                } catch (_: EOFException) {
+                    onLog("[$sessionName] Client disconnected cleanly (EOF)")
+                    break
+                } catch (e: IOException) {
+                    onLog("[$sessionName] Transport I/O disconnect: ${e.message}")
+                    break
+                } catch (e: IllegalArgumentException) {
+                    onLog("[$sessionName] Invalid frame header: ${e.message}")
+                    break
+                }
+
+                val rxTime = System.currentTimeMillis()
+
+                when (envelope.kind) {
+                    MessageKind.HELLO -> {
+                        onLog("[$sessionName] Received HELLO handshake from host")
+                        val helloReply = HelloPayload(
+                            agentName = "pocketbridge-android",
+                            agentVersion = agentVersion,
+                            protocolVersionMin = 1,
+                            protocolVersionMax = 2,
+                            role = "worker",
+                            workerId = authManager.workerId,
+                            supportsAuth = true
+                        )
+                        safeWriteEnvelope(
+                            dataOut,
+                            Envelope(kind = MessageKind.HELLO, payload = gson.toJsonTree(helloReply))
+                        )
+
+                        if (!authenticated) {
+                            val challenge = authManager.createChallenge()
+                            pendingChallengeNonce = challenge.nonce
+                            safeWriteEnvelope(
+                                dataOut,
+                                Envelope(kind = MessageKind.AUTH_CHALLENGE, payload = gson.toJsonTree(challenge))
+                            )
+                        }
+                    }
+
+                    MessageKind.AUTH_PROOF -> {
+                        val proof = gson.fromJson(envelope.payload, AuthProofPayload::class.java)
+                            ?: AuthProofPayload()
+                        val nonce = pendingChallengeNonce
+                        val result = if (nonce == null) {
+                            com.pocketbridge.worker.protocol.AuthResultPayload(
+                                authenticated = false,
+                                workerId = authManager.workerId,
+                                error = "No active AUTH_CHALLENGE nonce; send HELLO first"
+                            )
+                        } else {
+                            authManager.verifyProof(nonce, proof)
+                        }
+
+                        safeWriteEnvelope(
+                            dataOut,
+                            Envelope(kind = MessageKind.AUTH_RESULT, payload = gson.toJsonTree(result))
+                        )
+
+                        if (result.authenticated) {
+                            authenticated = true
+                            pendingChallengeNonce = null
+                            onLog("[$sessionName] Client '${proof.clientId}' authenticated (${proof.authMode})")
+                        } else {
+                            onLog("[$sessionName] Authentication rejected for '${proof.clientId}': ${result.error}")
+                            break
+                        }
+                    }
+
+                    MessageKind.GOODBYE -> {
+                        onLog("[$sessionName] Client sent GOODBYE. Ending session.")
+                        break
+                    }
+
+                    else -> {
+                        if (!authenticated) {
+                            onLog("[$sessionName] Rejected unauthenticated '${envelope.kind}' frame")
+                            val err = JobErrorPayload(
+                                jobId = "",
+                                errorCode = "UNAUTHENTICATED",
+                                message = "Authentication required before sending ${envelope.kind}"
+                            )
+                            tryWriteEnvelope(
+                                dataOut,
+                                Envelope(kind = MessageKind.JOB_ERROR, payload = gson.toJsonTree(err))
+                            )
+                            break
+                        }
+
+                        when (envelope.kind) {
+                            MessageKind.HEARTBEAT -> {
+                                val hbReply = heartbeatProvider()
+                                safeWriteEnvelope(
+                                    dataOut,
+                                    Envelope(kind = MessageKind.HEARTBEAT, payload = gson.toJsonTree(hbReply))
+                                )
+                            }
+
+                            MessageKind.BENCHMARK_ECHO -> {
+                                val echoPayload = gson.fromJson(envelope.payload, BenchmarkEchoPayload::class.java)
+                                    ?: throw IOException("Missing payload for BENCHMARK_ECHO")
+                                val bytesToEcho = echoPayload.binarySizeBytes
+                                val txTime = System.currentTimeMillis()
+                                val echoReply = BenchmarkEchoReplyPayload(
+                                    sequence = echoPayload.sequence,
+                                    binarySizeBytes = bytesToEcho,
+                                    originalSentAtUnixMs = echoPayload.sentAtUnixMs,
+                                    workerReceivedAtUnixMs = rxTime,
+                                    workerRepliedAtUnixMs = txTime
+                                )
+                                safeWriteEnvelope(
+                                    dataOut,
+                                    Envelope(kind = MessageKind.BENCHMARK_ECHO_REPLY, payload = gson.toJsonTree(echoReply))
+                                )
+                                if (bytesToEcho > 0) {
+                                    val echoedSha = FrameCodec.streamEcho(
+                                        input = dataIn,
+                                        output = dataOut,
+                                        totalBytes = bytesToEcho,
+                                        expectedSha256 = echoPayload.sha256
+                                    )
+                                    onLog("[$sessionName] Streamed echo of $bytesToEcho bytes (sha256=$echoedSha)")
+                                }
+                            }
+
+                            MessageKind.PLUGIN_SYNC_BEGIN -> {
+                                val begin = gson.fromJson(envelope.payload, PluginSyncBeginPayload::class.java)
+                                    ?: PluginSyncBeginPayload(pluginId = "")
+                                val ack = pluginManager.beginSync(begin)
+                                safeWriteEnvelope(
+                                    dataOut,
+                                    Envelope(kind = MessageKind.PLUGIN_SYNC_ACK, payload = gson.toJsonTree(ack))
+                                )
+                            }
+
+                            MessageKind.PLUGIN_SYNC_CHUNK -> {
+                                val chunk = gson.fromJson(envelope.payload, PluginSyncChunkPayload::class.java)
+                                    ?: PluginSyncChunkPayload(pluginId = "")
+                                val errAck = pluginManager.appendSyncChunk(chunk)
+                                if (errAck != null) {
+                                    safeWriteEnvelope(
+                                        dataOut,
+                                        Envelope(kind = MessageKind.PLUGIN_SYNC_ACK, payload = gson.toJsonTree(errAck))
+                                    )
+                                }
+                            }
+
+                            MessageKind.PLUGIN_SYNC_COMPLETE -> {
+                                val complete = gson.fromJson(envelope.payload, PluginSyncCompletePayload::class.java)
+                                    ?: PluginSyncCompletePayload(pluginId = "")
+                                val ack = pluginManager.completeSync(complete)
+                                onLog("[$sessionName] PLUGIN_SYNC_COMPLETE '${complete.pluginId}': success=${ack.success}")
+                                safeWriteEnvelope(
+                                    dataOut,
+                                    Envelope(kind = MessageKind.PLUGIN_SYNC_ACK, payload = gson.toJsonTree(ack))
+                                )
+                            }
+
+                            MessageKind.PLUGIN_REMOVE -> {
+                                val rem = gson.fromJson(envelope.payload, PluginRemovePayload::class.java)
+                                    ?: PluginRemovePayload(pluginId = "")
+                                val ack = pluginManager.removePlugin(rem.pluginId)
+                                onLog("[$sessionName] PLUGIN_REMOVE '${rem.pluginId}': success=${ack.success}")
+                                safeWriteEnvelope(
+                                    dataOut,
+                                    Envelope(kind = MessageKind.PLUGIN_SYNC_ACK, payload = gson.toJsonTree(ack))
+                                )
+                            }
+
+                            MessageKind.RPC_CONTROL -> {
+                                val ctrl = gson.fromJson(envelope.payload, RpcControlPayload::class.java)
+                                    ?: RpcControlPayload()
+                                val reply = LlmLlamaEngine.handleRpcControl(ctrl, nativeLibDir, rpcBackend)
+                                onLog("[$sessionName] RPC_CONTROL(${ctrl.action}) -> status=${reply.status} port=${reply.port}")
+                                safeWriteEnvelope(
+                                    dataOut,
+                                    Envelope(kind = MessageKind.RPC_CONTROL, payload = gson.toJsonTree(reply))
+                                )
+                            }
+
+                            MessageKind.RPC_TUNNEL_OPEN -> {
+                                val openReq = gson.fromJson(envelope.payload, RpcTunnelOpenPayload::class.java)
+                                    ?: RpcTunnelOpenPayload(tunnelId = "")
+                                try {
+                                    val targetPort = if (openReq.targetPort in 1024..65535) {
+                                        openReq.targetPort
+                                    } else {
+                                        rpcBackend.activePort()
+                                    }
+                                    val sock = Socket()
+                                    sock.connect(InetSocketAddress("127.0.0.1", targetPort), 2000)
+
+                                    val readerJob = scope.launch(Dispatchers.IO) {
+                                        val buf = ByteArray(32 * 1024)
+                                        try {
+                                            val sockIn = sock.getInputStream()
+                                            while (isActive && !sock.isClosed) {
+                                                val n = sockIn.read(buf)
+                                                if (n == -1) break
+                                                if (n > 0) {
+                                                    val b64 = Base64.getEncoder().encodeToString(buf.copyOf(n))
+                                                    val dataEnv = Envelope(
+                                                        kind = MessageKind.RPC_TUNNEL_DATA,
+                                                        payload = gson.toJsonTree(RpcTunnelDataPayload(openReq.tunnelId, b64))
+                                                    )
+                                                    tryWriteEnvelope(dataOut, dataEnv)
+                                                }
+                                            }
+                                        } catch (_: Exception) {
+                                        } finally {
+                                            activeTunnels.remove(openReq.tunnelId)
+                                            try { sock.close() } catch (_: Exception) {}
+                                            tryWriteEnvelope(
+                                                dataOut,
+                                                Envelope(
+                                                    kind = MessageKind.RPC_TUNNEL_CLOSE,
+                                                    payload = gson.toJsonTree(RpcTunnelClosePayload(openReq.tunnelId, "eof"))
+                                                )
+                                            )
+                                        }
+                                    }
+
+                                    activeTunnels[openReq.tunnelId] = sock to readerJob
+                                    safeWriteEnvelope(
+                                        dataOut,
+                                        Envelope(
+                                            kind = MessageKind.RPC_TUNNEL_OPEN,
+                                            payload = gson.toJsonTree(
+                                                RpcTunnelOpenReplyPayload(openReq.tunnelId, opened = true)
+                                            )
+                                        )
+                                    )
+                                } catch (e: Exception) {
+                                    safeWriteEnvelope(
+                                        dataOut,
+                                        Envelope(
+                                            kind = MessageKind.RPC_TUNNEL_OPEN,
+                                            payload = gson.toJsonTree(
+                                                RpcTunnelOpenReplyPayload(
+                                                    openReq.tunnelId,
+                                                    opened = false,
+                                                    error = e.message ?: "Tunnel connect failed"
+                                                )
+                                            )
+                                        )
+                                    )
+                                }
+                            }
+
+                            MessageKind.RPC_TUNNEL_DATA -> {
+                                val dataReq = gson.fromJson(envelope.payload, RpcTunnelDataPayload::class.java)
+                                    ?: RpcTunnelDataPayload(tunnelId = "", dataBase64 = "")
+                                val entry = activeTunnels[dataReq.tunnelId]
+                                if (entry != null) {
+                                    try {
+                                        val raw = Base64.getDecoder().decode(dataReq.dataBase64)
+                                        val sockOut = entry.first.getOutputStream()
+                                        sockOut.write(raw)
+                                        sockOut.flush()
+                                    } catch (e: Exception) {
+                                        activeTunnels.remove(dataReq.tunnelId)?.let { (s, j) ->
+                                            j.cancel()
+                                            try { s.close() } catch (_: Exception) {}
+                                        }
+                                        tryWriteEnvelope(
+                                            dataOut,
+                                            Envelope(
+                                                kind = MessageKind.RPC_TUNNEL_CLOSE,
+                                                payload = gson.toJsonTree(
+                                                    RpcTunnelClosePayload(dataReq.tunnelId, e.message)
+                                                )
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+
+                            MessageKind.RPC_TUNNEL_CLOSE -> {
+                                val closeReq = gson.fromJson(envelope.payload, RpcTunnelClosePayload::class.java)
+                                    ?: RpcTunnelClosePayload(tunnelId = "")
+                                activeTunnels.remove(closeReq.tunnelId)?.let { (s, j) ->
+                                    j.cancel()
+                                    try { s.close() } catch (_: Exception) {}
+                                }
+                            }
+
+                            MessageKind.SUBMIT_JOB -> {
+                                val submit = gson.fromJson(envelope.payload, SubmitJobPayload::class.java)
+                                    ?: throw IOException("Missing payload for SUBMIT_JOB")
+                                onLog("[$sessionName] Received SUBMIT_JOB: id=${submit.jobId}, adapter=${submit.adapterId}")
+                                dispatchSubmitJob(
+                                    submit = submit,
+                                    sessionName = sessionName,
+                                    scope = scope,
+                                    dataOut = dataOut,
+                                    sessionJobIds = sessionJobIds
+                                )
+                            }
+
+                            MessageKind.CANCEL_JOB -> {
+                                val cancelPayload = gson.fromJson(envelope.payload, CancelJobPayload::class.java)
+                                    ?: CancelJobPayload(jobId = "", reason = "")
+                                onLog("[$sessionName] Received CANCEL_JOB for ${cancelPayload.jobId}")
+                                taskRuntime.cancelJob(cancelPayload.jobId)
+                                sessionJobIds.remove(cancelPayload.jobId)
+                            }
+
+                            else -> {
+                                onLog("[$sessionName] Unknown envelope kind: ${envelope.kind}")
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            onLog("[$sessionName] Session coroutine cancelled")
+            throw e
+        } catch (e: Exception) {
+            onLog("[$sessionName] Session ended with error: ${e.message}")
+        } finally {
+            for ((_, pair) in activeTunnels) {
+                pair.second.cancel()
+                try { pair.first.close() } catch (_: Exception) {}
+            }
+            activeTunnels.clear()
+
+            for (jobId in sessionJobIds) {
+                onLog("[$sessionName] Cancelling active job $jobId due to session termination")
+                taskRuntime.cancelJob(jobId)
+                onWakeLockRelease(jobId)
+            }
+            sessionJobIds.clear()
+
+            try { dataOut.flush() } catch (_: Exception) {}
+            try { dataIn.close() } catch (_: Exception) {}
+            try { dataOut.close() } catch (_: Exception) {}
+
+            try {
+                onClose()
+            } catch (e: Exception) {
+                onLog("[$sessionName] Error executing onClose: ${e.message}")
+            }
+
+            onLog("[$sessionName] Transport session teardown completed.")
+        }
+    }
+
+    private fun dispatchSubmitJob(
+        submit: SubmitJobPayload,
+        sessionName: String,
+        scope: CoroutineScope,
+        dataOut: DataOutputStream,
+        sessionJobIds: MutableSet<String>
+    ) {
+        if (isPausedProvider()) {
+            onLog("[$sessionName] Job ${submit.jobId} rejected: WORKER_PAUSED")
+            val rej = JobRejectedPayload(
+                jobId = submit.jobId,
+                reason = "Worker compute is currently paused by user",
+                code = "WORKER_PAUSED"
+            )
+            safeWriteEnvelope(
+                dataOut,
+                Envelope(kind = MessageKind.JOB_REJECTED, payload = gson.toJsonTree(rej))
+            )
+            return
+        }
+
+        val isBuiltInStandard = WorkerPluginManager.isBuiltInAdapter(submit.adapterId) ||
+            submit.adapterId == DistributedRenderingEngine.ADAPTER_ID
+        if (!isBuiltInStandard && !pluginManager.isPluginInstalled(submit.adapterId)) {
+            val errMsg = "Plugin '${submit.adapterId}' is not installed on worker phone. Install it from host using 'pocketbridge plugin install <id>'."
+            onLog("[$sessionName] Job rejected: $errMsg")
+            val rej = JobRejectedPayload(submit.jobId, errMsg, "PLUGIN_NOT_INSTALLED")
+            safeWriteEnvelope(
+                dataOut,
+                Envelope(kind = MessageKind.JOB_REJECTED, payload = gson.toJsonTree(rej))
+            )
+            return
+        }
+
+        val supportedAdapters = setOf(
+            ChunkTransformEngine.ADAPTER_ID,
+            ImageBatchEngine.ADAPTER_ID,
+            DataAnalyticsEngine.ADAPTER_ID,
+            DistributedRenderingEngine.ADAPTER_ID,
+            LlmLlamaEngine.ADAPTER_ID,
+            AiWhisperEngine.ADAPTER_ID,
+            BrowserCdpEngine.ADAPTER_ID,
+            MediaFfmpegEngine.ADAPTER_ID,
+            PhoneClusterEngine.ADAPTER_ID
+        )
+
+        if (submit.adapterId !in supportedAdapters) {
+            val rej = JobRejectedPayload(
+                submit.jobId,
+                "Unsupported or unconfigured plugin adapter: ${submit.adapterId}",
+                "UNSUPPORTED_ADAPTER"
+            )
+            safeWriteEnvelope(
+                dataOut,
+                Envelope(kind = MessageKind.JOB_REJECTED, payload = gson.toJsonTree(rej))
+            )
+            return
+        }
+
+        sessionJobIds.add(submit.jobId)
+        val attemptId = UUID.randomUUID().toString()
+        val accept = JobAcceptedPayload(submit.jobId, attemptId)
+        safeWriteEnvelope(
+            dataOut,
+            Envelope(kind = MessageKind.JOB_ACCEPTED, payload = gson.toJsonTree(accept))
+        )
+        val started = JobStartedPayload(submit.jobId)
+        safeWriteEnvelope(
+            dataOut,
+            Envelope(kind = MessageKind.JOB_STARTED, payload = gson.toJsonTree(started))
+        )
+
+        val reportProgress: suspend (Float) -> Unit = { fraction ->
+            val elapsed = System.currentTimeMillis() - accept.acceptedAtUnixMs
+            onProgressNotification(submit.adapterId, fraction, elapsed)
+            val prog = JobProgressPayload(
+                jobId = submit.jobId,
+                progressFraction = fraction,
+                elapsedComputeMs = elapsed
+            )
+            safeWriteEnvelope(
+                dataOut,
+                Envelope(kind = MessageKind.JOB_PROGRESS, payload = gson.toJsonTree(prog))
+            )
+        }
+
+        val job = scope.launch(Dispatchers.IO) {
+            onWakeLockAcquire(submit.jobId)
+            try {
+                val manifest: ResultManifestPayload = when (submit.adapterId) {
+                    ChunkTransformEngine.ADAPTER_ID -> {
+                        val params = gson.fromJson(submit.inputParameters, ChunkTransformParams::class.java)
+                        val (sha256Hex, computeMs) = ChunkTransformEngine.execute(
+                            recordCount = params.recordCount,
+                            rounds = params.rounds,
+                            seed = params.seed,
+                            onProgress = reportProgress
+                        )
+                        ResultManifestPayload(
+                            jobId = submit.jobId,
+                            adapterId = submit.adapterId,
+                            status = "succeeded",
+                            outputSizeBytes = params.recordCount * 8,
+                            outputSha256 = sha256Hex,
+                            computeDurationMs = computeMs,
+                            recordsProcessed = params.recordCount
+                        )
+                    }
+
+                    ImageBatchEngine.ADAPTER_ID -> {
+                        val params = gson.fromJson(submit.inputParameters, ImageBatchParams::class.java)
+                        val (sha256Hex, computeMs, totalBytes) = ImageBatchEngine.execute(
+                            imageCount = params.imageCount,
+                            width = params.width,
+                            height = params.height,
+                            seed = params.seed,
+                            operation = params.operation,
+                            startImageIndex = params.startImageIndex,
+                            onProgress = reportProgress
+                        )
+                        ResultManifestPayload(
+                            jobId = submit.jobId,
+                            adapterId = submit.adapterId,
+                            status = "succeeded",
+                            outputSizeBytes = totalBytes,
+                            outputSha256 = sha256Hex,
+                            computeDurationMs = computeMs,
+                            recordsProcessed = params.imageCount.toLong()
+                        )
+                    }
+
+                    DataAnalyticsEngine.ADAPTER_ID -> {
+                        val params = gson.fromJson(submit.inputParameters, DataAnalyticsParams::class.java)
+                        val res = DataAnalyticsEngine.execute(
+                            recordCount = params.recordCount,
+                            seed = params.seed,
+                            filterMin = params.filterMin,
+                            filterMax = params.filterMax,
+                            startIndex = params.startIndex,
+                            onProgress = reportProgress
+                        )
+                        val metadataJson = gson.toJsonTree(
+                            mapOf(
+                                "record_count" to params.recordCount,
+                                "records_passed" to res.totalPassed,
+                                "total_passed" to res.totalPassed,
+                                "xor_accum" to "0x%016X".format(Locale.US, res.xorAccum)
+                            )
+                        )
+                        ResultManifestPayload(
+                            jobId = submit.jobId,
+                            adapterId = submit.adapterId,
+                            status = "succeeded",
+                            outputSizeBytes = res.totalPassed * 8,
+                            outputSha256 = res.sha256Hex,
+                            computeDurationMs = res.durationMs,
+                            recordsProcessed = params.recordCount,
+                            metadata = metadataJson
+                        )
+                    }
+
+                    DistributedRenderingEngine.ADAPTER_ID -> {
+                        val params = gson.fromJson(submit.inputParameters, DistributedRenderParams::class.java)
+                            ?: DistributedRenderParams()
+                        val res = DistributedRenderingEngine.execute(params, reportProgress)
+                        emitResultChunks(dataOut, submit.jobId, res.bytes)
+                        ResultManifestPayload(
+                            jobId = submit.jobId,
+                            adapterId = submit.adapterId,
+                            status = "succeeded",
+                            outputSizeBytes = res.bytes.size.toLong(),
+                            outputSha256 = res.sha256Hex,
+                            computeDurationMs = res.durationMs,
+                            recordsProcessed = res.recordsProcessed,
+                            metadata = gson.toJsonTree(res.metadata)
+                        )
+                    }
+
+                    LlmLlamaEngine.ADAPTER_ID -> {
+                        val params = gson.fromJson(submit.inputParameters, LlmModelParams::class.java)
+                            ?: LlmModelParams()
+                        val res = LlmLlamaEngine.execute(params, nativeLibDir, rpcBackend, reportProgress)
+                        ResultManifestPayload(
+                            jobId = submit.jobId,
+                            adapterId = submit.adapterId,
+                            status = "succeeded",
+                            outputSizeBytes = res.tokensGenerated * 4L,
+                            outputSha256 = res.sha256Hex,
+                            computeDurationMs = res.durationMs,
+                            recordsProcessed = res.tokensGenerated,
+                            metadata = gson.toJsonTree(res.metadata)
+                        )
+                    }
+
+                    AiWhisperEngine.ADAPTER_ID -> {
+                        val params = gson.fromJson(submit.inputParameters, AiWhisperParams::class.java)
+                            ?: AiWhisperParams()
+                        val res = AiWhisperEngine.execute(params, reportProgress)
+                        ResultManifestPayload(
+                            jobId = submit.jobId,
+                            adapterId = submit.adapterId,
+                            status = "succeeded",
+                            outputSizeBytes = res.outputSizeBytes,
+                            outputSha256 = res.sha256Hex,
+                            computeDurationMs = res.durationMs,
+                            recordsProcessed = res.framesProcessed,
+                            metadata = gson.toJsonTree(res.metadata)
+                        )
+                    }
+
+                    BrowserCdpEngine.ADAPTER_ID -> {
+                        val params = gson.fromJson(submit.inputParameters, BrowserCdpParams::class.java)
+                            ?: BrowserCdpParams()
+                        val res = BrowserCdpEngine.execute(params, webRendererBackend, reportProgress)
+                        ResultManifestPayload(
+                            jobId = submit.jobId,
+                            adapterId = submit.adapterId,
+                            status = "succeeded",
+                            outputSizeBytes = res.outputSizeBytes,
+                            outputSha256 = res.sha256Hex,
+                            computeDurationMs = res.durationMs,
+                            recordsProcessed = res.recordsProcessed,
+                            metadata = gson.toJsonTree(res.metadata)
+                        )
+                    }
+
+                    MediaFfmpegEngine.ADAPTER_ID -> {
+                        val params = gson.fromJson(submit.inputParameters, MediaFfmpegParams::class.java)
+                            ?: MediaFfmpegParams()
+                        val res = MediaFfmpegEngine.execute(params, mediaCodecBackend, reportProgress)
+                        emitResultChunks(dataOut, submit.jobId, res.bitstream)
+                        ResultManifestPayload(
+                            jobId = submit.jobId,
+                            adapterId = submit.adapterId,
+                            status = "succeeded",
+                            outputSizeBytes = res.bitstream.size.toLong(),
+                            outputSha256 = res.sha256Hex,
+                            computeDurationMs = res.durationMs,
+                            recordsProcessed = res.framesEncoded.toLong(),
+                            metadata = gson.toJsonTree(res.metadata)
+                        )
+                    }
+
+                    PhoneClusterEngine.ADAPTER_ID -> {
+                        val params = gson.fromJson(submit.inputParameters, PhoneClusterParams::class.java)
+                            ?: PhoneClusterParams()
+                        val res = PhoneClusterEngine.execute(params, reportProgress)
+                        ResultManifestPayload(
+                            jobId = submit.jobId,
+                            adapterId = submit.adapterId,
+                            status = "succeeded",
+                            outputSizeBytes = res.outputSizeBytes,
+                            outputSha256 = res.sha256Hex,
+                            computeDurationMs = res.durationMs,
+                            recordsProcessed = res.recordsProcessed,
+                            metadata = gson.toJsonTree(res.metadata)
+                        )
+                    }
+
+                    else -> throw IllegalArgumentException("Unsupported adapter: ${submit.adapterId}")
+                }
+
+                safeWriteEnvelope(
+                    dataOut,
+                    Envelope(kind = MessageKind.RESULT_MANIFEST, payload = gson.toJsonTree(manifest))
+                )
+                onLog("[$sessionName] Job ${submit.jobId} (${submit.adapterId}) finished in ${manifest.computeDurationMs}ms")
+            } catch (_: CancellationException) {
+                onLog("[$sessionName] Job ${submit.jobId} cancelled")
+                tryWriteEnvelope(
+                    dataOut,
+                    Envelope(kind = MessageKind.CANCELLED, payload = gson.toJsonTree(JobCancelledPayload(submit.jobId)))
+                )
+            } catch (e: Throwable) {
+                onLog("[$sessionName] Job ${submit.jobId} failed: ${e.message}")
+                val err = JobErrorPayload(submit.jobId, "EXECUTION_ERROR", e.message ?: "Unknown error")
+                tryWriteEnvelope(
+                    dataOut,
+                    Envelope(kind = MessageKind.JOB_ERROR, payload = gson.toJsonTree(err))
+                )
+            } finally {
+                onWakeLockRelease(submit.jobId)
+                onIdleNotification()
+                taskRuntime.unregisterJob(submit.jobId)
+                sessionJobIds.remove(submit.jobId)
+            }
+        }
+        taskRuntime.registerJob(submit.jobId, job)
+    }
+}

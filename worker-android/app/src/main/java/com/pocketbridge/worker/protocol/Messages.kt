@@ -2,22 +2,80 @@ package com.pocketbridge.worker.protocol
 
 import com.google.gson.JsonElement
 import com.google.gson.annotations.SerializedName
+import com.pocketbridge.worker.BuildConfig
 
 data class HelloPayload(
     @SerializedName("agent_name")
     val agentName: String = "pocketbridge-android",
 
     @SerializedName("agent_version")
-    val agentVersion: String = "0.1.0",
+    val agentVersion: String = BuildConfig.VERSION_NAME,
 
     @SerializedName("protocol_version_min")
     val protocolVersionMin: Int = 1,
 
     @SerializedName("protocol_version_max")
-    val protocolVersionMax: Int = 1,
+    val protocolVersionMax: Int = 2,
 
     @SerializedName("role")
-    val role: String = "worker"
+    val role: String = "worker",
+
+    @SerializedName("client_id")
+    val clientId: String? = null,
+
+    @SerializedName("worker_id")
+    val workerId: String? = null,
+
+    @SerializedName("supports_auth")
+    val supportsAuth: Boolean = true
+)
+
+data class AuthChallengePayload(
+    @SerializedName("nonce")
+    val nonce: String,
+
+    @SerializedName("worker_id")
+    val workerId: String,
+
+    @SerializedName("auth_methods")
+    val authMethods: List<String> = listOf("paired_token", "pairing_code"),
+
+    @SerializedName("pairing_required")
+    val pairingRequired: Boolean = true,
+
+    @SerializedName("locked_out_secs")
+    val lockedOutSecs: Long = 0L
+)
+
+data class AuthProofPayload(
+    @SerializedName("client_id")
+    val clientId: String = "",
+
+    @SerializedName("client_nonce")
+    val clientNonce: String = "",
+
+    @SerializedName("auth_mode")
+    val authMode: String = "",
+
+    @SerializedName("proof_hex")
+    val proofHex: String = ""
+)
+
+data class AuthResultPayload(
+    @SerializedName("authenticated")
+    val authenticated: Boolean,
+
+    @SerializedName("worker_id")
+    val workerId: String,
+
+    @SerializedName("server_proof")
+    val serverProof: String = "",
+
+    @SerializedName("error")
+    val error: String? = null,
+
+    @SerializedName("locked_out_secs")
+    val lockedOutSecs: Long = 0L
 )
 
 data class HeartbeatPayload(
@@ -115,34 +173,76 @@ data class DataAnalyticsParams(
 )
 
 data class AiWhisperParams(
+    @SerializedName("audio_path") val audioPath: String? = null,
+    @SerializedName("pcm_f32_b64") val pcmF32B64: String? = null,
+    @SerializedName("sample_rate") val sampleRate: Int = 16000,
     @SerializedName("samples_count") val samplesCount: Long = 160000L,
     @SerializedName("model") val model: String = "whisper-tiny",
     @SerializedName("language") val language: String = "en"
 )
 
 data class BrowserCdpParams(
+    @SerializedName("url") val url: String? = null,
+    @SerializedName("html") val html: String? = null,
+    @SerializedName("js_eval") val jsEval: String? = null,
+    @SerializedName("width") val width: Int = 1280,
+    @SerializedName("height") val height: Int = 720,
+    @SerializedName("tabs") val tabs: Int? = null,
     @SerializedName("total_tabs") val totalTabs: Int = 12,
     @SerializedName("active_tabs") val activeTabs: Int = 2
 )
 
 data class MediaFfmpegParams(
-    @SerializedName("frame_count") val frameCount: Int = 600,
-    @SerializedName("resolution") val resolution: String = "1080p",
-    @SerializedName("codec") val codec: String = "h264"
+    @SerializedName("input_path") val inputPath: String? = null,
+    @SerializedName("width") val width: Int = 320,
+    @SerializedName("height") val height: Int = 240,
+    @SerializedName("frame_count") val frameCount: Int = 30,
+    @SerializedName("resolution") val resolution: String? = null,
+    @SerializedName("codec") val codec: String = "h264",
+    @SerializedName("start_frame") val startFrame: Int = 0,
+    @SerializedName("end_frame") val endFrame: Int? = null
 )
 
 data class PhoneClusterParams(
+    @SerializedName("sub_adapter") val subAdapter: String = "chunk_transform.v1",
     @SerializedName("records") val records: Long = 100000L,
     @SerializedName("chunks_count") val chunksCount: Long = 8L,
+    @SerializedName("seed") val seed: Long = 0x123456789ABCDEF0L,
+    @SerializedName("include_host") val includeHost: Boolean = true,
     @SerializedName("nodes") val nodes: Long = 3L
 )
 
 data class LlmModelParams(
-    @SerializedName("tokens") val tokens: Long = 256L,
     @SerializedName("model") val model: String = "llama-3-8b",
+    @SerializedName("prompt") val prompt: String = "",
+    @SerializedName("ctx_size") val ctxSize: Int = 2048,
+    @SerializedName("tokens") val tokens: Long = 64L,
     @SerializedName("layers") val layers: Long = 32L,
     @SerializedName("temperature") val temperature: Float = 0.7f,
-    @SerializedName("seed") val seed: Long = 0x123456789ABCDEF0L
+    @SerializedName("seed") val seed: Long = 0x123456789ABCDEF0L,
+    @SerializedName("rpc_port") val rpcPort: Int = 50052
+)
+
+data class DistributedRenderTileCoords(
+    @SerializedName("x") val x: Int = 0,
+    @SerializedName("y") val y: Int = 0,
+    @SerializedName("width") val width: Int = 64,
+    @SerializedName("height") val height: Int = 64,
+    @SerializedName("tile_index") val tileIndex: Int = 0,
+    @SerializedName("total_tiles") val totalTiles: Int = 1
+)
+
+data class DistributedRenderParams(
+    @SerializedName("job_id") val jobId: String? = null,
+    @SerializedName("backend") val backend: String = "custom",
+    @SerializedName("scene_path") val scenePath: String = "scene.blend",
+    @SerializedName("width") val width: Int = 64,
+    @SerializedName("height") val height: Int = 64,
+    @SerializedName("pixel_format") val pixelFormat: String = "rgba8",
+    @SerializedName("tile") val tile: DistributedRenderTileCoords? = null,
+    @SerializedName("start_frame") val startFrame: Int = 1,
+    @SerializedName("end_frame") val endFrame: Int = 1,
+    @SerializedName("seed") val seed: Long = 0x517CC1B727220A95L
 )
 
 data class JobAcceptedPayload(
@@ -179,6 +279,14 @@ data class JobCancelledPayload(
     @SerializedName("cancelled_at_unix_ms") val cancelledAtUnixMs: Long = System.currentTimeMillis()
 )
 
+data class ResultChunkPayload(
+    @SerializedName("job_id") val jobId: String,
+    @SerializedName("chunk_index") val chunkIndex: Int,
+    @SerializedName("total_chunks") val totalChunks: Int,
+    @SerializedName("data_base64") val dataBase64: String,
+    @SerializedName("sha256") val sha256: String? = null
+)
+
 data class ResultManifestPayload(
     @SerializedName("job_id") val jobId: String,
     @SerializedName("adapter_id") val adapterId: String,
@@ -194,4 +302,76 @@ data class JobErrorPayload(
     @SerializedName("job_id") val jobId: String,
     @SerializedName("error_code") val errorCode: String,
     @SerializedName("message") val message: String
+)
+
+// Plugin Sync Payloads
+
+data class PluginSyncBeginPayload(
+    @SerializedName("plugin_id") val pluginId: String,
+    @SerializedName("adapter_id") val adapterId: String = "",
+    @SerializedName("version") val version: String = "1.0.0",
+    @SerializedName("name") val name: String = "",
+    @SerializedName("description") val description: String = "",
+    @SerializedName("kind") val kind: String = "Native",
+    @SerializedName("manifest_json") val manifestJson: String = "",
+    @SerializedName("payload_size_bytes") val payloadSizeBytes: Long = 0L,
+    @SerializedName("payload_sha256") val payloadSha256: String = ""
+)
+
+data class PluginSyncChunkPayload(
+    @SerializedName("plugin_id") val pluginId: String,
+    @SerializedName("offset") val offset: Long = 0L,
+    @SerializedName("chunk_index") val chunkIndex: Int = 0,
+    @SerializedName("data_base64") val dataBase64: String = ""
+)
+
+data class PluginSyncCompletePayload(
+    @SerializedName("plugin_id") val pluginId: String,
+    @SerializedName("payload_sha256") val payloadSha256: String = ""
+)
+
+data class PluginSyncAckPayload(
+    @SerializedName("plugin_id") val pluginId: String,
+    @SerializedName("success") val success: Boolean,
+    @SerializedName("error") val error: String? = null
+)
+
+data class PluginRemovePayload(
+    @SerializedName("plugin_id") val pluginId: String
+)
+
+// GGML RPC Control & Tunnel Payloads
+
+data class RpcControlPayload(
+    @SerializedName("action") val action: String = "status",
+    @SerializedName("threads") val threads: Int = 4,
+    @SerializedName("port") val port: Int = 50052
+)
+
+data class RpcControlReplyPayload(
+    @SerializedName("status") val status: String,
+    @SerializedName("port") val port: Int,
+    @SerializedName("available_mem_bytes") val availableMemBytes: Long,
+    @SerializedName("error") val error: String? = null
+)
+
+data class RpcTunnelOpenPayload(
+    @SerializedName("tunnel_id") val tunnelId: String,
+    @SerializedName("target_port") val targetPort: Int = 50052
+)
+
+data class RpcTunnelOpenReplyPayload(
+    @SerializedName("tunnel_id") val tunnelId: String,
+    @SerializedName("opened") val opened: Boolean,
+    @SerializedName("error") val error: String? = null
+)
+
+data class RpcTunnelDataPayload(
+    @SerializedName("tunnel_id") val tunnelId: String,
+    @SerializedName("data_base64") val dataBase64: String
+)
+
+data class RpcTunnelClosePayload(
+    @SerializedName("tunnel_id") val tunnelId: String,
+    @SerializedName("reason") val reason: String? = null
 )

@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -190,5 +191,37 @@ class FrameCodecTest {
         val digestSha = FrameCodec.streamDigest(input2, testPayload.size.toLong())
 
         assertThat(digestSha).isEqualTo(echoSha)
+    }
+
+    @Test
+    fun testReadEnvelopeRejectsNullJson() {
+        val jsonBytes = "null".toByteArray(Charsets.UTF_8)
+        val bout = ByteArrayOutputStream()
+        DataOutputStream(bout).use { dos ->
+            dos.writeInt(jsonBytes.size)
+            dos.write(jsonBytes)
+        }
+        val dataIn = DataInputStream(ByteArrayInputStream(bout.toByteArray()))
+        val ex = assertThrows(IOException::class.java) {
+            FrameCodec.readEnvelope(dataIn, gson)
+        }
+        assertThat(ex).hasMessageThat().contains("Malformed or null JSON envelope")
+    }
+
+    @Test
+    fun testReadEnvelopeRejectsBlankKindAndMissingKind() {
+        for (json in listOf("""{"kind":""}""", """{"kind":"   "}""", """{"protocol_version":2}""")) {
+            val jsonBytes = json.toByteArray(Charsets.UTF_8)
+            val bout = ByteArrayOutputStream()
+            DataOutputStream(bout).use { dos ->
+                dos.writeInt(jsonBytes.size)
+                dos.write(jsonBytes)
+            }
+            val dataIn = DataInputStream(ByteArrayInputStream(bout.toByteArray()))
+            val ex = assertThrows(IOException::class.java) {
+                FrameCodec.readEnvelope(dataIn, gson)
+            }
+            assertThat(ex).hasMessageThat().contains("Envelope kind must not be null or blank")
+        }
     }
 }

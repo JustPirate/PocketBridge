@@ -4,9 +4,11 @@ import com.google.gson.Gson
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.math.min
 
 object FrameCodec {
@@ -31,18 +33,19 @@ object FrameCodec {
         val buffer = ByteArray(length)
         input.readFully(buffer)
         val jsonStr = String(buffer, Charsets.UTF_8)
-        return gson.fromJson(jsonStr, Envelope::class.java)
+        val envelope = gson.fromJson(jsonStr, Envelope::class.java)
+            ?: throw IOException("Malformed or null JSON envelope")
+        val rawKind: String? = envelope.kind
+        if (rawKind.isNullOrBlank()) {
+            throw IOException("Envelope kind must not be null or blank")
+        }
+        return envelope
     }
 
     /**
      * Reads [totalBytes] from [input] and immediately echoes them to [output] using a 64KB buffer.
      * Computes SHA-256 incrementally on the fly without extra memory allocations.
      * Keeps memory consumption strictly O(1) regardless of payload size (1MB, 10MB, 100MB).
-     *
-     * @param expectedSha256 Optional pre-computed SHA-256 hex string to verify for parity.
-     * @throws EOFException if the input stream terminates before [totalBytes] are read.
-     * @throws SecurityException if [expectedSha256] is provided and does not match the computed hash.
-     * @return Lowercase hex-encoded SHA-256 digest of the streamed bytes.
      */
     fun streamEcho(
         input: InputStream,
@@ -69,7 +72,7 @@ object FrameCodec {
         }
         output.flush()
 
-        val computedSha256 = md.digest().joinToString("") { "%02x".format(it) }
+        val computedSha256 = md.digest().joinToString("") { "%02x".format(Locale.US, it) }
         if (!expectedSha256.isNullOrBlank()) {
             if (!computedSha256.equals(expectedSha256, ignoreCase = true)) {
                 throw SecurityException("SHA-256 parity verification failed! Expected: $expectedSha256, computed: $computedSha256")
@@ -99,6 +102,6 @@ object FrameCodec {
             md.update(buffer, 0, toRead)
             remaining -= toRead
         }
-        return md.digest().joinToString("") { "%02x".format(it) }
+        return md.digest().joinToString("") { "%02x".format(Locale.US, it) }
     }
 }

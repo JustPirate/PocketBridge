@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -41,7 +42,7 @@ class PowerStateReceiver : BroadcastReceiver() {
 
                 val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
                 _isCharging.value = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                        status == BatteryManager.BATTERY_STATUS_FULL
+                    status == BatteryManager.BATTERY_STATUS_FULL
 
                 val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
                 if (tempTenths > 0) {
@@ -68,7 +69,12 @@ class PowerStateReceiver : BroadcastReceiver() {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
         try {
-            val sticky = context.registerReceiver(this, filter)
+            val sticky = ContextCompat.registerReceiver(
+                context,
+                this,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             sticky?.let { onReceive(context, it) }
             Log.i(TAG, "PowerStateReceiver registered successfully")
         } catch (e: Exception) {

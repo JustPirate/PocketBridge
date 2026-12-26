@@ -9,6 +9,8 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.pocketbridge.worker.MainActivity
+import com.pocketbridge.worker.R
+import java.util.Locale
 
 /**
  * Manages foreground service notifications with dynamic real-time progress indicators,
@@ -23,10 +25,10 @@ object WorkerNotification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "PocketBridge Worker Service",
+                context.getString(R.string.channel_name),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Foreground execution and compute status for PocketBridge worker"
+                description = context.getString(R.string.channel_desc)
                 setShowBadge(false)
             }
             val manager = context.getSystemService(NotificationManager::class.java)
@@ -39,7 +41,7 @@ object WorkerNotification {
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setContentTitle("PocketBridge Worker Active")
             .setContentText(statusMessage)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_worker)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -62,7 +64,7 @@ object WorkerNotification {
         val elapsedSec = elapsedMs / 1000.0
 
         val telemetry = buildString {
-            append("Computing: $percentInt% (${String.format("%.1f", elapsedSec)}s)")
+            append("Computing: $percentInt% (${String.format(Locale.US, "%.1f", elapsedSec)}s)")
             if (batteryPercent != null) {
                 append(" • Bat: $batteryPercent%")
             }
@@ -74,7 +76,7 @@ object WorkerNotification {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setContentTitle("PocketBridge: Running $adapterId")
             .setContentText(telemetry)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_stat_worker)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .setProgress(100, percentInt, false)
