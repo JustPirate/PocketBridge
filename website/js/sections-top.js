@@ -248,6 +248,7 @@ export function mountNavbar({ audience = 'all', onAudienceChange, onNavigate } =
       role: 'dialog',
       'aria-modal': 'true',
       'aria-label': 'Navigation menu',
+      tabindex: '-1',
     },
     [
       createEl('div', { className: 'pb-mobile-drawer-head' }, [
@@ -261,6 +262,16 @@ export function mountNavbar({ audience = 'all', onAudienceChange, onNavigate } =
       mobileLinksList,
     ],
   );
+
+  function getDrawerFocusables() {
+    const selector =
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    return Array.from(drawerEl.querySelectorAll(selector)).filter(
+      (el) =>
+        el.getClientRects().length > 0 &&
+        window.getComputedStyle(el).visibility !== 'hidden',
+    );
+  }
 
   function updateToggleIcon(open) {
     const iconSvg = svgIconEl(open ? 'x' : 'menu', { size: 18, strokeWidth: 2 });
@@ -299,9 +310,40 @@ export function mountNavbar({ audience = 'all', onAudienceChange, onNavigate } =
 
   const onKeyDown = (event) => {
     if (!mobileOpen) return;
+
     if (event.key === 'Escape') {
       event.preventDefault();
       setMobileOpen(false, true);
+      return;
+    }
+
+    if (event.key === 'Tab') {
+      const focusables = getDrawerFocusables();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        drawerEl.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      const inside = active ? drawerEl.contains(active) : false;
+
+      if (!inside) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+
+      if (event.shiftKey) {
+        if (active === first || active === drawerEl) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last) {
+        event.preventDefault();
+        first.focus();
+      }
     }
   };
   window.addEventListener('keydown', onKeyDown);

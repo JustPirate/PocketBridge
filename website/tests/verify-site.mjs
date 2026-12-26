@@ -380,6 +380,20 @@ async function settleAnimations(page, ms = 450) {
   await page.waitForTimeout(ms);
 }
 
+async function waitForDialogSettled(page, dialog) {
+  await dialog.waitFor({ state: 'visible', timeout: 4_000 });
+  await page.evaluate(async () => {
+    const dlg = document.querySelector('[role="dialog"]');
+    if (!dlg) return;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    const animations = dlg.getAnimations({ subtree: true });
+    if (animations.length > 0) {
+      await Promise.allSettled(animations.map((a) => a.finished));
+    }
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+}
+
 async function waitForScrollAndSettle(page, sectionId) {
   let previousY = -1;
   for (let i = 0; i < 16; i += 1) {
@@ -479,9 +493,75 @@ async function openAndVerifyMobileNav(page, targetHref, label) {
 
   await activeMenuBtn.waitFor({ state: 'visible', timeout: 4_000 });
   await activeMenuBtn.click();
+  await page.locator('#pb-mobile-nav-drawer').waitFor({ state: 'visible', timeout: 4_000 });
   await page.waitForTimeout(250);
   await assertNoHorizontalOverflow(page, `${label} mobile menu drawer open`);
   await assertControlsWithinViewport(page, `${label} mobile menu drawer open`);
+
+  // Verify Tab / Shift+Tab focus trap stays strictly inside #pb-mobile-nav-drawer
+  const drawerFocusInfo = await page.evaluate(() => {
+    const drawer = document.getElementById('pb-mobile-nav-drawer');
+    if (!drawer) return null;
+    const selector =
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const focusables = Array.from(drawer.querySelectorAll(selector)).filter(
+      (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden',
+    );
+    const active = document.activeElement;
+    return {
+      focusableCount: focusables.length,
+      initialInside: Boolean(active && drawer.contains(active)),
+      initialIndex: focusables.indexOf(active),
+    };
+  });
+  assert(
+    drawerFocusInfo !== null && drawerFocusInfo.focusableCount >= 7,
+    `[${label}] Expected >= 7 focusable items inside #pb-mobile-nav-drawer, got ${JSON.stringify(drawerFocusInfo)}`,
+  );
+  assert(
+    drawerFocusInfo.initialInside,
+    `[${label}] Initial focus was not placed inside #pb-mobile-nav-drawer: ${JSON.stringify(drawerFocusInfo)}`,
+  );
+
+  await page.keyboard.press('Shift+Tab');
+  const afterShiftTab = await page.evaluate(() => {
+    const drawer = document.getElementById('pb-mobile-nav-drawer');
+    const active = document.activeElement;
+    return {
+      inside: Boolean(drawer && active && drawer.contains(active)),
+      tag: active?.tagName?.toLowerCase() ?? null,
+      href: active?.getAttribute?.('href') ?? null,
+    };
+  });
+  assert(
+    afterShiftTab.inside,
+    `[${label}] Shift+Tab escaped #pb-mobile-nav-drawer: ${JSON.stringify(afterShiftTab)}`,
+  );
+
+  const visitedLabels = new Set();
+  for (let i = 0; i < drawerFocusInfo.focusableCount + 2; i += 1) {
+    await page.keyboard.press('Tab');
+    const step = await page.evaluate(() => {
+      const drawer = document.getElementById('pb-mobile-nav-drawer');
+      const active = document.activeElement;
+      const descriptor = active
+        ? `${active.tagName.toLowerCase()}:${active.getAttribute('href') || active.getAttribute('aria-label') || active.textContent?.trim() || ''}`
+        : 'none';
+      return {
+        inside: Boolean(drawer && active && drawer.contains(active)),
+        descriptor,
+      };
+    });
+    assert(
+      step.inside,
+      `[${label}] Tab step ${i + 1} escaped #pb-mobile-nav-drawer (${step.descriptor})`,
+    );
+    visitedLabels.add(step.descriptor);
+  }
+  assert(
+    visitedLabels.size >= drawerFocusInfo.focusableCount,
+    `[${label}] Expected Tab loop to wrap across all ${drawerFocusInfo.focusableCount} drawer items, visited ${visitedLabels.size}`,
+  );
 
   const drawerLink = page
     .locator(
@@ -620,6 +700,7 @@ async function runDesktopVerification(browser, baseUrl) {
     await page.waitForTimeout(450);
     const maybeDialog = page.locator('[role="dialog"]');
     if (await maybeDialog.isVisible().catch(() => false)) {
+      await waitForDialogSettled(page, maybeDialog);
       await maybeDialog.getByRole('button', { name: /close/i }).first().click();
       await maybeDialog.waitFor({ state: 'hidden', timeout: 3_000 });
     }
@@ -698,7 +779,7 @@ async function runDesktopVerification(browser, baseUrl) {
       .first();
     await aoaCardTrigger.click();
     const dialog = page.locator('[role="dialog"]');
-    await dialog.waitFor({ state: 'visible', timeout: 4_000 });
+    await waitForDialogSettled(page, dialog);
     const aoaDialogText = await dialog.innerText();
     assert(
       aoaDialogText.includes('99-pocketbridge-aoa.rules') && aoaDialogText.includes('pocketbridge'),
@@ -715,7 +796,7 @@ async function runDesktopVerification(browser, baseUrl) {
       .filter({ hasText: 'In-Band GGML RPC Tunnel' })
       .first();
     await rpcCardTrigger.click();
-    await dialog.waitFor({ state: 'visible', timeout: 4_000 });
+    await waitForDialogSettled(page, dialog);
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden', timeout: 4_000 });
     logStep('Verified CapabilityDrawer open & close (Close button + Escape)');
@@ -882,7 +963,7 @@ async function runDesktopVerification(browser, baseUrl) {
       .filter({ hasText: 'llm-llama' })
       .first();
     await llmPluginCard.click();
-    await dialog.waitFor({ state: 'visible', timeout: 4_000 });
+    await waitForDialogSettled(page, dialog);
     const pluginDialogText = await dialog.innerText();
     assert(
       pluginDialogText.includes('libggml_rpc_server.so') && pluginDialogText.includes('llm_pipeline.v1'),
@@ -1110,7 +1191,7 @@ async function runSmallPhone320Verification(browser, baseUrl) {
     await distRenderCard.click();
 
     const dialog = page.locator('[role="dialog"]');
-    await dialog.waitFor({ state: 'visible', timeout: 4_000 });
+    await waitForDialogSettled(page, dialog);
     await assertNoHorizontalOverflow(page, `${label} CapabilityDrawer open`);
     await assertControlsWithinViewport(page, `${label} CapabilityDrawer open`);
 
@@ -1192,7 +1273,7 @@ async function runShortLandscapePhone667Verification(browser, baseUrl) {
     await inspectBtn.click();
 
     const dialog = page.locator('[role="dialog"]');
-    await dialog.waitFor({ state: 'visible', timeout: 4_000 });
+    await waitForDialogSettled(page, dialog);
     await assertNoHorizontalOverflow(page, `${label} CapabilityDrawer open`);
     await assertControlsWithinViewport(page, `${label} CapabilityDrawer open`);
 
@@ -1288,7 +1369,7 @@ async function runShortLandscape844Verification(browser, baseUrl) {
       .first();
     await aoaBtn.click();
     const dialog = page.locator('[role="dialog"]');
-    await dialog.waitFor({ state: 'visible', timeout: 4_000 });
+    await waitForDialogSettled(page, dialog);
     await assertNoHorizontalOverflow(page, `${label} CapabilityDrawer open`);
     await assertControlsWithinViewport(page, `${label} CapabilityDrawer open`);
     await dialog.getByRole('button', { name: /close/i }).first().click();
@@ -1417,7 +1498,7 @@ async function runNetbook1024x600Verification(browser, baseUrl) {
     const inspectBtn = page.getByRole('button', { name: /Inspect AOA 2\.0/i }).first();
     await inspectBtn.click();
     const dialog = page.locator('[role="dialog"]');
-    await dialog.waitFor({ state: 'visible', timeout: 4_000 });
+    await waitForDialogSettled(page, dialog);
     await assertNoHorizontalOverflow(page, `${label} CapabilityDrawer open`);
     await assertControlsWithinViewport(page, `${label} CapabilityDrawer open`);
     await dialog.getByRole('button', { name: /close/i }).first().click();
