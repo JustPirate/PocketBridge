@@ -55,6 +55,7 @@ class UsbAccessoryManager(
 
     private val isConnected = AtomicBoolean(false)
     private val isReceiverRegistered = AtomicBoolean(false)
+    private val detachedByBroadcast = AtomicBoolean(false)
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -81,8 +82,10 @@ class UsbAccessoryManager(
                     val accessory = getAccessoryExtra(intent)
                     Log.i(TAG, "USB Accessory detached broadcast received: $accessory")
                     if (accessory != null && (activeAccessory == null || matches(accessory))) {
+                        detachedByBroadcast.set(true)
                         disconnect("Detached broadcast received")
                     } else if (accessory == null && isConnected.get()) {
+                        detachedByBroadcast.set(true)
                         disconnect("Detached broadcast received with null accessory")
                     }
                 }
@@ -144,9 +147,24 @@ class UsbAccessoryManager(
         val accessory = getAccessoryExtra(intent) ?: return
         Log.i(TAG, "Handling attached intent for accessory: $accessory")
         if (matches(accessory)) {
+            detachedByBroadcast.set(false)
             connect(accessory)
         }
     }
+
+    /**
+     * Returns true if UsbManager currently reports at least one attached matching AOA accessory.
+     */
+    fun hasAttachedMatchingAccessory(): Boolean {
+        return try {
+            usbManager.accessoryList?.any { matches(it) } == true
+        } catch (e: Exception) {
+            Log.w(TAG, "Error inspecting accessoryList: ${e.message}")
+            false
+        }
+    }
+
+    fun wasDetachedByBroadcast(): Boolean = detachedByBroadcast.get()
 
     /**
      * Connects to the specified accessory. If permission is needed, initiates dynamic request.
@@ -184,16 +202,19 @@ class UsbAccessoryManager(
 
     @Synchronized
     private fun openAccessoryInternal(accessory: UsbAccessory) {
+        detachedByBroadcast.set(false)
         if (isConnected.get()) {
             disconnect("Reopening accessory")
         }
 
+        var openedPfd: ParcelFileDescriptor? = null
         try {
             val pfd = usbManager.openAccessory(accessory)
             if (pfd == null) {
                 Log.e(TAG, "usbManager.openAccessory returned null for accessory: $accessory")
                 return
             }
+            openedPfd = pfd
 
             val fd = pfd.fileDescriptor
             val inStream = FileInputStream(fd)
@@ -210,8 +231,28 @@ class UsbAccessoryManager(
 
         } catch (e: Exception) {
             Log.e(TAG, "Failed to open accessory ParcelFileDescriptor: ${e.message}", e)
+            if (openedPfd != null && activePfd !== openedPfd) {
+                try {
+                    openedPfd.close()
+                } catch (_: Exception) {
+                }
+            }
             disconnect("Open failed: ${e.message}")
         }
+    }
+
+    /**
+     * Disconnects only if [pfd] is still the active ParcelFileDescriptor instance.
+     * Prevents an older cancelled session from closing a newly opened AOA descriptor.
+     */
+    @Synchronized
+    fun disconnectIfMatch(pfd: ParcelFileDescriptor, reason: String = "AOA session closed"): Boolean {
+        if (activePfd !== pfd) {
+            Log.d(TAG, "Ignoring disconnectIfMatch($reason): stale PFD (active=${activePfd != null})")
+            return false
+        }
+        disconnect(reason)
+        return true
     }
 
     /**

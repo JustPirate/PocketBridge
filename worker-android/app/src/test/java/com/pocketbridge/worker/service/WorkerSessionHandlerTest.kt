@@ -143,11 +143,10 @@ class WorkerSessionHandlerTest {
         return handler to authManager
     }
 
-    private fun authenticateClient(
+    private fun sendHelloAndReadChallenge(
         pair: PipePair,
-        auth: WorkerAuthManager,
         clientId: String = "host-1"
-    ) {
+    ): AuthChallengePayload {
         FrameCodec.writeEnvelope(
             pair.clientOut,
             Envelope(
@@ -160,8 +159,15 @@ class WorkerSessionHandlerTest {
         assertThat(helloReply.kind).isEqualTo(MessageKind.HELLO)
         val challengeEnv = FrameCodec.readEnvelope(pair.clientIn, gson)
         assertThat(challengeEnv.kind).isEqualTo(MessageKind.AUTH_CHALLENGE)
-        val challenge = gson.fromJson(challengeEnv.payload, AuthChallengePayload::class.java)
+        return gson.fromJson(challengeEnv.payload, AuthChallengePayload::class.java)
+    }
 
+    private fun submitAuthProof(
+        pair: PipePair,
+        auth: WorkerAuthManager,
+        challenge: AuthChallengePayload,
+        clientId: String = "host-1"
+    ) {
         val code = auth.getActivePairingCode()
         val kPair = WorkerAuthManager.derivePairingKey(code)
         val clientNonce = "f".repeat(64)
@@ -183,6 +189,16 @@ class WorkerSessionHandlerTest {
         assertThat(authResEnv.kind).isEqualTo(MessageKind.AUTH_RESULT)
         val authRes = gson.fromJson(authResEnv.payload, AuthResultPayload::class.java)
         assertThat(authRes.authenticated).isTrue()
+    }
+
+    private fun authenticateClient(
+        pair: PipePair,
+        auth: WorkerAuthManager,
+        clientId: String = "host-1"
+    ): AuthChallengePayload {
+        val challenge = sendHelloAndReadChallenge(pair, clientId)
+        submitAuthProof(pair, auth, challenge, clientId)
+        return challenge
     }
 
     @Test
@@ -696,6 +712,113 @@ class WorkerSessionHandlerTest {
 
         FrameCodec.writeEnvelope(pair.clientOut, Envelope(kind = MessageKind.GOODBYE), gson)
         sessionJob.join()
+        scope.cancel()
+    }
+
+    @Test
+    fun testPersistentStreamReHelloIssuesNewChallengeAndRejectsUnauthenticatedHeartbeat() = runBlocking {
+        val (handler, auth) = createHandler()
+        val pair = openPipePair()
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val sessionJob = scope.launch {
+            handler.handleSession(pair.serverIn, pair.serverOut, "test-rehello-unauth", scope)
+        }
+
+        // Client 1 authenticates and exchanges a heartbeat
+        val challenge1 = authenticateClient(pair, auth, clientId = "host-1")
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(kind = MessageKind.HEARTBEAT, payload = gson.toJsonTree(HeartbeatPayload(uptimeMs = 10L))),
+            gson
+        )
+        val hb1 = FrameCodec.readEnvelope(pair.clientIn, gson)
+        assertThat(hb1.kind).isEqualTo(MessageKind.HEARTBEAT)
+
+        // Client 2 sends a fresh HELLO on the same persistent stream without GOODBYE
+        val challenge2 = sendHelloAndReadChallenge(pair, clientId = "host-2")
+        assertThat(challenge2.nonce).isNotEmpty()
+        assertThat(challenge2.nonce).isNotEqualTo(challenge1.nonce)
+
+        // Sending HEARTBEAT before authenticating with the new challenge must be rejected
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(kind = MessageKind.HEARTBEAT, payload = gson.toJsonTree(HeartbeatPayload(uptimeMs = 20L))),
+            gson
+        )
+        val reply = FrameCodec.readEnvelope(pair.clientIn, gson)
+        assertThat(reply.kind).isEqualTo(MessageKind.JOB_ERROR)
+        val err = gson.fromJson(reply.payload, JobErrorPayload::class.java)
+        assertThat(err.errorCode).isEqualTo("UNAUTHENTICATED")
+
+        sessionJob.join()
+        var gotEof = false
+        try {
+            FrameCodec.readEnvelope(pair.clientIn, gson)
+        } catch (_: EOFException) {
+            gotEof = true
+        }
+        assertThat(gotEof).isTrue()
+        scope.cancel()
+    }
+
+    @Test
+    fun testPersistentStreamReHelloAllowsClient2ReauthAndCleansStaleState() = runBlocking {
+        val (handler, auth) = createHandler()
+        val pair = openPipePair()
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val sessionJob = scope.launch {
+            handler.handleSession(pair.serverIn, pair.serverOut, "test-rehello-reauth", scope)
+        }
+
+        // Start a local TCP server to verify stale tunnel cleanup on re-HELLO
+        val targetServer = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val targetPort = targetServer.localPort
+        val acceptedSocketFuture = java.util.concurrent.CompletableFuture<java.net.Socket>()
+        val acceptJob = scope.launch(Dispatchers.IO) {
+            acceptedSocketFuture.complete(targetServer.accept())
+        }
+
+        // Client 1 authenticates, sends HEARTBEAT, opens a tunnel, and exits without GOODBYE
+        val challenge1 = authenticateClient(pair, auth, clientId = "host-1")
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(kind = MessageKind.HEARTBEAT, payload = gson.toJsonTree(HeartbeatPayload(uptimeMs = 11L))),
+            gson
+        )
+        assertThat(FrameCodec.readEnvelope(pair.clientIn, gson).kind).isEqualTo(MessageKind.HEARTBEAT)
+
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(kind = MessageKind.RPC_TUNNEL_OPEN, payload = gson.toJsonTree(RpcTunnelOpenPayload("stale-tun", targetPort))),
+            gson
+        )
+        val openReply = gson.fromJson(FrameCodec.readEnvelope(pair.clientIn, gson).payload, RpcTunnelOpenReplyPayload::class.java)
+        assertThat(openReply.opened).isTrue()
+        val serverSideTunnelSocket = acceptedSocketFuture.get()
+
+        // Client 2 sends fresh HELLO on the same persistent stream without GOODBYE
+        val challenge2 = sendHelloAndReadChallenge(pair, clientId = "host-2")
+        assertThat(challenge2.nonce).isNotEmpty()
+        assertThat(challenge2.nonce).isNotEqualTo(challenge1.nonce)
+
+        // Client 2 authenticates with fresh AUTH_PROOF for challenge2 and exchanges HEARTBEAT
+        submitAuthProof(pair, auth, challenge2, clientId = "host-2")
+        FrameCodec.writeEnvelope(
+            pair.clientOut,
+            Envelope(kind = MessageKind.HEARTBEAT, payload = gson.toJsonTree(HeartbeatPayload(uptimeMs = 22L))),
+            gson
+        )
+        val hb2 = FrameCodec.readEnvelope(pair.clientIn, gson)
+        assertThat(hb2.kind).isEqualTo(MessageKind.HEARTBEAT)
+
+        // Stale tunnel from client 1 should have been closed by re-HELLO cleanup
+        assertThat(serverSideTunnelSocket.getInputStream().read()).isEqualTo(-1)
+
+        FrameCodec.writeEnvelope(pair.clientOut, Envelope(kind = MessageKind.GOODBYE), gson)
+        sessionJob.join()
+        acceptJob.join()
+        serverSideTunnelSocket.close()
+        targetServer.close()
         scope.cancel()
     }
 }

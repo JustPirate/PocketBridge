@@ -26,10 +26,12 @@ import com.pocketbridge.worker.service.WorkerNotification
 import com.pocketbridge.worker.service.WorkerSessionHandler
 import com.pocketbridge.worker.usb.UsbAccessoryManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
@@ -58,6 +60,11 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
         const val ACTION_RESUME = "com.pocketbridge.worker.RESUME"
         const val ACTION_TOGGLE_LAN = "com.pocketbridge.worker.TOGGLE_LAN"
         const val ACTION_REGENERATE_PAIR_CODE = "com.pocketbridge.worker.REGENERATE_PAIR_CODE"
+
+        private const val AOA_NORMAL_SESSION_MIN_MS = 500L
+        private const val AOA_NORMAL_RESCAN_DELAY_MS = 150L
+        private const val AOA_RAPID_RESCAN_BASE_DELAY_MS = 300L
+        private const val AOA_MAX_RAPID_RETRIES = 5
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning
@@ -115,7 +122,11 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
     private val powerStateReceiver = PowerStateReceiver()
 
     private var usbAccessoryManager: UsbAccessoryManager? = null
+    @Volatile
     private var aoaSessionJob: Job? = null
+    @Volatile
+    private var aoaRescanJob: Job? = null
+    private val aoaRapidRetryCount = AtomicInteger(0)
 
     override fun onCreate() {
         super.onCreate()
@@ -245,6 +256,7 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
             intent?.action == ACTION_CHECK_ACCESSORY ||
             intent?.action == ACTION_ACCESSORY_ATTACHED
         ) {
+            aoaRapidRetryCount.set(0)
             if (intent.hasExtra(UsbManager.EXTRA_ACCESSORY)) {
                 usbAccessoryManager?.handleAttachedIntent(intent)
             } else {
@@ -323,9 +335,14 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
         outputStream: FileOutputStream
     ) {
         log("AOA Connected: ${accessory.model} (${accessory.manufacturer})")
-        aoaSessionJob?.cancel()
+        aoaRescanJob?.cancel()
+        aoaRescanJob = null
+        val previousJob = aoaSessionJob
+        val sessionStartMs = System.currentTimeMillis()
+        var closedFromOnClose = false
 
-        aoaSessionJob = serviceScope.launch(Dispatchers.IO) {
+        lateinit var currentJob: Job
+        currentJob = serviceScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             _activeTransport.value = "AOA"
             val status = currentStandbyStatus()
             _statusText.value = status
@@ -339,24 +356,77 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
                     scope = this,
                     isCancelled = { !isActive },
                     onClose = {
-                        usbAccessoryManager?.disconnect("AOA session closed")
+                        closedFromOnClose = true
+                        usbAccessoryManager?.disconnectIfMatch(pfd, "AOA session closed")
                     }
                 )
             } finally {
-                if (_activeTransport.value == "AOA") {
-                    _activeTransport.value = if (activeTcpClients.get() > 0) "TCP" else "NONE"
-                    val nextStatus = currentStandbyStatus()
-                    _statusText.value = nextStatus
-                    WorkerNotification.updateIdle(this@WorkerService, nextStatus)
-                    log("AOA session ended; reverted to ${if (activeTcpClients.get() > 0) "TCP" else "TCP standby"}")
+                val isCurrentSession = (aoaSessionJob === currentJob)
+                if (isCurrentSession) {
+                    aoaSessionJob = null
+                    if (_activeTransport.value == "AOA") {
+                        _activeTransport.value = if (activeTcpClients.get() > 0) "TCP" else "NONE"
+                        val nextStatus = currentStandbyStatus()
+                        _statusText.value = nextStatus
+                        WorkerNotification.updateIdle(this@WorkerService, nextStatus)
+                        log("AOA session ended; reverted to ${if (activeTcpClients.get() > 0) "TCP" else "TCP standby"}")
+                    }
+                }
+
+                val detachedByBroadcast = usbAccessoryManager?.wasDetachedByBroadcast() == true
+                val shouldRescan = isCurrentSession &&
+                    _isRunning.value &&
+                    serviceScope.isActive &&
+                    !detachedByBroadcast &&
+                    (closedFromOnClose || isActive) &&
+                    usbAccessoryManager?.hasAttachedMatchingAccessory() == true
+
+                if (shouldRescan) {
+                    val sessionDurationMs = System.currentTimeMillis() - sessionStartMs
+                    val delayMs = if (sessionDurationMs >= AOA_NORMAL_SESSION_MIN_MS) {
+                        aoaRapidRetryCount.set(0)
+                        AOA_NORMAL_RESCAN_DELAY_MS
+                    } else {
+                        val attempt = aoaRapidRetryCount.incrementAndGet()
+                        if (attempt > AOA_MAX_RAPID_RETRIES) {
+                            log("AOA rapid reconnect limit ($AOA_MAX_RAPID_RETRIES) reached; stopping auto-rescan")
+                            null
+                        } else {
+                            AOA_RAPID_RESCAN_BASE_DELAY_MS shl (attempt - 1)
+                        }
+                    }
+
+                    if (delayMs != null) {
+                        aoaRescanJob?.cancel()
+                        aoaRescanJob = serviceScope.launch(Dispatchers.IO) {
+                            delay(delayMs)
+                            if (isActive &&
+                                _isRunning.value &&
+                                usbAccessoryManager?.wasDetachedByBroadcast() != true &&
+                                usbAccessoryManager?.hasAttachedMatchingAccessory() == true
+                            ) {
+                                log("Re-scanning AOA accessory after session end (delay=${delayMs}ms)")
+                                usbAccessoryManager?.scanAndConnect()
+                            }
+                        }
+                    }
                 }
             }
         }
+
+        aoaSessionJob = currentJob
+        previousJob?.cancel()
+        currentJob.start()
     }
 
     override fun onAccessoryDisconnected() {
         log("AOA Accessory disconnected")
         aoaSessionJob?.cancel()
+        if (usbAccessoryManager?.wasDetachedByBroadcast() == true) {
+            aoaRescanJob?.cancel()
+            aoaRescanJob = null
+            aoaRapidRetryCount.set(0)
+        }
         wakeLockManager.releaseAll()
 
         if (_activeTransport.value == "AOA") {
@@ -455,6 +525,11 @@ class WorkerService : Service(), UsbAccessoryManager.Listener {
         _statusText.value = "Stopped"
         _activeTransport.value = "NONE"
         log("Stopping worker service...")
+        aoaRescanJob?.cancel()
+        aoaRescanJob = null
+        aoaSessionJob?.cancel()
+        aoaSessionJob = null
+        aoaRapidRetryCount.set(0)
         lanDiscoveryManager.stopAdvertising()
         rpcBackend.stop()
         tcpAcceptJob?.cancel()

@@ -55,10 +55,12 @@ import com.pocketbridge.worker.runtime.WebRendererBackend
 import com.pocketbridge.worker.security.WorkerAuthManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -153,9 +155,28 @@ class WorkerSessionHandler(
         val sessionJobIds = ConcurrentHashMap.newKeySet<String>()
         val activeTunnels = ConcurrentHashMap<String, Pair<Socket, Job>>()
         val failedPluginSyncs = mutableSetOf<String>()
+        val sessionGeneration = AtomicLong(0L)
 
         var authenticated = !requireAuth
         var pendingChallengeNonce: String? = null
+
+        fun cleanupActiveTunnels() {
+            for (tunnelId in activeTunnels.keys.toList()) {
+                activeTunnels.remove(tunnelId)?.let { (sock, readerJob) ->
+                    readerJob.cancel()
+                    try { sock.close() } catch (_: Exception) {}
+                }
+            }
+        }
+
+        fun cancelSessionJobs(reason: String) {
+            for (jobId in sessionJobIds.toList()) {
+                onLog("[$sessionName] Cancelling job $jobId ($reason)")
+                taskRuntime.cancelJob(jobId)
+                onWakeLockRelease(jobId)
+            }
+            sessionJobIds.clear()
+        }
 
         try {
             while (scope.isActive && !isCancelled()) {
@@ -177,6 +198,15 @@ class WorkerSessionHandler(
                 when (envelope.kind) {
                     MessageKind.HELLO -> {
                         onLog("[$sessionName] Received HELLO handshake from host")
+                        // Reset per-client auth and clean up any stale state from an abruptly
+                        // terminated prior host command sharing the same persistent stream.
+                        sessionGeneration.incrementAndGet()
+                        authenticated = !requireAuth
+                        pendingChallengeNonce = null
+                        cleanupActiveTunnels()
+                        failedPluginSyncs.clear()
+                        cancelSessionJobs("superseded by new HELLO")
+
                         val helloReply = HelloPayload(
                             agentName = "pocketbridge-android",
                             agentVersion = agentVersion,
@@ -391,7 +421,8 @@ class WorkerSessionHandler(
                                         val sock = Socket()
                                         sock.connect(InetSocketAddress("127.0.0.1", targetPort), 2000)
 
-                                        val readerJob = scope.launch(Dispatchers.IO) {
+                                        val readerGeneration = sessionGeneration.get()
+                                        val readerJob = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
                                             val buf = ByteArray(32 * 1024)
                                             try {
                                                 val sockIn = sock.getInputStream()
@@ -399,6 +430,7 @@ class WorkerSessionHandler(
                                                     val n = sockIn.read(buf)
                                                     if (n == -1) break
                                                     if (n > 0) {
+                                                        if (sessionGeneration.get() != readerGeneration) break
                                                         val b64 = Base64.getEncoder().encodeToString(buf.copyOf(n))
                                                         val dataEnv = Envelope(
                                                             kind = MessageKind.RPC_TUNNEL_DATA,
@@ -409,19 +441,22 @@ class WorkerSessionHandler(
                                                 }
                                             } catch (_: Exception) {
                                             } finally {
-                                                activeTunnels.remove(tunnelId)
+                                                val removedByReader = activeTunnels.remove(tunnelId) != null
                                                 try { sock.close() } catch (_: Exception) {}
-                                                tryWriteEnvelope(
-                                                    dataOut,
-                                                    Envelope(
-                                                        kind = MessageKind.RPC_TUNNEL_CLOSE,
-                                                        payload = gson.toJsonTree(RpcTunnelClosePayload(tunnelId, "eof"))
+                                                if (removedByReader && sessionGeneration.get() == readerGeneration) {
+                                                    tryWriteEnvelope(
+                                                        dataOut,
+                                                        Envelope(
+                                                            kind = MessageKind.RPC_TUNNEL_CLOSE,
+                                                            payload = gson.toJsonTree(RpcTunnelClosePayload(tunnelId, "eof"))
+                                                        )
                                                     )
-                                                )
+                                                }
                                             }
                                         }
 
                                         activeTunnels[tunnelId] = sock to readerJob
+                                        readerJob.start()
                                         safeWriteEnvelope(
                                             dataOut,
                                             Envelope(
@@ -521,7 +556,8 @@ class WorkerSessionHandler(
                                         sessionName = sessionName,
                                         scope = scope,
                                         dataOut = dataOut,
-                                        sessionJobIds = sessionJobIds
+                                        sessionJobIds = sessionJobIds,
+                                        sessionGeneration = sessionGeneration
                                     )
                                 }
                             }
@@ -551,18 +587,8 @@ class WorkerSessionHandler(
         } catch (e: Exception) {
             onLog("[$sessionName] Session ended with error: ${e.message}")
         } finally {
-            for ((_, pair) in activeTunnels) {
-                pair.second.cancel()
-                try { pair.first.close() } catch (_: Exception) {}
-            }
-            activeTunnels.clear()
-
-            for (jobId in sessionJobIds) {
-                onLog("[$sessionName] Cancelling active job $jobId due to session termination")
-                taskRuntime.cancelJob(jobId)
-                onWakeLockRelease(jobId)
-            }
-            sessionJobIds.clear()
+            cleanupActiveTunnels()
+            cancelSessionJobs("session termination")
 
             try { dataOut.flush() } catch (_: Exception) {}
             try { dataIn.close() } catch (_: Exception) {}
@@ -583,7 +609,8 @@ class WorkerSessionHandler(
         sessionName: String,
         scope: CoroutineScope,
         dataOut: DataOutputStream,
-        sessionJobIds: MutableSet<String>
+        sessionJobIds: MutableSet<String>,
+        sessionGeneration: AtomicLong
     ) {
         if (isPausedProvider()) {
             onLog("[$sessionName] Job ${submit.jobId} rejected: WORKER_PAUSED")
@@ -650,7 +677,11 @@ class WorkerSessionHandler(
             Envelope(kind = MessageKind.JOB_STARTED, payload = gson.toJsonTree(started))
         )
 
+        val launchGeneration = sessionGeneration.get()
         val reportProgress: suspend (Float) -> Unit = { fraction ->
+            if (sessionGeneration.get() != launchGeneration) {
+                throw CancellationException("Session superseded by new HELLO")
+            }
             val elapsed = System.currentTimeMillis() - accept.acceptedAtUnixMs
             onProgressNotification(submit.adapterId, fraction, elapsed)
             val prog = JobProgressPayload(
@@ -747,6 +778,9 @@ class WorkerSessionHandler(
                         val params = gson.fromJson(submit.inputParameters, DistributedRenderParams::class.java)
                             ?: DistributedRenderParams()
                         val res = DistributedRenderingEngine.execute(params, reportProgress)
+                        if (sessionGeneration.get() != launchGeneration) {
+                            throw CancellationException("Session superseded by new HELLO")
+                        }
                         emitResultChunks(dataOut, submit.jobId, res.bytes)
                         ResultManifestPayload(
                             jobId = submit.jobId,
@@ -812,6 +846,9 @@ class WorkerSessionHandler(
                         val params = gson.fromJson(submit.inputParameters, MediaFfmpegParams::class.java)
                             ?: MediaFfmpegParams()
                         val res = MediaFfmpegEngine.execute(params, mediaCodecBackend, reportProgress)
+                        if (sessionGeneration.get() != launchGeneration) {
+                            throw CancellationException("Session superseded by new HELLO")
+                        }
                         emitResultChunks(dataOut, submit.jobId, res.bitstream)
                         ResultManifestPayload(
                             jobId = submit.jobId,
@@ -844,27 +881,35 @@ class WorkerSessionHandler(
                     else -> throw IllegalArgumentException("Unsupported adapter: ${submit.adapterId}")
                 }
 
-                safeWriteEnvelope(
-                    dataOut,
-                    Envelope(kind = MessageKind.RESULT_MANIFEST, payload = gson.toJsonTree(manifest))
-                )
-                onLog("[$sessionName] Job ${submit.jobId} (${submit.adapterId}) finished in ${manifest.computeDurationMs}ms")
+                if (sessionGeneration.get() == launchGeneration) {
+                    safeWriteEnvelope(
+                        dataOut,
+                        Envelope(kind = MessageKind.RESULT_MANIFEST, payload = gson.toJsonTree(manifest))
+                    )
+                    onLog("[$sessionName] Job ${submit.jobId} (${submit.adapterId}) finished in ${manifest.computeDurationMs}ms")
+                }
             } catch (_: CancellationException) {
                 onLog("[$sessionName] Job ${submit.jobId} cancelled")
-                tryWriteEnvelope(
-                    dataOut,
-                    Envelope(kind = MessageKind.CANCELLED, payload = gson.toJsonTree(JobCancelledPayload(submit.jobId)))
-                )
+                if (sessionGeneration.get() == launchGeneration) {
+                    tryWriteEnvelope(
+                        dataOut,
+                        Envelope(kind = MessageKind.CANCELLED, payload = gson.toJsonTree(JobCancelledPayload(submit.jobId)))
+                    )
+                }
             } catch (e: Throwable) {
                 onLog("[$sessionName] Job ${submit.jobId} failed: ${e.message}")
-                val err = JobErrorPayload(submit.jobId, "EXECUTION_ERROR", e.message ?: "Unknown error")
-                tryWriteEnvelope(
-                    dataOut,
-                    Envelope(kind = MessageKind.JOB_ERROR, payload = gson.toJsonTree(err))
-                )
+                if (sessionGeneration.get() == launchGeneration) {
+                    val err = JobErrorPayload(submit.jobId, "EXECUTION_ERROR", e.message ?: "Unknown error")
+                    tryWriteEnvelope(
+                        dataOut,
+                        Envelope(kind = MessageKind.JOB_ERROR, payload = gson.toJsonTree(err))
+                    )
+                }
             } finally {
                 onWakeLockRelease(submit.jobId)
-                onIdleNotification()
+                if (sessionGeneration.get() == launchGeneration) {
+                    onIdleNotification()
+                }
                 taskRuntime.unregisterJob(submit.jobId)
                 sessionJobIds.remove(submit.jobId)
             }
