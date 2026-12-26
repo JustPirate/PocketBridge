@@ -55,6 +55,7 @@ done
 HOST_BIN="$PROJECT_ROOT/host/target/release/pocketbridge"
 if [[ "$SKIP_BUILD" -eq 0 ]] || [[ ! -x "$HOST_BIN" ]]; then
     echo "[1/5] Building pocketbridge release binary..."
+    export RUSTFLAGS=""
     cargo build --manifest-path "$PROJECT_ROOT/host/Cargo.toml" --release --workspace
 else
     echo "[1/5] Using existing release binary: $HOST_BIN"
