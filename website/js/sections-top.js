@@ -15,11 +15,17 @@ import {
   prefersReducedMotion,
 } from './dom.js';
 import { bridgeEmblem, icon } from './icons.js';
+import { applyTheme, getTheme, toggleTheme } from './theme.js';
 
 const AUDIENCE_OPTIONS = [
   { value: 'all', label: 'All' },
   { value: 'end-user', label: 'End Users' },
   { value: 'developer', label: 'Developers' },
+];
+
+const THEME_OPTIONS = [
+  { value: 'dark', label: 'Dark' },
+  { value: 'light', label: 'Light' },
 ];
 
 const AUDIENCE_SUBTITLES = {
@@ -58,18 +64,28 @@ function createEmblemEl() {
   return frag.firstElementChild;
 }
 
-export function mountNavbar({ audience = 'all', onAudienceChange, onNavigate } = {}) {
+export function mountNavbar({
+  audience = 'all',
+  theme,
+  onAudienceChange,
+  onThemeToggle,
+  onThemeChange,
+  onNavigate,
+} = {}) {
   const headerEl = document.getElementById('pb-navbar');
   const mobileRootEl = document.getElementById('pb-mobile-nav-root');
   if (!headerEl) {
-    return { setAudience() {}, destroy() {} };
+    return { setAudience() {}, setTheme() {}, destroy() {} };
   }
 
   let currentAudience = audience;
+  let currentTheme =
+    theme === 'light' || theme === 'dark' ? theme : getTheme();
   let mobileOpen = false;
 
   const desktopAudButtons = new Map();
   const mobileAudButtons = new Map();
+  const mobileThemeButtons = new Map();
 
   const handleLinkClick = (event, sectionId) => {
     setMobileOpen(false, false);
@@ -144,6 +160,23 @@ export function mountNavbar({ audience = 'all', onAudienceChange, onNavigate } =
     }),
   );
 
+  const themeToggleLabelEl = createEl('span', {
+    className: 'pb-theme-toggle-label',
+  });
+
+  const themeToggleBtn = createEl('button', {
+    type: 'button',
+    id: 'pb-theme-toggle',
+    className: 'pb-theme-toggle',
+    'data-theme-toggle': 'true',
+    'data-theme-state': currentTheme,
+    onClick: () => {
+      const nextTheme =
+        typeof onThemeToggle === 'function' ? onThemeToggle() : toggleTheme();
+      syncThemeControls(nextTheme || getTheme());
+    },
+  });
+
   const toggleBtn = createEl(
     'button',
     {
@@ -166,7 +199,11 @@ export function mountNavbar({ audience = 'all', onAudienceChange, onNavigate } =
     [
       brandLink,
       navList,
-      createEl('div', { className: 'pb-nav-actions' }, [desktopAudPill, toggleBtn]),
+      createEl('div', { className: 'pb-nav-actions' }, [
+        desktopAudPill,
+        themeToggleBtn,
+        toggleBtn,
+      ]),
     ],
   );
 
@@ -240,6 +277,38 @@ export function mountNavbar({ audience = 'all', onAudienceChange, onNavigate } =
     ),
   );
 
+  const mobileThemeRow = createEl('div', { className: 'pb-mobile-theme-row' }, [
+    createEl('span', {
+      className: 'pb-mobile-drawer-label',
+      textContent: 'Appearance',
+    }),
+    createEl(
+      'div',
+      {
+        className: 'pb-audience-pill',
+        role: 'group',
+        'aria-label': 'Theme mode',
+      },
+      THEME_OPTIONS.map((opt) => {
+        const btn = createEl('button', {
+          type: 'button',
+          className: 'pb-audience-btn',
+          'aria-pressed': currentTheme === opt.value ? 'true' : 'false',
+          textContent: opt.label,
+          onClick: () => {
+            const nextTheme =
+              typeof onThemeChange === 'function'
+                ? onThemeChange(opt.value)
+                : applyTheme(opt.value);
+            syncThemeControls(nextTheme || opt.value);
+          },
+        });
+        mobileThemeButtons.set(opt.value, btn);
+        return btn;
+      }),
+    ),
+  ]);
+
   const drawerEl = createEl(
     'div',
     {
@@ -259,9 +328,39 @@ export function mountNavbar({ audience = 'all', onAudienceChange, onNavigate } =
         mobileCloseBtn,
       ]),
       mobileAudPill,
+      mobileThemeRow,
       mobileLinksList,
     ],
   );
+
+  function syncThemeControls(nextTheme) {
+    const resolved = nextTheme === 'light' ? 'light' : 'dark';
+    currentTheme = resolved;
+
+    const isDark = resolved === 'dark';
+    const nextActionLabel = isDark
+      ? 'Switch to light theme'
+      : 'Switch to dark theme';
+    const iconSvg = svgIconEl(isDark ? 'sun' : 'moon', {
+      size: 16,
+      strokeWidth: 2,
+    });
+
+    themeToggleLabelEl.textContent = isDark ? 'Light' : 'Dark';
+    themeToggleBtn.setAttribute('data-theme-state', resolved);
+    themeToggleBtn.setAttribute('aria-label', nextActionLabel);
+    themeToggleBtn.setAttribute('title', nextActionLabel);
+    themeToggleBtn.replaceChildren(
+      ...(iconSvg ? [iconSvg] : []),
+      themeToggleLabelEl,
+    );
+
+    for (const [val, btn] of mobileThemeButtons.entries()) {
+      btn.setAttribute('aria-pressed', resolved === val ? 'true' : 'false');
+    }
+  }
+
+  syncThemeControls(currentTheme);
 
   function getDrawerFocusables() {
     const selector =
@@ -357,6 +456,9 @@ export function mountNavbar({ audience = 'all', onAudienceChange, onNavigate } =
       for (const [val, btn] of mobileAudButtons.entries()) {
         btn.setAttribute('aria-pressed', currentAudience === val ? 'true' : 'false');
       }
+    },
+    setTheme(nextTheme) {
+      syncThemeControls(nextTheme);
     },
     destroy() {
       window.removeEventListener('keydown', onKeyDown);

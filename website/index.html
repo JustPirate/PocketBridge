@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -8,7 +8,24 @@
       name="description"
       content="Turn an Android smartphone into a paired Linux co-processor and distributed LLM inference worker over USB AOA 2.0 or authenticated LAN — with zero developer tools required."
     />
-    <meta name="theme-color" content="#F5F5F7" />
+    <meta name="theme-color" content="#1A1D24" />
+    <script>
+      (function () {
+        var theme = 'dark';
+        try {
+          var saved = window.localStorage.getItem('pb-theme');
+          if (saved === 'light' || saved === 'dark') {
+            theme = saved;
+          }
+        } catch (err) {}
+        document.documentElement.setAttribute('data-theme', theme);
+        document.documentElement.style.colorScheme = theme;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+          meta.setAttribute('content', theme === 'light' ? '#F5F5F7' : '#1A1D24');
+        }
+      })();
+    </script>
     <link
       rel="icon"
       type="image/svg+xml"

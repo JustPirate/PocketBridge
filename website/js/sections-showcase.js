@@ -1708,7 +1708,7 @@ export function mountBenchmarkCompare() {
                 padding: '12px 14px',
                 borderRadius: '12px',
                 background: 'var(--pb-emerald-tint)',
-                border: '1px solid rgba(5, 150, 105, 0.2)',
+                border: '1px solid var(--pb-emerald-border)',
               },
             },
             [
@@ -1832,9 +1832,11 @@ export function mountBenchmarkCompare() {
       const selected = id === model.id;
       ref.btn.setAttribute('aria-selected', selected ? 'true' : 'false');
       ref.badgeEl.style.background = selected
-        ? 'rgba(255,255,255,0.16)'
+        ? 'var(--pb-pill-active-tag-bg)'
         : 'var(--pb-bg)';
-      ref.badgeEl.style.color = selected ? '#FFFFFF' : 'var(--pb-ink-secondary)';
+      ref.badgeEl.style.color = selected
+        ? 'var(--pb-pill-active-ink)'
+        : 'var(--pb-ink-secondary)';
     }
 
     modelNameEl.textContent = model.name;
@@ -2177,7 +2179,7 @@ export function mountInstallStrip() {
               'pre',
               {
                 className: 'pb-code-block',
-                style: { margin: '0', color: '#F5F5F7' },
+                style: { margin: '0', color: 'var(--pb-studio-ink)' },
               },
               [commandsCodeEl],
             ),

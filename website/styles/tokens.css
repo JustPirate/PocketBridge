@@ -1,19 +1,5 @@
 :root {
-  /* Gallery Light Palette (Apple Store Inspired) */
-  --pb-bg: #f5f5f7;
-  --pb-bg-elevated: #ffffff;
-  --pb-bg-subtle: #ebebf0;
-  --pb-bg-tint: #fafafc;
-  --pb-nav-bg: rgba(251, 251, 253, 0.86);
-
-  /* Light-surface Ink (high contrast >= 4.5:1) */
-  --pb-ink: #1d1d1f;
-  --pb-ink-secondary: #515154;
-  --pb-ink-muted: #616166;
-  --pb-hairline: rgba(0, 0, 0, 0.08);
-  --pb-hairline-strong: rgba(0, 0, 0, 0.14);
-
-  /* Obsidian Studio Palette (Protocol Canvas & TUI/CLI Console) */
+  /* Obsidian Studio Palette (Constant across themes for Protocol Canvas & TUI/CLI Console) */
   --pb-studio-bg: #0b0d12;
   --pb-studio-elevated: #121620;
   --pb-studio-recessed: #07090d;
@@ -22,25 +8,15 @@
   --pb-studio-ink-muted: #8b93a7;
   --pb-studio-hairline: rgba(255, 255, 255, 0.1);
   --pb-studio-hairline-strong: rgba(255, 255, 255, 0.18);
+  --pb-studio-control-border: #767d8f;
+  --pb-studio-control-border-hover: #969eb3;
 
-  /* Brand & Semantic Accents */
-  --pb-accent: #0066cc;
-  --pb-accent-hover: #0055b3;
-  --pb-accent-tint: rgba(0, 102, 204, 0.08);
-  --pb-accent-tint-strong: rgba(0, 102, 204, 0.14);
   --pb-accent-on-dark: #4da3ff;
-
-  --pb-emerald: #059669;
-  --pb-emerald-tint: rgba(5, 150, 105, 0.1);
   --pb-emerald-on-dark: #34d399;
-
-  --pb-amber: #b45309;
-  --pb-amber-signal: #d97706;
-  --pb-amber-tint: rgba(217, 119, 6, 0.11);
   --pb-amber-on-dark: #fbbf24;
-
-  --pb-red: #dc2626;
   --pb-red-on-dark: #f87171;
+
+  --pb-shadow-studio: 0 20px 56px rgba(0, 0, 0, 0.45);
 
   /* Typography */
   --pb-font-sans: 'Figtree', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -53,12 +29,6 @@
   --pb-radius-lg: 24px;
   --pb-radius-xl: 28px;
   --pb-radius-pill: 9999px;
-
-  /* Soft Offset Elevation (never zero-offset colored halo) */
-  --pb-shadow-card: 0 2px 12px rgba(0, 0, 0, 0.04), 0 10px 28px rgba(0, 0, 0, 0.04);
-  --pb-shadow-card-hover: 0 6px 20px rgba(0, 0, 0, 0.06), 0 18px 40px rgba(0, 0, 0, 0.08);
-  --pb-shadow-drawer: -12px 0 44px rgba(0, 0, 0, 0.14);
-  --pb-shadow-studio: 0 20px 56px rgba(0, 0, 0, 0.45);
 
   /* Fluid Layout & Spacing */
   --pb-container-max: 1280px;
@@ -80,6 +50,117 @@
   --pb-z-backdrop: 80;
   --pb-z-drawer: 90;
   --pb-z-toast: 100;
+}
+
+/* Dark Theme Default (distinct slate-graphite palette separated from Obsidian Studio) */
+:root,
+:root[data-theme='dark'] {
+  --pb-bg: #1a1d24;
+  --pb-bg-elevated: #242832;
+  --pb-bg-subtle: #2e3340;
+  --pb-bg-tint: #1f232c;
+  --pb-nav-bg: rgba(26, 29, 36, 0.88);
+  --pb-drawer-nav-bg: rgba(31, 35, 44, 0.97);
+  --pb-backdrop-nav: rgba(5, 7, 11, 0.64);
+  --pb-backdrop-drawer: rgba(5, 7, 11, 0.68);
+
+  --pb-ink: #f2f4f8;
+  --pb-ink-secondary: #c2c8d4;
+  --pb-ink-muted: #9ca4b5;
+  --pb-hairline: rgba(255, 255, 255, 0.1);
+  --pb-hairline-strong: rgba(255, 255, 255, 0.18);
+  --pb-hairline-hover: rgba(255, 255, 255, 0.28);
+  --pb-control-border: #767d8f;
+  --pb-control-border-hover: #969eb3;
+
+  --pb-accent: #5aa9ff;
+  --pb-accent-hover: #7bbbff;
+  --pb-accent-btn: #0b66c3;
+  --pb-accent-btn-hover: #0956a6;
+  --pb-accent-tint: rgba(90, 169, 255, 0.14);
+  --pb-accent-tint-strong: rgba(90, 169, 255, 0.22);
+  --pb-accent-border: rgba(90, 169, 255, 0.36);
+
+  --pb-emerald: #34d399;
+  --pb-emerald-tint: rgba(52, 211, 153, 0.14);
+  --pb-emerald-border: rgba(52, 211, 153, 0.28);
+
+  --pb-amber: #fbbf24;
+  --pb-amber-signal: #fbbf24;
+  --pb-amber-tint: rgba(251, 191, 36, 0.14);
+
+  --pb-red: #f87171;
+
+  --pb-segment-bg: #14171d;
+  --pb-segment-active-bg: #2e3340;
+  --pb-pill-active-bg: #f2f4f8;
+  --pb-pill-active-ink: #111318;
+  --pb-pill-active-tag-bg: rgba(17, 19, 24, 0.12);
+
+  --pb-selection-bg: rgba(90, 169, 255, 0.28);
+  --pb-scrollbar-thumb: rgba(242, 244, 248, 0.22);
+  --pb-scrollbar-thumb-hover: rgba(242, 244, 248, 0.38);
+
+  --pb-shadow-card: 0 2px 12px rgba(0, 0, 0, 0.28), 0 10px 28px rgba(0, 0, 0, 0.24);
+  --pb-shadow-card-hover: 0 6px 20px rgba(0, 0, 0, 0.34), 0 18px 40px rgba(0, 0, 0, 0.34);
+  --pb-shadow-drawer: -12px 0 44px rgba(0, 0, 0, 0.45);
+  --pb-shadow-drawer-nav: 0 18px 40px rgba(0, 0, 0, 0.42);
+  --pb-shadow-segment: 0 1px 4px rgba(0, 0, 0, 0.32);
+}
+
+/* Gallery Light Theme (Apple Store Inspired) */
+:root[data-theme='light'] {
+  --pb-bg: #f5f5f7;
+  --pb-bg-elevated: #ffffff;
+  --pb-bg-subtle: #ebebf0;
+  --pb-bg-tint: #fafafc;
+  --pb-nav-bg: rgba(251, 251, 253, 0.86);
+  --pb-drawer-nav-bg: rgba(251, 251, 253, 0.97);
+  --pb-backdrop-nav: rgba(29, 29, 31, 0.28);
+  --pb-backdrop-drawer: rgba(11, 13, 18, 0.45);
+
+  --pb-ink: #1d1d1f;
+  --pb-ink-secondary: #515154;
+  --pb-ink-muted: #616166;
+  --pb-hairline: rgba(0, 0, 0, 0.08);
+  --pb-hairline-strong: rgba(0, 0, 0, 0.14);
+  --pb-hairline-hover: rgba(0, 0, 0, 0.22);
+  --pb-control-border: #73757c;
+  --pb-control-border-hover: #52545b;
+
+  --pb-accent: #0066cc;
+  --pb-accent-hover: #0055b3;
+  --pb-accent-btn: #0066cc;
+  --pb-accent-btn-hover: #0055b3;
+  --pb-accent-tint: rgba(0, 102, 204, 0.08);
+  --pb-accent-tint-strong: rgba(0, 102, 204, 0.14);
+  --pb-accent-border: rgba(0, 102, 204, 0.24);
+
+  --pb-emerald: #047857;
+  --pb-emerald-tint: rgba(5, 150, 105, 0.1);
+  --pb-emerald-border: rgba(5, 150, 105, 0.2);
+
+  --pb-amber: #92400e;
+  --pb-amber-signal: #b45309;
+  --pb-amber-tint: rgba(217, 119, 6, 0.11);
+
+  --pb-red: #dc2626;
+
+  --pb-segment-bg: #ebebf0;
+  --pb-segment-active-bg: #ffffff;
+  --pb-pill-active-bg: #1d1d1f;
+  --pb-pill-active-ink: #ffffff;
+  --pb-pill-active-tag-bg: rgba(255, 255, 255, 0.16);
+
+  --pb-selection-bg: rgba(0, 102, 204, 0.18);
+  --pb-scrollbar-thumb: rgba(29, 29, 31, 0.2);
+  --pb-scrollbar-thumb-hover: rgba(29, 29, 31, 0.36);
+
+  --pb-shadow-card: 0 2px 12px rgba(0, 0, 0, 0.04), 0 10px 28px rgba(0, 0, 0, 0.04);
+  --pb-shadow-card-hover: 0 6px 20px rgba(0, 0, 0, 0.06), 0 18px 40px rgba(0, 0, 0, 0.08);
+  --pb-shadow-drawer: -12px 0 44px rgba(0, 0, 0, 0.14);
+  --pb-shadow-drawer-nav: 0 18px 40px rgba(0, 0, 0, 0.12);
+  --pb-shadow-segment: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
 
 @media (min-width: 1680px) {

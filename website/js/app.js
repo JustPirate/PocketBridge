@@ -23,11 +23,20 @@ import {
   mountHeroStage,
   mountNavbar,
 } from './sections-top.js';
+import {
+  applyTheme,
+  initTheme,
+  subscribeThemeChange,
+  toggleTheme,
+} from './theme.js';
 
 function bootstrapApp() {
+  const initialTheme = initTheme();
+
   const state = {
     audience: 'all',
     inspectedItem: null,
+    theme: initialTheme,
   };
 
   let navbarCtrl = null;
@@ -49,6 +58,20 @@ function bootstrapApp() {
     shelvesCtrl?.setAudience(normalized);
   };
 
+  const handleThemeToggle = () => {
+    const nextTheme = toggleTheme();
+    state.theme = nextTheme;
+    navbarCtrl?.setTheme?.(nextTheme);
+    return nextTheme;
+  };
+
+  const handleThemeChange = (nextTheme) => {
+    const resolvedTheme = applyTheme(nextTheme);
+    state.theme = resolvedTheme;
+    navbarCtrl?.setTheme?.(resolvedTheme);
+    return resolvedTheme;
+  };
+
   const setInspectedItem = (item) => {
     state.inspectedItem = item || null;
     drawerCtrl?.setItem(state.inspectedItem);
@@ -66,8 +89,17 @@ function bootstrapApp() {
 
   navbarCtrl = mountNavbar({
     audience: state.audience,
+    theme: state.theme,
     onAudienceChange: setAudience,
+    onThemeToggle: handleThemeToggle,
+    onThemeChange: handleThemeChange,
     onNavigate: scrollToSection,
+  });
+
+  subscribeThemeChange((nextTheme) => {
+    const resolvedTheme = nextTheme === 'light' ? 'light' : 'dark';
+    state.theme = resolvedTheme;
+    navbarCtrl?.setTheme?.(resolvedTheme);
   });
 
   heroCtrl = mountHeroStage({
