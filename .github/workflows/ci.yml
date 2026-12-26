@@ -79,6 +79,11 @@ jobs:
             -DLLAMA_BUILD_UI=OFF
           cmake --build third_party/llama.cpp/build-host --target llama-cli ggml-rpc-server -j"$(nproc)"
 
+      - name: Install Runtime Test Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Run Workspace Tests
         run: cargo test --workspace --verbose
         working-directory: host
