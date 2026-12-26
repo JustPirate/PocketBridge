@@ -2,6 +2,7 @@ use crate::error::PocketBridgeError;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Once;
+use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tracing::{debug, info, warn};
@@ -102,30 +103,72 @@ impl AdbTransport {
     }
 
     /// Check if ADB is installed and return list of attached devices.
-    /// Check if ADB is installed and return list of attached devices.
     pub async fn list_devices(&self) -> Result<Vec<String>, PocketBridgeError> {
-        let output = match Command::new("adb").args(["devices", "-l"]).output().await {
-            Ok(o) => o,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                warn!("ADB binary not found on PATH; 0 devices discovered");
-                return Ok(Vec::new());
-            }
-            Err(e) => {
-                return Err(PocketBridgeError::AdbError(format!(
-                    "Failed to execute adb: {e}"
-                )))
-            }
-        };
+        const MAX_ATTEMPTS: usize = 3;
+        const RETRY_DELAY: Duration = Duration::from_millis(250);
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(PocketBridgeError::AdbError(format!(
-                "adb devices failed: {stderr}"
-            )));
+        let mut last_stderr = String::new();
+        for attempt in 1..=MAX_ATTEMPTS {
+            let output = match Command::new("adb").args(["devices", "-l"]).output().await {
+                Ok(o) => o,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    warn!("ADB binary not found on PATH; 0 devices discovered");
+                    return Ok(Vec::new());
+                }
+                Err(e) => {
+                    return Err(PocketBridgeError::AdbError(format!(
+                        "Failed to execute adb: {e}"
+                    )))
+                }
+            };
+
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                return Ok(Self::parse_devices_output(&stdout));
+            }
+
+            last_stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if Self::is_restricted_env_daemon_error(&last_stderr) {
+                return Err(PocketBridgeError::AdbError(format!(
+                    "adb daemon could not start in restricted environment: {last_stderr}"
+                )));
+            }
+
+            if attempt < MAX_ATTEMPTS {
+                let transient = Self::is_transient_daemon_error(&last_stderr);
+                debug!(
+                    attempt,
+                    max_attempts = MAX_ATTEMPTS,
+                    transient_daemon_race = transient,
+                    stderr = %last_stderr,
+                    "adb devices -l exited non-zero; retrying after {:?}",
+                    RETRY_DELAY
+                );
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(Self::parse_devices_output(&stdout))
+        Err(PocketBridgeError::AdbError(format!(
+            "adb devices failed after {MAX_ATTEMPTS} attempts: {last_stderr}"
+        )))
+    }
+
+    fn is_restricted_env_daemon_error(stderr: &str) -> bool {
+        let lower = stderr.to_ascii_lowercase();
+        lower.contains("operation not permitted")
+            || lower.contains("permission denied")
+            || lower.contains("cannot assign requested address")
+            || lower.contains("read-only file system")
+    }
+
+    fn is_transient_daemon_error(stderr: &str) -> bool {
+        let lower = stderr.to_ascii_lowercase();
+        lower.contains("adb server didn't ack")
+            || lower.contains("cannot connect to daemon")
+            || lower.contains("address already in use")
+            || lower.contains("daemon not running")
+            || lower.contains("daemon still not running")
+            || lower.contains("failed to start daemon")
     }
 
     /// Parse stdout lines from `adb devices -l` into a list of authorized device serials.
@@ -554,7 +597,8 @@ mod tests {
         let devices = transport.list_devices().await;
         assert!(
             devices.is_ok(),
-            "list_devices should succeed or return empty list when adb is not running"
+            "list_devices should succeed or return empty list when adb is not running: {:?}",
+            devices.as_ref().err()
         );
         if devices.unwrap().is_empty() {
             let res = transport.resolve_target_device().await;
@@ -564,6 +608,25 @@ mod tests {
                 .to_string()
                 .contains("No connected ADB devices found"));
         }
+    }
+
+    #[test]
+    fn test_adb_daemon_error_classification() {
+        let race_stderr = "* daemon not running; starting now at tcp:5037\n\
+            ADB server didn't ACK\n\
+            could not install *smartsocket* listener: Address already in use\n\
+            * failed to start daemon\n\
+            adb: failed to check server version: cannot connect to daemon";
+        assert!(!AdbTransport::is_restricted_env_daemon_error(race_stderr));
+        assert!(AdbTransport::is_transient_daemon_error(race_stderr));
+
+        let restricted_stderr = "* daemon not running; starting now at tcp:5037\n\
+            ADB server didn't ACK\n\
+            could not install *smartsocket* listener: Operation not permitted\n\
+            * failed to start daemon";
+        assert!(AdbTransport::is_restricted_env_daemon_error(
+            restricted_stderr
+        ));
     }
 
     #[tokio::test]

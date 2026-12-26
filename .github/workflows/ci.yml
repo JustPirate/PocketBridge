@@ -135,10 +135,6 @@ jobs:
         run: chmod +x gradlew
         working-directory: worker-android
 
-      - name: Run Android Unit Tests & Strict Release Lint
-        run: ./gradlew testDebugUnitTest lintRelease --no-daemon
-        working-directory: worker-android
-
       - name: Configure Release Keystore
         env:
           POCKETBRIDGE_KEYSTORE_BASE64: ${{ secrets.POCKETBRIDGE_KEYSTORE_BASE64 }}
@@ -160,6 +156,10 @@ jobs:
               --alias pocketbridge-ci \
               --dname "CN=PocketBridge CI Release, O=PocketBridge, C=US"
           fi
+
+      - name: Run Android Unit Tests & Strict Release Lint
+        run: ./gradlew testDebugUnitTest lintRelease --no-daemon
+        working-directory: worker-android
 
       - name: Build Signed Release APK
         run: ./gradlew assembleRelease --no-daemon
