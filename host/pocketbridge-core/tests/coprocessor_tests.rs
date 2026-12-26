@@ -103,10 +103,6 @@ async fn test_hybrid_coprocessor_execution() {
 async fn test_dynamic_partition_allocation_profiles() {
     use pocketbridge_core::{DeviceProfile, PartitionConfig};
 
-    let host_profile = pocketbridge_core::profiler::collect_host_profile()
-        .await
-        .expect("collect host profile");
-
     // 1. High-End Flagship (Snapdragon 8 Elite / S25 Ultra)
     let s25_ultra = DeviceProfile {
         role: "worker".into(),
@@ -129,9 +125,41 @@ async fn test_dynamic_partition_allocation_profiles() {
         thermal_status: Some("none".into()),
     };
 
+    // Verify live host profiler returns a valid profile and bounded partition ratio
+    let live_host = pocketbridge_core::profiler::collect_host_profile()
+        .await
+        .expect("collect host profile");
+    assert!(live_host.cpu_cores >= 1);
+    let (cfg_live, rationale_live) =
+        PartitionConfig::from_device_profiles(&live_host, &s25_ultra, 1.0);
+    assert!(cfg_live.host_ratio >= 0.10 && cfg_live.host_ratio <= 0.95);
+    assert!(rationale_live.contains("Dynamic partition calibrated"));
+
+    // Deterministic desktop host profile so ratio assertions are independent of CI runner vCPU count
+    let desktop_host = DeviceProfile {
+        role: "host".into(),
+        hostname: Some("dev-workstation".into()),
+        os: "Linux".into(),
+        os_version: "6.8".into(),
+        architecture: "x86_64".into(),
+        cpu_model: "Desktop 12-Core CPU".into(),
+        cpu_cores: 12,
+        ram_total_bytes: 16 * 1024 * 1024 * 1024,
+        ram_available_bytes: Some(12 * 1024 * 1024 * 1024),
+        gpu: None,
+        storage_total_bytes: None,
+        storage_available_bytes: None,
+        android_api_level: None,
+        device_model: None,
+        soc: None,
+        battery_percent: None,
+        battery_charging: None,
+        thermal_status: None,
+    };
+
     let (cfg_s25, rationale_s25) =
-        PartitionConfig::from_device_profiles(&host_profile, &s25_ultra, 1.0);
-    // On idle host, S25 Ultra gets ~50% of the workload
+        PartitionConfig::from_device_profiles(&desktop_host, &s25_ultra, 1.0);
+    // On idle 12-core desktop host, S25 Ultra gets ~50% of the workload
     assert!(cfg_s25.host_ratio >= 0.45 && cfg_s25.host_ratio <= 0.55);
     assert!(rationale_s25.contains("Dynamic partition calibrated"));
 
@@ -157,7 +185,7 @@ async fn test_dynamic_partition_allocation_profiles() {
         thermal_status: Some("none".into()),
     };
 
-    let (cfg_budget, _) = PartitionConfig::from_device_profiles(&host_profile, &budget_phone, 1.0);
+    let (cfg_budget, _) = PartitionConfig::from_device_profiles(&desktop_host, &budget_phone, 1.0);
     // Budget phone gets much less work (~20% or less, host handles ~78%)
     assert!(cfg_budget.host_ratio > 0.70);
 
@@ -168,7 +196,7 @@ async fn test_dynamic_partition_allocation_profiles() {
         ..s25_ultra.clone()
     };
     let (cfg_low_bat, _) =
-        PartitionConfig::from_device_profiles(&host_profile, &low_battery_phone, 1.0);
+        PartitionConfig::from_device_profiles(&desktop_host, &low_battery_phone, 1.0);
     assert!(cfg_low_bat.host_ratio >= 0.90);
 }
 
