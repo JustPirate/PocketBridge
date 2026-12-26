@@ -313,7 +313,7 @@ fn test_resolve_project_root_locates_repo() {
 
     let root = resolve_project_root();
     assert!(root.exists());
-    assert!(root.join("third_party/llama.cpp").exists());
+    assert!(root.join("host/Cargo.toml").exists());
     assert!(root.join("scripts/deploy_and_run.sh").exists());
 }
 

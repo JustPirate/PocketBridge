@@ -774,8 +774,9 @@ impl Default for InferenceOptions {
 pub fn resolve_project_root() -> PathBuf {
     let mut curr = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     for _ in 0..6 {
-        if curr.join("third_party/llama.cpp").exists()
-            && curr.join("scripts/deploy_and_run.sh").exists()
+        if curr.join("scripts/deploy_and_run.sh").exists()
+            && (curr.join("host/Cargo.toml").exists()
+                || curr.join("third_party/llama.cpp").exists())
         {
             return curr;
         }
