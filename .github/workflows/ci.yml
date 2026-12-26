@@ -3,18 +3,21 @@ name: CI
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
 
 jobs:
-  rust-check-and-test:
-    name: Rust Host Workspace Tests
+  rust-workspace:
+    name: Rust Host Workspace (fmt, clippy, test, release)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cargo Cache
         uses: actions/cache@v4
@@ -25,13 +28,28 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             host/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('host/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
 
-      - name: Check Workspace
-        run: cargo check --workspace
+      - name: Verify Zero Hardcoded Developer Paths & Valid Shell Scripts
+        run: |
+          if grep -rnE '(/home/|/media/|/run/media/)pirate' --exclude-dir=target \
+            host/ worker-android/app/src worker-android/app/build.gradle.kts scripts/ packaging/ README.md TODO.md .github/; then
+            echo "ERROR: Hardcoded developer machine paths detected!" >&2
+            exit 1
+          fi
+          bash -n scripts/*.sh
+
+      - name: Check Formatting
+        run: cargo fmt --all -- --check
         working-directory: host
 
-      - name: Run Tests
+      - name: Strict Clippy Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: host
+
+      - name: Run Workspace Tests
         run: cargo test --workspace --verbose
         working-directory: host
 
@@ -39,8 +57,14 @@ jobs:
         run: cargo build --release --workspace
         working-directory: host
 
-  android-build:
-    name: Android Worker Build
+      - name: Upload Linux Host Binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketbridge-linux-bin
+          path: host/target/release/pocketbridge
+
+  android-worker:
+    name: Android Worker (Unit Tests, Strict Lint, Signed Release APK)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,10 +78,134 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Install Android SDK 35, Build-Tools 35.0.0, NDK 28.2.13676358 & CMake 3.22.1
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Gradle Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('worker-android/**/*.gradle*', 'worker-android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Build & Stage ARM64 ggml-rpc-server (DGGML_RPC=ON)
+        run: |
+          if [ ! -d third_party/llama.cpp ]; then
+            git clone --depth 1 https://github.com/ggml-org/llama.cpp.git third_party/llama.cpp
+          fi
+          NDK_ROOT="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+          cmake -B third_party/llama.cpp/build-android third_party/llama.cpp \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_RPC=ON \
+            -DBUILD_SHARED_LIBS=ON \
+            -DLLAMA_CURL=OFF
+          cmake --build third_party/llama.cpp/build-android --target ggml-rpc-server -j"$(nproc)"
+          OMP_SO="$(find "$NDK_ROOT" -name 'libomp.so' -path '*aarch64*' | head -n 1 || true)"
+          if [ -n "$OMP_SO" ]; then
+            cp -f "$OMP_SO" third_party/llama.cpp/build-android/bin/libomp.so
+          fi
+          echo "POCKETBRIDGE_ANDROID_GGML_DIR=$PWD/third_party/llama.cpp/build-android/bin" >> "$GITHUB_ENV"
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
         working-directory: worker-android
 
-      - name: Build Android APK
-        run: ./gradlew assembleDebug --no-daemon
+      - name: Run Android Unit Tests & Strict Release Lint
+        run: ./gradlew testDebugUnitTest lintRelease --no-daemon
         working-directory: worker-android
+
+      - name: Configure Release Keystore
+        env:
+          POCKETBRIDGE_KEYSTORE_BASE64: ${{ secrets.POCKETBRIDGE_KEYSTORE_BASE64 }}
+          POCKETBRIDGE_KEYSTORE_PASSWORD: ${{ secrets.POCKETBRIDGE_KEYSTORE_PASSWORD }}
+          POCKETBRIDGE_KEY_ALIAS: ${{ secrets.POCKETBRIDGE_KEY_ALIAS }}
+          POCKETBRIDGE_KEY_PASSWORD: ${{ secrets.POCKETBRIDGE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$POCKETBRIDGE_KEYSTORE_BASE64" ]; then
+            echo "$POCKETBRIDGE_KEYSTORE_BASE64" | base64 -d > worker-android/release.jks
+            cat > worker-android/keystore.properties << EOF
+          storeFile=release.jks
+          storePassword=${POCKETBRIDGE_KEYSTORE_PASSWORD}
+          keyAlias=${POCKETBRIDGE_KEY_ALIAS}
+          keyPassword=${POCKETBRIDGE_KEY_PASSWORD}
+          EOF
+          else
+            chmod +x scripts/generate_release_keystore.sh
+            ./scripts/generate_release_keystore.sh \
+              --alias pocketbridge-ci \
+              --dname "CN=PocketBridge CI Release, O=PocketBridge, C=US"
+          fi
+
+      - name: Build Signed Release APK
+        run: ./gradlew assembleRelease --no-daemon
+        working-directory: worker-android
+
+      - name: Verify Release APK Signature & Native RPC Binary
+        run: |
+          APK="worker-android/app/build/outputs/apk/release/app-release.apk"
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/libggml_rpc_server\.so'
+
+      - name: Upload Signed Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketbridge-android-release-apk
+          path: worker-android/app/build/outputs/apk/release/app-release.apk
+
+  release-artifacts:
+    name: Linux Release Bundles & Checksums
+    runs-on: ubuntu-latest
+    needs: [rust-workspace, android-worker]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Host Release Binary
+        uses: actions/download-artifact@v4
+        with:
+          name: pocketbridge-linux-bin
+          path: host/target/release
+
+      - name: Download Signed Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: pocketbridge-android-release-apk
+          path: worker-android/app/build/outputs/apk/release
+
+      - name: Install Build Dependencies for llama.cpp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential libssl-dev
+
+      - name: Build Host llama.cpp with -DGGML_RPC=ON
+        run: |
+          if [ ! -d third_party/llama.cpp ]; then
+            git clone --depth 1 https://github.com/ggml-org/llama.cpp.git third_party/llama.cpp
+          fi
+          cmake -B third_party/llama.cpp/build-host third_party/llama.cpp \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_RPC=ON \
+            -DBUILD_SHARED_LIBS=ON \
+            -DLLAMA_CURL=OFF
+          cmake --build third_party/llama.cpp/build-host --target llama-cli ggml-rpc-server -j"$(nproc)"
+
+      - name: Package Linux Release Artifacts & SHA256SUMS
+        run: |
+          chmod +x host/target/release/pocketbridge scripts/*.sh
+          ./scripts/package_linux.sh --skip-build
+          cd dist
+          sha256sum -c SHA256SUMS
+
+      - name: Upload Checksummed Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketbridge-release-dist
+          path: dist/*

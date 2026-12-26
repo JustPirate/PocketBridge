@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PocketBridge
+GenericName=Compute Offloading Dashboard
+Comment=Wired USB AOA & LAN Compute Offloading Control Center for Android Workers
+Exec=pocketbridge
+Terminal=true
+Categories=Utility;System;
+Keywords=android;compute;offload;llm;usb;aoa;
+StartupNotify=false

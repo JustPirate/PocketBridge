@@ -1,36 +1,36 @@
 # PocketBridge ⚡
 
-**Wired USB-to-USB Compute Offloading & Co-Processing Engine**  
-*Seamlessly distribute heavy workloads between your Linux laptop and Android phone over a physical USB-C cable.*
+**Zero-ADB Wired USB AOA 2.0 & Authenticated LAN Compute Offloading Engine**  
+*Turn your Android smartphone into a paired Linux co-processor and distributed LLM inference worker — with zero developer tools required.*
 
 [![CI](https://github.com/JustPirate/PocketBridge/actions/workflows/ci.yml/badge.svg)](https://github.com/JustPirate/PocketBridge/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Release](https://img.shields.io/badge/Release-v1.4.0-blue.svg)](https://github.com/JustPirate/PocketBridge/releases)
-[![Plugin Hub](https://img.shields.io/badge/Plugins-pocketbridge--plugins-green.svg)](https://github.com/JustPirate/pocketbridge-plugins)
+[![Release](https://img.shields.io/badge/Release-v1.0.0-blue.svg)](https://github.com/JustPirate/PocketBridge/releases)
 
 <p align="center">
   <img src="assets/demo.svg" alt="PocketBridge Hybrid Co-Processing Demo" width="850">
 </p>
 <p align="center">
-  <em>⚡ PocketBridge auto-calibrating workload partition ratio across an Intel Core i5 laptop and Samsung Galaxy S25 Ultra over physical USB-C. (<a href="assets/demo.gif">View animated GIF</a>)</em>
+  <em>⚡ PocketBridge auto-calibrating workload partition ratio between a Linux host and Android phone over wired USB-C. (<a href="assets/demo.gif">View animated GIF</a>)</em>
 </p>
 
 ---
 
 ## 🎯 Overview
 
-Modern flagship smartphones (like the **Snapdragon 8 Elite** with custom Oryon cores) possess immense compute power and memory bandwidth that often sit idle while connected to a laptop.
-
-**PocketBridge** turns your connected phone into an active co-processor over a secure, physical **USB-to-USB** link (`127.0.0.1` via ADB tunnel). Rather than making unrealistic claims about transparent RAM pooling, PocketBridge moves bounded, partitionable workloads across the link and empirically benchmarks real-world throughput and speedup gains.
+Modern smartphones contain high-bandwidth LPDDR5X memory and fast ARM64 cores that normally sit idle while tethered to a laptop. **PocketBridge v1.0.0** lets end users connect an Android phone to a Linux desktop over **USB AOA 2.0 (Android Open Accessory)** or **Guided Local Network (LAN) pairing** — without enabling USB Debugging, installing ADB, or setting up Rust/Android toolchains.
 
 ### Key Capabilities
 
-- **Micro-Kernel Core:** Ships with a lean SIMD calibration benchmark (`chunk_transform.v1`). Users can test their USB link and hardware IPC ratio instantly with **zero downloads**.
-- **Dynamic Hybrid Co-Processing:** Automatically benchmarks your laptop CPU and phone SoC (e.g. Snapdragon 8 Elite vs. Intel Core i5), auto-calibrating workload partition ratios (e.g., 50.7% Phone / 49.3% Laptop) for maximum combined throughput.
-- **Universal Process Proxy (`pocketbridge exec`):** Partition and stream *any* Unix command's data (line-by-line, byte chunking, or item lists) concurrently between laptop and phone.
-- **Fault-Tolerant Multi-Device Fleet (`pocketbridge fleet`):** Connect multiple Android devices; distribute work chunks with dynamic work-stealing and automatic failover on cable unplug.
-- **Hardware Safety & Thermal Gates:** Respects Android WakeLocks, battery charging state, and Qualcomm thermal throttling levels (`normal`, `light`, `moderate`, `severe`).
-- **Modular Plugin & AI Model Hub (`pocketbridge plugin`):** Heavy workloads (image batch processing, data analytics, Whisper speech-to-text, headless Chromium tabs, FFmpeg transcoding) are installed on-demand from the official [pocketbridge-plugins](https://github.com/JustPirate/pocketbridge-plugins) community registry without bloating the core binary.
+- **Zero-Developer-Setup Installation:** Install on Linux via `./install.sh`, `.deb` package, portable `.tar.gz`, or Arch `PKGBUILD`, and install the signed Android APK (`pocketbridge-worker-v1.0.0-release.apk`). Run `pocketbridge setup` to initialize config, extract bundled plugins, and auto-provision checksummed `llama-cli` (`-DGGML_RPC=ON`) and `ffmpeg` binaries into `~/.pocketbridge/bin/`.
+- **Zero-ADB Transport & Mutual Authentication (`protocol_version = 2`):**
+  - **USB AOA 2.0 Direct:** Uses `99-pocketbridge-aoa.rules` (`MODE="0660", TAG+="uaccess"`) so non-root Linux users communicate over direct USB bulk endpoints without ADB or `sudo`.
+  - **Guided LAN Pairing:** Android advertises `_pocketbridge._tcp.` via mDNS (`NsdManager`) and displays a 6-digit pairing code and `pocketbridge://pair?...` URI.
+  - **Cryptographic Security:** Mutual HMAC-SHA256 challenge-response authentication derives a persistent 256-bit `paired_token` stored in `AndroidKeyStore` (`AES/GCM/NoPadding`) on Android and `~/.pocketbridge/paired_devices.json` (`0600`) on Linux. `WorkerService` is `android:exported="false"` with `android:allowBackup="false"`.
+- **In-Band GGML RPC Tunneling (`llm-llama`):** Bundles ARM64 `libggml_rpc_server.so` inside the APK (`nativeLibraryDir`) and tunnels `llama-cli --rpc` traffic over the authenticated AOA/LAN link (`RPC_CONTROL` + `RPC_TUNNEL_*`) without `adb forward` or `adb push`.
+- **Ollama-Compatible Gateway with Real Token Streaming:** Intercepts `/api/generate` and `/api/chat` on `127.0.0.1:11434` (automatically resolving `11434` conflicts onto `11435..=11444` while proxying unintercepted requests upstream), streams tokens incrementally from `llama-cli` with no synthetic prefixes, and surfaces offload errors explicitly.
+- **TUI Rendering Dispatcher (`distributed_rendering.v1`):** Listens on `~/.pocketbridge/render.sock` (`0600`) when activated in the TUI Dashboard, slicing tiles or frame ranges via `pocketbridge render submit` and stitching verified `TilePacket` results.
+- **7 Executable Community Plugins + Core Engines:** Ships with built-in `chunk_transform.v1` & `distributed_rendering.v1`, plus 7 runnable plugins (`image-batch`, `data-analytics`, `llm-llama`, `ai-whisper`, `browser-cdp`, `media-ffmpeg`, `phone-cluster`) synced over the authenticated transport (no `adb run-as`).
 
 ---
 
@@ -38,289 +38,271 @@ Modern flagship smartphones (like the **Snapdragon 8 Elite** with custom Oryon c
 
 ```mermaid
 flowchart TB
-    subgraph HOST["Arch Linux Laptop (Intel i5-13420H)"]
-        CLI["CLI (`pocketbridge`) / TUI Dashboard"]
-        PART["Universal Partitioner<br>(Line / Byte / Item)"]
-        SCHED["Explainable Scheduler & Policy Engine<br>(Analytical Cost Model)"]
-        COPROC["Hybrid Co-Processor<br>(Auto-Calibrated Workload Ratio)"]
-        REGISTRY["AdapterRegistry<br>(Micro-Kernel + Dynamic Plugins)"]
-        LOCAL["Local SIMD / AVX2 Executor"]
-        REMOTE["Remote ADB Streaming Client"]
+    subgraph HOST["Linux Host (`pocketbridge` v1.0.0)"]
+        CLI["CLI & 9-Screen TUI Control Center"]
+        GW["Ollama Gateway (:11434 / 11435..11444)<br>Incremental Token Streaming"]
+        REND["Render Dispatcher (~/.pocketbridge/render.sock)<br>Tile & Frame Slicing / Stitching"]
+        SCHED["Explainable Scheduler & Cost Model"]
+        PROV["RuntimeProvisioner (`~/.pocketbridge/bin/`)"]
+        MUX["UnifiedTransport & StreamMux<br>(AOA 2.0 USB / mDNS LAN / RPC Tunnel)"]
 
-        CLI --> PART --> SCHED
-        SCHED --> COPROC
-        COPROC --> LOCAL
-        COPROC --> REMOTE
-        REGISTRY -.-> LOCAL
+        CLI --> SCHED
+        CLI --> GW
+        CLI --> REND
+        GW --> MUX
+        REND --> MUX
+        SCHED --> MUX
     end
 
-    subgraph LINK["Strict Physical USB-C Link (Zero Wi-Fi)"]
-        ADB["ADB Forwarded TCP Tunnel (`127.0.0.1:9876`)<br>Framed Length-Prefixed Envelopes"]
+    subgraph LINK["Authenticated Link (`protocol_version = 2`)"]
+        AUTH["Mutual HMAC-SHA256 Auth + Paired Token<br>USB AOA 2.0 Bulk OR Guided LAN TCP (:9876)"]
     end
 
-    subgraph PHONE["Samsung Galaxy S25 Ultra (Snapdragon 8 Elite)"]
-        AGENT["Android Foreground Worker Service"]
-        MONITOR["Thermal & Battery Monitor<br>(Qualcomm Thermal API)"]
-        WAKE["WakeLock & Power Safety Manager"]
-        PLUGIN_MGR["WorkerPluginManager<br>(Installed Dynamic Bundles)"]
-        NDK["Native C++ SIMD Kernel<br>(ARM NEON / Snapdragon NDK)"]
+    subgraph PHONE["Android Worker (`com.pocketbridge.worker` v1.0.0)"]
+        SVC["WorkerService (`exported=false`)<br>Live Battery / Thermal / Pause Controls"]
+        KS["AndroidKeyStore (`AES/GCM/NoPadding`)"]
+        ENG["Native C++ & Kotlin Engines<br>(SIMD, WebView CDP, MediaCodec, Log-Mel)"]
+        RPC["Bundled `libggml_rpc_server.so`<br>(Executed in `nativeLibraryDir`)"]
 
-        AGENT --> MONITOR
-        AGENT --> WAKE
-        AGENT --> PLUGIN_MGR
-        AGENT --> NDK
+        SVC --> KS
+        SVC --> ENG
+        SVC --> RPC
     end
 
-    REMOTE <==> ADB <==> AGENT
+    MUX <==> AUTH <==> SVC
 ```
 
 ---
 
-## 📦 Target Hardware Environment
+## 🚀 End-User Quick Start (Zero Developer Tools Required)
 
-| Role | Device | Processor / Specs | OS / Runtime |
-|------|--------|-------------------|--------------|
-| **Host** | Laptop | 13th Gen Intel Core i5-13420H (12 threads, 4.6 GHz) | Arch Linux (Kernel 6.13) |
-| **Worker** | Samsung Galaxy S25 Ultra (`SM-S938B`) | Qualcomm Snapdragon 8 Elite (8 Oryon cores @ 4.32 GHz) | Android 15 (API 35) |
-| **Link** | Physical USB-C 3.2 Gen 1 | Wired ADB port forward | `127.0.0.1:9876` / `127.0.0.1:50052` |
+You do **not** need Rust, Cargo, Android Studio, Android SDK, or ADB.
 
----
+### 1. Install PocketBridge on Linux
 
-## 📊 Benchmarking & Verification Policy
+Choose any distribution method from the [Releases](https://github.com/JustPirate/PocketBridge/releases) page:
 
-In strict adherence to engineering honesty, PocketBridge **never** records or displays pre-fabricated, simulated, or mock benchmark results without an actual physical run on hardware.
+- **Portable Tarball + Installer (All Linux distros):**
+  ```bash
+  tar -xzf pocketbridge-v1.0.0-linux-x86_64.tar.gz
+  ./install.sh
+  ```
+  *Options:* `--user` installs into `~/.local`; `--online-setup` also downloads optional `llama-cli` (`-DGGML_RPC=ON`) and `ffmpeg` runtimes during install; `--no-sudo` avoids `sudo`.
 
-All empirical metrics (round-trip latency, link bandwidth, execution durations, speedup factors, battery consumption, and thermal headroom) are measured live on connected hardware and saved to `benchmarks/results/`:
+- **Debian / Ubuntu (`.deb`):**
+  ```bash
+  sudo dpkg -i pocketbridge_1.0.0_amd64.deb
+  pocketbridge setup
+  ```
 
-- **Link Transport Benchmarks:** Run `pocketbridge bench --runs 25` to sweep packet sizes across the active ADB link.
-- **Compute Offload Comparison:** Run `pocketbridge run -a chunk_transform --records 100000 --hybrid` to measure real-time local vs. remote execution.
-- **Hardware Preflight Safety Gate:** Run `pocketbridge model preflight gemma2:27b` to query real device memory from `/proc/meminfo` before scheduling heavy workloads.
+- **Arch Linux (`PKGBUILD`):**
+  ```bash
+  cd packaging/linux
+  makepkg -si
+  pocketbridge setup
+  ```
 
----
+`pocketbridge setup` creates `~/.pocketbridge/config.json`, extracts bundled plugins into `~/.pocketbridge/plugins/`, verifies USB AOA udev rules (or run `pocketbridge setup --install-udev`), and provisions checksummed runtime binaries into `~/.pocketbridge/bin/`.
 
-## 🚀 Quick Start
+### 2. Install & Open the Android Worker App
 
-### 1. Prerequisites
+1. Install the signed release APK (`pocketbridge-worker-v1.0.0-release.apk`) on your Android device (Android 8.0+ / API 26+).
+2. Open **PocketBridge Worker**. The foreground service starts automatically and displays:
+   - A rotating **6-digit Pairing Code** (with **New Code** button)
+   - A **Pause Compute / Resume Compute** button
+   - An **Allow Local Network (LAN)** toggle (advertises `_pocketbridge._tcp.` and shows your `pocketbridge://pair?...` URI)
+   - Live **Battery**, **Temperature**, **Thermal Status**, and **RAM Headroom** telemetry.
 
-- **Host:** Linux (Arch, Ubuntu, Fedora) with `adb` and `cargo` installed.
-- **Phone:** Android device with **USB Debugging enabled** connected via USB cable.
+### 3. Pair & Connect (Without ADB)
 
-### 2. Launch the Phone Worker
+- **Via USB-C (AOA 2.0):** Plug your phone into your Linux PC via USB-C and approve the Android USB accessory prompt if shown.
+- **Via Local Wi-Fi / LAN:** Enable **Allow Local Network (LAN)** in the Android app.
 
+Pair from the terminal using the 6-digit code shown on your phone:
 ```bash
-# Build & install the Android worker APK
-cd worker-android
-./gradlew assembleRelease
-adb install -r app/build/outputs/apk/release/app-release-unsigned.apk # or install pre-built APK
+# Auto-discovers USB AOA or mDNS LAN worker and saves paired token
+pocketbridge connect --pair-code 123456
 
-# Forward port 9876 over USB-C
-adb forward tcp:9876 tcp:9876
+# Or pass a direct LAN endpoint or copied pairing URI
+pocketbridge connect --pair-uri "pocketbridge://pair?host=192.168.1.42&port=9876&code=123456&id=..."
+pocketbridge connect --lan 192.168.1.42:9876 --pair-code 123456
 ```
 
-Open the **PocketBridge Worker** app on your phone and tap **"Start Worker Service"**.
+Once paired, subsequent connections authenticate automatically using the stored `paired_token`.
 
-### 3. Build & Run the Host CLI
+### 4. Launch the Interactive TUI Control Center
 
 ```bash
-cd host
-cargo build --release
-```
-
-#### Test Link Instantly (Zero-Download Verification)
-```bash
-# Handshake and check hardware profiles
-cargo run --release -- profile
-
-# Run baseline SIMD hardware calibration benchmark
-cargo run --release -- bench --runs 20
-
-# Run compute workload (hybrid co-processing)
-cargo run --release -- run -a chunk_transform --records 100000 --hybrid
-```
-
-#### Interactive Systems Control Center (TUI)
-```bash
-cargo run --release -- tui
-# or simply launch default binary:
 pocketbridge
 ```
-* **8 Dedicated Systems Views:**
-  * `[1]` **Overview** — Live Linux `/proc` host metrics, phone telemetry, USB 3.0 transport RTT/throughput, active tasks, and recent events.
-  * `[2]` **Devices** — Multi-node compute table and deep hardware profiler (Qualcomm Snapdragon, API level, thermals, battery power delivery).
-  * `[3]` **Inference** — Dedicated distributed LLM inference console: live GGUF parsing, context-size budgeting, hardware preflight audit, real-time token generation streaming, and genuine telemetry (prompt tok/s, generation tok/s, latency, RPC/Host RAM).
-  * `[4]` **Tasks** — Execution queue with explicit workload classifications (`Synthetic Kernel`, `Benchmark`, `Real Compute`, `Real Inference`, `Simulated`, `Unsupported`), timing breakdown, and SHA-256 validation.
-  * `[5]` **Benchmarks** — Reproducible USB transport latency/throughput sweeps (64B–100MB), SIMD calibration, GGUF layer partition analysis, and memory stress tests.
-  * `[6]` **Scheduler** — Explainable cost model ($T_{\text{local}} / (T_{\text{transfer}} + T_{\text{remote}})$), safety constraints checklist, and simulated load tuning.
-  * `[7]` **Plugins** — Modular community workload catalog, hardware pre-flight requirement gates, and install/remove actions.
-  * `[8]` **Logs** — Searchable (`/`) and filterable (`[F]`) event stream with component tags and severity indicators.
-* **Global Keyboard Navigation:** `[Tab]` / `[S-Tab]` cycle screens, `[1..8]` jump directly, `[Space]` opens searchable Action Palette, `[?]` opens Help Cheat Sheet, `[c]` handshakes phone, `[j]` runs fast calibration, `[q]` exits with guaranteed panic-safe terminal restoration.
+
+PocketBridge features **9 Dedicated TUI Views**:
+
+| Key | View | Purpose |
+|---|---|---|
+| `1` | **Dashboard** | Live Linux `/proc` metrics, connected phone fleet telemetry, 1-Click Plugin Toggles (**LLM Auto-Split** & **Rendering Dispatcher**), and Live Activity Feed |
+| `2` | **Devices** | Multi-node compute table and hardware profiler (SoC, RAM, battery, thermals, transport type) |
+| `3` | **Bridge** | Plugin Hub & interactive Workload Runner drawer (`i` install, `u` remove, `Enter`/`w` configure & run, `x` cancel) |
+| `4` | **Tasks** | Execution queue with workload classification, timing breakdown, speedup, and SHA-256 verification |
+| `5` | **Scheduler** | Explainable analytical cost model, safety gates, host load simulation (`h`), scale tuning (`+`/`-`), operator approval (`a`), and dispatch (`Enter`) |
+| `6` | **Insights** | Reproducible link RTT/throughput sweeps, SIMD calibration, GGUF layer partition benchmarks, and JSON report export (`s`) |
+| `7` | **Doctor** | 12-point preflight health audit (host RAM/storage, transport auth, native binaries, worker thermals/battery) |
+| `8` / `,` | **Settings** | 6 theme presets, border styles, connectivity/inference/scheduler/logging preferences saved to `~/.pocketbridge/config.json` |
+| `9` / `0` / `l` | **Logs** | Searchable (`/`) and severity-filtered (`f`) diagnostic event stream |
+
+**Global Shortcuts:**
+- `c` — Connect & authenticate worker
+- `p` — Open **Pair Android Worker** modal (enter 6-digit pairing code and optional LAN `IP:Port`)
+- `d` — Disconnect active worker
+- `Ctrl+P` (or `Space` outside Dashboard/Settings) — Searchable **Action Palette**
+- `?` — Full keyboard **Help** cheat sheet
+- `Tab` / `Shift+Tab` — Cycle views or panes
+- `q` / `Ctrl+C` — Quit safely with guaranteed terminal restoration
 
 ---
 
 ## 💻 CLI Command Reference
 
-### `pocketbridge run` — Compute Workload Execution
-Execute compute tasks locally, remotely, or concurrently partitioned across both devices:
+### `pocketbridge setup` & `connect`
 ```bash
-# Hybrid co-processing with auto-calibrated partition ratio
-pocketbridge run -a chunk_transform --records 500000 --hybrid
+pocketbridge setup                       # Provision config, plugins, llama-cli (-DGGML_RPC=ON), ffmpeg
+pocketbridge setup --skip-downloads      # Initialize config & plugins offline without downloading binaries
+pocketbridge setup --install-udev        # Install /etc/udev/rules.d/99-pocketbridge-aoa.rules
 
-# Manual ratio: 60% Laptop, 40% Phone
-pocketbridge run -a chunk_transform --records 500000 --hybrid --host-ratio 0.60
-
-# Force phone worker execution only
-pocketbridge run -a chunk_transform --records 100000 --remote-only
-
-# Force local host execution only
-pocketbridge run -a chunk_transform --records 100000 --local-only
+pocketbridge connect --pair-code 123456  # Pair over USB AOA 2.0 or mDNS LAN
+pocketbridge profile                     # Inspect host and authenticated worker hardware profiles
+pocketbridge doctor                      # Run 12-point preflight diagnostics (--json supported)
 ```
 
-### `pocketbridge exec` — Universal Process Partitioning (Phase 7)
-Slice and stream any command's input concurrently between laptop and phone:
+### `pocketbridge run`, `exec`, `fleet` & `bench`
 ```bash
-# Split CSV transformation line-by-line across laptop and phone
-pocketbridge exec -s line -i dataset.csv -- tr '[:lower:]' '[:upper:]'
+# Built-in SIMD calibration & hybrid co-processing
+pocketbridge run -a chunk_transform --records 100000 --hybrid --approve
+pocketbridge run -a chunk_transform --records 500000 --hybrid --host-ratio 0.60 --approve
 
-# Split byte-chunked stream across devices
-pocketbridge exec -s byte -i large_blob.bin -- sha256sum
-```
+# Run installed plugins across Host / Phone / Hybrid
+pocketbridge run -a image_batch --records 100 --operation box_blur_3x3 --hybrid --approve
+pocketbridge run -a data_analytics --records 100000 --hybrid --approve
+pocketbridge run -a ai_whisper --records 16000 --remote-only --approve
+pocketbridge run -a media_ffmpeg --records 30 --operation h264 --remote-only --approve
 
-### `pocketbridge fleet` — Multi-Device Fleet Coordinator (Phase 6)
-Coordinate workloads across multiple connected phones with automatic work-stealing and failover:
-```bash
-# Distribute 1,000,000 items across 16 chunks to all connected workers
+# Universal process partitioning across host and worker
+pocketbridge exec -s line -i dataset.csv --approve -- tr '[:lower:]' '[:upper:]'
+
+# Multi-device fault-tolerant fleet work stealing
 pocketbridge fleet -a chunk_transform --records 1000000 --chunks 16
+
+# Link transport latency & throughput benchmark
+pocketbridge bench --runs 25 --transport compare
 ```
 
-### `pocketbridge plugin` — Modular Plugin & AI Model Hub (Phase 10)
-Manage on-demand workloads from the [pocketbridge-plugins](https://github.com/JustPirate/pocketbridge-plugins) registry:
+### `pocketbridge plugin` — Plugin Hub & Authenticated Over-Transport Sync
 ```bash
-# List built-in engines, installed plugins, and available catalog
 pocketbridge plugin list
-
-# Inspect plugin requirements and specifications
-pocketbridge plugin info image-batch
-pocketbridge plugin info ai-whisper
-
-# Install a plugin (runs hardware pre-flight checks, verifies SHA-256, syncs to phone over USB)
-pocketbridge plugin install image-batch
-pocketbridge plugin install data-analytics
-
-# Execute newly installed plugin
-pocketbridge run -a image_batch --records 1000 --hybrid
-
-# Remove an installed plugin
+pocketbridge plugin info llm-llama
+pocketbridge plugin install image-batch   # Verifies SHA-256 and syncs over authenticated AOA/LAN stream
+pocketbridge plugin install all           # Installs all 7 catalog plugins
 pocketbridge plugin remove image-batch
 ```
 
-### `pocketbridge model` & Distributed Dual-Device LLM Inference
-Inspect binary GGUF model files, calculate exact layer partition boundaries across host and worker memory, audit hardware preflight readiness, and execute distributed split inference:
-
-#### Interactive TUI Inference Console (Screen `[3]`):
-Launch the TUI (`pocketbridge` or `pocketbridge tui`) and switch to screen `[3]` (`Inference`):
-- **Model Presets & Path Editing:** Press `[Enter]` or `[e]` to edit model path or prompt, or press presets `[1]` (Mistral 7B Q4_K_M), `[2]` (Llama 3.2 3B), `[3]` (Llama 3.2 1B).
-- **Context Size Budget:** Press `[+]` / `[-]` to cycle context window size (512, 1024, 2048, 4096, 8192 tokens, default: 2048).
-- **Partition Mode:** Press `[a]` to toggle automatic safe headroom partitioning (Rust Planner) vs manual offload override (`[` / `]` to tune layer count).
-- **Hardware Preflight Audit:** Press `[f]` or `[p]` to verify live phone connectivity via ADB, host `/proc/meminfo`, phone safe headroom buffer (preserving 1.2 GB Android system headroom), and cross-compiled ARM64 RPC binaries.
-- **Run Distributed Inference:** Press `[r]` to execute non-blocking distributed inference across laptop and phone.
-- **Live Telemetry & Token Streaming:** Watch real-time stage progress (`[1/6]` through `[6/6]`), live streaming generated tokens, prompt speed (`tok/s`), generation speed (`tok/s`), total latency, and RPC/Host memory allocation.
-- **Safe Cancellation:** Press `[x]` or `[Esc]` to abort execution at any time; child processes and on-device RPC servers (`pkill -f ggml-rpc-server`) are cleaned up immediately.
-
-#### CLI & Script Execution:
+### `pocketbridge model` — Distributed LLM Inference & Ollama Gateway
 ```bash
-# Inspect binary GGUF weights, tensor architecture, and metadata
-pocketbridge model inspect /media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+# Inspect GGUF architecture, tensor counts, and layer sizes
+pocketbridge model inspect ~/.pocketbridge/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
 
-# Calculate exact dual-device RAM allocation and layer partition plan
-pocketbridge model plan /media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+# Calculate exact dual-device RAM allocation & layer split
+pocketbridge model plan ~/.pocketbridge/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
 
-# Run hardware preflight safety gate (reads real phone memory/thermals or host-only audit)
-pocketbridge model preflight /media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+# Hardware preflight safety gate (live worker memory & thermals, or --offline)
+pocketbridge model preflight ~/.pocketbridge/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
 
-# Execute real physical dual-device split inference (layer division auto-detected dynamically):
-./scripts/deploy_and_run.sh --run "Explain why distributed computing between a laptop and mobile phone is challenging. Provide a direct 2-sentence response."
-
-# Or explicitly specify model, context size, and manual layer offload:
-./scripts/deploy_and_run.sh --run 14 -c 2048 -m /media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf "Explain why distributed computing between a laptop and mobile phone is challenging. Provide a direct 2-sentence response."
+# Run distributed split inference over authenticated AOA/LAN RPC tunnel
+pocketbridge model run ~/.pocketbridge/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf \
+  --layers auto --ctx-size 2048 --prompt "Explain distributed layer offloading in two sentences."
 ```
-> For complete hardware-verified benchmark telemetry, mathematical feasibility proofs, and fresh reproducibility audits, refer to [Verification Report](verification_report.md), [3B Verification Audit](AUDIT_REPORT_3B.md), and [Phases Roadmap](PHASES.md).
 
-### `pocketbridge bench` & `profile`
+When **LLM Auto-Split** is toggled ON in the TUI Dashboard (`[1]`):
+- PocketBridge listens on `127.0.0.1:11434` (or automatically selects `11435..=11444` if another Ollama instance already holds `11434`, forwarding non-intercepted routes upstream).
+- Standard Ollama clients hitting `/api/generate` or `/api/chat` receive real incremental token streams generated by `llama-cli --rpc`.
+
+### `pocketbridge render` — Distributed Rendering Dispatcher
+Toggle **Rendering Dispatcher** ON in the TUI Dashboard (`[Space]` on card 2) to listen on `~/.pocketbridge/render.sock`, or submit directly from CLI:
 ```bash
-# Run USB link latency & throughput benchmark suite
-pocketbridge bench --runs 25
-
-# Inspect host and phone CPU, RAM, GPU, and thermal hardware profiles
-pocketbridge profile
+pocketbridge render submit \
+  --backend custom \
+  --scene scene.json \
+  --output rendered.raw \
+  --width 256 --height 256 \
+  --tile-width 128 --tile-height 128 \
+  --pixel-format rgba8
 ```
 
 ---
 
-## 🧩 Community Plugin Hub
+## 🧩 Core Engines & Bundled Plugins (`v1.0.0`)
 
-Community plugins are hosted in a separate public repository to protect core engine integrity:
+All 7 catalog plugins ship with verified SHA-256 `payload.bin` bundles in `plugins/` and real host + Android worker implementations:
 
-👉 **[pocketbridge-plugins Repository](https://github.com/JustPirate/pocketbridge-plugins)**
-
-| Plugin | Version | Capability Status | Size | Type | Description |
-|--------|---------|:-----------------:|------|------|-------------|
-| **image-batch** | v1.0.0 | `HardwareTested` | 1.2 MB | Native | Parallel image resizing, inversion, and box-blur filtering |
-| **data-analytics** | v1.0.0 | `HardwareTested` | 0.8 MB | Native | Structured CSV/TSV table reduction, sum, min/max, filtering |
-| **llm-llama** | v0.1.0-planned | `Planned (Roadmap)` | — | AiModel | Distributed transformer tensor engine via llama.cpp RPC |
-| **ai-whisper** | v0.1.0-planned | `Planned (Roadmap)` | — | AiModel | On-device audio transcription on Qualcomm NPU via whisper.tflite |
-| **browser-cdp** | v0.1.0-planned | `Planned (Roadmap)` | — | WebHeadless | Offload background tabs to Android WebView via Chrome DevTools Protocol |
-| **media-ffmpeg** | v0.1.0-planned | `Planned (Roadmap)` | — | Native | Parallel video transcode slice chunking via mobile hardware encoder |
-| **phone-cluster** | v0.1.0-planned | `Planned (Roadmap)` | — | Native | Multi-device USB cluster orchestrator with work-stealing |
-
-> **Note on Integrity:** Plugins with unimplemented native backends are classified as `Planned (Roadmap)` and excluded from production installation and execution flows. Fake or simulated execution fallbacks have been removed.
+| ID / Adapter | Version | Status | Host Backend | Android Worker Backend |
+|---|---|---|---|---|
+| `chunk_transform.v1` | `1.0.0` | `Built-in` | Rust SIMD transform | Native C++ NEON (`libpocketbridge_native.so`) |
+| `distributed_rendering.v1` | `1.0.0` | `Built-in` | `RenderDispatcherManager` tile/frame stitcher | `WorkerService` tile/frame renderer |
+| **image-batch** (`image_batch.v1`) | `1.0.0` | `HardwareTested` | `ImageBatchAdapter` | `ImageBatchEngine` / native JNI |
+| **data-analytics** (`data_analytics.v1`) | `1.0.0` | `HardwareTested` | `DataAnalyticsAdapter` | `DataAnalyticsEngine` |
+| **llm-llama** (`llm_pipeline.v1`) | `1.0.0` | `Implemented` | `LlmLlamaAdapter` + `llama-cli --rpc` | `LlmLlamaEngine` + bundled `libggml_rpc_server.so` |
+| **ai-whisper** (`ai_whisper.v1`) | `1.0.0` | `Implemented` | `AiWhisperAdapter` (80-band log-mel / `whisper-cli`) | `AiWhisperEngine` (16kHz PCM + DFT log-mel) |
+| **browser-cdp** (`browser_cdp.v1`) | `1.0.0` | `Implemented` | `BrowserCdpAdapter` (RFC 6455 WebSocket CDP) | `BrowserCdpEngine` (`WebView` DOM renderer) |
+| **media-ffmpeg** (`media_ffmpeg.v1`) | `1.0.0` | `Implemented` | `MediaFfmpegAdapter` (`ffmpeg`) | `MediaFfmpegEngine` (hardware `MediaCodec` H.264/HEVC) |
+| **phone-cluster** (`phone_cluster.v1`) | `1.0.0` | `Implemented` | `PhoneClusterAdapter` (`FleetWorkQueue`) | `PhoneClusterEngine` (leased chunk aggregator) |
 
 ---
 
-## 🛡️ Security & Privacy
+## 🛠️ Building from Source & Packaging (Developers / CI)
 
-- **Strictly Local Link:** PocketBridge communicates exclusively over physical USB-C via `127.0.0.1`. No open network ports or Wi-Fi sockets are exposed.
-- **Cryptographic Verification:** All downloaded plugins must pass SHA-256 hash checks before execution.
-- **Hardware Safety:** Automatic thermal throttling protects mobile device longevity.
-- **No Arbitrary Shell Injections:** Worker service enforces strict schema parameters.
-
----
-
-## ⚠️ Known Limitations & Technical Boundaries
-
-To maintain engineering transparency and avoid misconceptions, PocketBridge explicitly defines what it is—and what it is not:
-
-1. **No Transparent RAM / VRAM Expansion:**  
-   PocketBridge does **not** map physical phone memory into laptop address space. Operating systems and hypervisors cannot page arbitrary kernel memory over USB. Compute sharing occurs via framed, bounded chunk streaming across an ADB socket.
-2. **Workload Amortization Threshold (Amdahl's Law):**  
-   Offloading introduces transport latency across the ADB port forwarding tunnel. Trivial tasks or tasks with very low compute density are kept 100% on the laptop host. The built-in Policy Engine evaluates whether a task's compute time justifies the transfer cost before dispatching remote work.
-3. **USB Transport Bandwidth Dependency:**  
-   Userspace socket forwarding by `adbd` introduces protocol and context-switching overhead compared to raw USB bus speeds. When connected, `pocketbridge bench` measures the active link RTT and throughput to dynamically calibrate the scheduler's cost model.
-4. **Mobile Thermal Constraints:**  
-   Unlike active-cooled laptop CPUs, smartphone SoCs operate within a tight passive thermal envelope (typically 5–8W sustained). Under continuous high compute load, the worker's thermal governor will ramp down partition ratios or throttle to protect device battery longevity.
-5. **Structured Workload Boundary:**  
-   PocketBridge accelerates modular workloads via adapter plugins or streamable command pipes (`pocketbridge exec` with line/byte/item chunking). Arbitrary closed-source GUI binaries cannot be migrated automatically without a dedicated adapter.
-
----
-
-## 🧪 Automated Test Suite
-
-All 150 unit and integration tests across 20 test binaries pass cleanly:
-
+### Rust Workspace Checks & Build
 ```bash
-cargo test --workspace --manifest-path host/Cargo.toml
+cargo fmt --manifest-path host/Cargo.toml --all -- --check
+cargo clippy --manifest-path host/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --manifest-path host/Cargo.toml --workspace
+cargo build --manifest-path host/Cargo.toml --release --workspace
 ```
 
-```text
-test result: ok. 150 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+### Android Release Keystore & Signed APK
+Requires JDK 17, Android SDK 35, Build-Tools 35.0.0, NDK `28.2.13676358`, and CMake `3.22.1`:
+```bash
+# Generate gitignored worker-android/release.jks + worker-android/keystore.properties
+./scripts/generate_release_keystore.sh
+
+cd worker-android
+./gradlew testDebugUnitTest lintRelease assembleRelease --no-daemon
+apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 ```
+
+### Linux Release Packaging (`dist/`)
+```bash
+./scripts/package_linux.sh
+cd dist && sha256sum -c SHA256SUMS
+```
+Generates `pocketbridge-v1.0.0-linux-x86_64.tar.gz`, `pocketbridge_1.0.0_amd64.deb`, `llama-rpc-linux-x86_64.tar.gz` (when host `llama.cpp` `-DGGML_RPC=ON` binaries exist), `pocketbridge-worker-v1.0.0-release.apk` (when signed APK exists), and `SHA256SUMS`.
+
+### Legacy ADB Testing Script (Optional Developer Tool)
+For manual ADB-tethered testing with a custom GGUF model:
+```bash
+MODEL_PATH=/path/to/model.gguf ./scripts/deploy_and_run.sh --preflight
+MODEL_PATH=/path/to/model.gguf ./scripts/deploy_and_run.sh --run 14
+```
+
+---
+
+## ⚠️ Technical Boundaries
+
+1. **No Transparent Kernel RAM Pooling:** PocketBridge does not page arbitrary laptop virtual memory over USB; compute and LLM layers are partitioned explicitly via framed envelopes and `ggml-rpc`.
+2. **Amdahl's Law & Offload Thresholds:** The Policy Engine keeps tiny workloads local when link transfer cost outweighs remote speedup.
+3. **Thermal Envelopes:** Mobile SoCs operate under passive thermal limits; `ThermalMonitor` and `PowerStateReceiver` expose live temperature/battery headroom so the scheduler and Pause/Resume controls protect device longevity.
 
 ---
 
 ## 📄 License
 
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.  
-Community plugin registry infrastructure is licensed under Apache-2.0.
-
----
-
+Licensed under the MIT License — see [LICENSE](LICENSE).  
 **Author:** [Vijaygovind Biju](https://github.com/JustPirate)

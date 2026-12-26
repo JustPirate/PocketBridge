@@ -10,14 +10,53 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-DEFAULT_VERIFIED_3B_MODEL="/media/pirate/Shared/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
-DEFAULT_VERIFIED_MODEL="/media/pirate/Shared/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
-if [ -f "$DEFAULT_VERIFIED_3B_MODEL" ]; then
-    MODEL_PATH="${MODEL_PATH:-$DEFAULT_VERIFIED_3B_MODEL}"
-elif [ -f "$DEFAULT_VERIFIED_MODEL" ]; then
-    MODEL_PATH="${MODEL_PATH:-$DEFAULT_VERIFIED_MODEL}"
-else
-    MODEL_PATH="${MODEL_PATH:-/usr/share/ollama/.ollama/models/blobs/sha256-d7e4b00a7d7a8d03d4eed9b0f3f61a427e9f0fc5dea6aeb414e41dee23dc8ecc}"
+discover_default_model() {
+    local search_dirs=(
+        "$HOME/.pocketbridge/models"
+        "$PROJECT_ROOT/models"
+        "./models"
+    )
+    local preferred_names=(
+        "Llama-3.2-3B-Instruct-Q4_K_M.gguf"
+        "Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+    )
+
+    for dir in "${search_dirs[@]}"; do
+        for name in "${preferred_names[@]}"; do
+            if [ -f "$dir/$name" ]; then
+                echo "$dir/$name"
+                return 0
+            fi
+        done
+    done
+
+    for dir in "${search_dirs[@]}"; do
+        if [ -d "$dir" ]; then
+            local first_gguf
+            first_gguf="$(find "$dir" -maxdepth 2 -type f -name '*.gguf' 2>/dev/null | head -n 1 || true)"
+            if [ -n "$first_gguf" ]; then
+                echo "$first_gguf"
+                return 0
+            fi
+        fi
+    done
+
+    for ollama_dir in "$HOME/.ollama/models/blobs" "/usr/share/ollama/.ollama/models/blobs"; do
+        if [ -d "$ollama_dir" ]; then
+            local first_blob
+            first_blob="$(find "$ollama_dir" -maxdepth 1 -type f -name 'sha256-*' -size +100M 2>/dev/null | head -n 1 || true)"
+            if [ -n "$first_blob" ]; then
+                echo "$first_blob"
+                return 0
+            fi
+        fi
+    done
+
+    return 1
+}
+
+if [ -z "${MODEL_PATH:-}" ]; then
+    MODEL_PATH="$(discover_default_model || true)"
 fi
 ANDROID_DIR="/data/local/tmp/pocketbridge"
 RPC_PORT="${RPC_PORT:-50052}"
@@ -274,9 +313,9 @@ for bin_file in ggml-rpc-server libomp.so libggml-cpu.so libggml.so libggml-base
     fi
 done
 
-if [ ! -f "$MODEL_PATH" ]; then
-    echo "ERROR: Model file not found at $MODEL_PATH"
-    echo "Ensure model is available or specify MODEL_PATH env var / --model-path argument."
+if [ -z "${MODEL_PATH:-}" ] || [ ! -f "$MODEL_PATH" ]; then
+    echo "ERROR: Model file not found (${MODEL_PATH:-none discovered})."
+    echo "Place a .gguf model in ~/.pocketbridge/models/ or ./models/, or specify MODEL_PATH / --model-path."
     exit 1
 fi
 
