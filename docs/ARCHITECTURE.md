@@ -1,128 +1,112 @@
-# PocketBridge Architecture Specification
+# PocketBridge Architecture Specification (`v1.0.0`)
 
 ## 1. System Overview
 
-PocketBridge establishes an asymmetric co-processing architecture between an Arch Linux host (laptop) and an attached Android phone (worker). The host maintains policy, scheduling, and job state, while the mobile worker advertises hardware capabilities, enforces thermal/power safety gates, and executes supported workload slices via native NDK kernels or dynamically loaded plugin engines.
+PocketBridge establishes an asymmetric, zero-ADB co-processing and distributed LLM inference architecture between a **Linux host** (`pocketbridge` v1.0.0) and one or more paired **Android workers** (`com.pocketbridge.worker` v1.0.0).
 
-Communication is strictly wired over a physical USB-C cable (`127.0.0.1:9876` and `127.0.0.1:50052` via ADB port forwarding), ensuring zero Wi-Fi attack surface.
+Host-to-worker communication operates over either:
+- **Direct USB AOA 2.0 (Android Open Accessory)** using rootless `udev` rules (`packaging/linux/99-pocketbridge-aoa.rules`: `MODE="0660", TAG+="uaccess"`), or
+- **Guided Local Network (LAN) pairing** over mDNS (`_pocketbridge._tcp.` via Android `NsdManager`), a 6-digit CSPRNG pairing code, and `pocketbridge://pair?...` URIs.
+
+Both transports share the same `StreamMux` multiplexing layer, `LocalRpcTunnel`, and mutual HMAC-SHA256 authentication (`protocol_version = 2`), so end users do **not** need ADB, USB Debugging, Rust, or Android developer tools.
 
 ```mermaid
 flowchart TB
-    subgraph HOST["Arch Linux Host (Intel Core i5-13420H)"]
-        CLI["CLI Commands (`run`, `exec`, `fleet`, `plugin`, `bench`, `profile`)"]
-        TUI["Interactive TUI Dashboard (`ratatui`)"]
-        
-        PART["Universal Process Partitioner<br>(LineRecord / ByteChunk / ItemList)"]
-        ROUTER["Browser / AI Router<br>(CDP Proxy & Speculative Decoding)"]
-        
-        SCHED["Explainable Scheduler & Policy Engine<br>(Analytical Cost Model + Safety Constraints)"]
+    subgraph HOST["Linux Host (pocketbridge v1.0.0)"]
+        CLI["CLI (setup, connect, run, exec, fleet, plugin, model, render, doctor, bench, profile, plan, tui)"]
+        TUI["9-Screen Ratatui TUI Control Center"]
+        GW["Ollama Gateway (:11434 / 11435..=11444)<br>Real Incremental Token Streaming"]
+        REND["RenderDispatcherManager<br>(~/.pocketbridge/render.sock, 0600)"]
+        SCHED["Explainable Scheduler & Policy Engine<br>(Analytical Cost Model + Safety Gates)"]
         COPROC["Hybrid Co-Processor<br>(Auto-Calibrated Partition Ratio)"]
-        
-        REG["AdapterRegistry (Micro-Kernel)<br>Built-in: chunk_transform.v1<br>Dynamic: PluginManager"]
-        
-        LOCAL["Local Host Executor<br>(AVX2 / SHA-NI Optimized)"]
-        REMOTE["Remote Job Client<br>(Async Tokio TCP Transport)"]
-        
-        FLEET["Fleet Coordinator & Mesh<br>(Work-Stealing Queue + Fault Failover)"]
+        FLEET["Fleet Coordinator & Work-Stealing Queue"]
+        PROV["RuntimeProvisioner<br>(~/.pocketbridge/bin/, checksummed)"]
+        REG["AdapterRegistry & PluginManager<br>(Core + 7 Bundled Runnable Plugins)"]
+        MUX["UnifiedTransport & StreamMux<br>(AOA 2.0 USB / mDNS LAN / LocalRpcTunnel)"]
 
-        CLI --> PART --> SCHED
-        CLI --> ROUTER --> SCHED
+        CLI --> SCHED
+        CLI --> GW
+        CLI --> REND
         TUI --> SCHED
+        TUI --> GW
+        TUI --> REND
         SCHED --> COPROC
-        COPROC --> LOCAL
-        COPROC --> REMOTE
-        COPROC -.-> FLEET
-        REG -.-> LOCAL
+        COPROC --> FLEET
+        REG --> COPROC
+        GW --> MUX
+        REND --> MUX
+        COPROC --> MUX
+        PROV -.-> GW
+        PROV -.-> REG
     end
 
-    subgraph LINK["Physical USB-C Link (Strictly Wired)"]
-        ADB["ADB Forwarded TCP Tunnel (`127.0.0.1:9876`)<br>Framed Length-Prefixed Envelopes"]
+    subgraph LINK["Authenticated Link (protocol_version = 2)"]
+        AUTH["Mutual HMAC-SHA256 Auth + 256-bit Paired Token<br>USB AOA 2.0 Bulk OR Guided LAN TCP (:9876)"]
     end
 
-    subgraph PHONE["Samsung Galaxy S25 Ultra (Snapdragon 8 Elite)"]
-        SERVICE["WorkerService (Android Foreground Service)"]
-        WAKE["WakeLock & Power Safety Manager"]
-        THERMAL["ThermalMonitor (Qualcomm Thermal API)"]
-        RUNTIME["TaskRuntime (Job Registry & Coroutine Scope)"]
-        
-        PLUGINS["WorkerPluginManager<br>(Installed Dynamic Bundles)"]
-        
-        NDK["Native C++ SIMD Engine<br>(libchunk_transform_native.so)"]
-        AI_ENGINE["On-Device AI Runner<br>(NPU / CPU Whisper & Speculative Draft)"]
-        WEBVIEW["Headless Android WebView<br>(Background Tab Renderer)"]
+    subgraph PHONE["Android Worker (com.pocketbridge.worker v1.0.0)"]
+        UI["MainActivity (Compose UI)<br>Live Telemetry, Pause/Resume, Pairing Code, LAN Toggle"]
+        SVC["WorkerService (exported=false, allowBackup=false)<br>Foreground Service + WakeLock + ThermalMonitor"]
+        KS["AndroidKeyStore (AES/GCM/NoPadding)"]
+        RUNTIME["TaskRuntime & WorkerPluginManager"]
+        ENG["Native C++ NEON & Kotlin Engines<br>(SIMD, Image, Analytics, Log-Mel, WebView CDP, MediaCodec, Cluster)"]
+        RPC["Bundled libggml_rpc_server.so<br>(Executed from nativeLibraryDir via in-band RPC tunnel)"]
 
-        SERVICE --> WAKE
-        SERVICE --> THERMAL
-        SERVICE --> RUNTIME
-        RUNTIME --> NDK
-        RUNTIME --> PLUGINS
-        PLUGINS --> AI_ENGINE
-        PLUGINS --> WEBVIEW
+        UI --> SVC
+        SVC --> KS
+        SVC --> RUNTIME
+        RUNTIME --> ENG
+        SVC --> RPC
     end
 
-    REMOTE <==> ADB <==> SERVICE
+    MUX <==> AUTH <==> SVC
 ```
 
 ---
 
 ## 2. Core Subsystems
 
-### 2.1 Micro-Kernel & Plugin Registry (`AdapterRegistry`)
-In accordance with Option 2 architecture:
-- **Built-in Core:** Only [`chunk_transform.v1`](file:///media/pirate/Shared/currently%20working/PocketBridge/host/pocketbridge-core/src/adapter/chunk_adapter.rs) is compiled into the core engine. This ensures the binary remains lightweight (< 4 MB) while giving users an immediate, zero-download hardware link calibration benchmark to test their phone and USB connection out of the box.
-- **Dynamic Plugin Loader:** All secondary and community workloads (`image-batch`, `data-analytics`, `ai-whisper`, `browser-cdp`, `media-ffmpeg`) are managed by [`PluginManager`](file:///media/pirate/Shared/currently%20working/PocketBridge/host/pocketbridge-core/src/plugin/manager.rs). Installed plugins in `~/.pocketbridge/plugins/` are dynamically mapped into the `WorkloadAdapter` trait via [`DynamicPluginAdapter`](file:///media/pirate/Shared/currently%20working/PocketBridge/host/pocketbridge-core/src/plugin/dynamic_adapter.rs).
-- **External Community Hub:** Hosted at [vijaygovindBiju/pocketbridge-plugins](https://github.com/vijaygovindBiju/pocketbridge-plugins). Community PRs cannot modify core PocketBridge code.
+### 2.1 Zero-ADB Transport, Multiplexing & RPC Tunnel (`transport/`)
+- **`AoaTransport` (`transport/aoa/`):** Negotiates AOA 2.0 (`AOA_REQ_GET_PROTOCOL`, `SEND_STRING`, `START`) over `rusb`, claims Interface 0 bulk endpoints, and works rootlessly on Linux via `99-pocketbridge-aoa.rules`.
+- **Guided LAN Discovery (`_pocketbridge._tcp.`):** Discovers workers advertised on the local network when the user enables **Allow Local Network (LAN)** on Android.
+- **`UnifiedTransport` & `StreamMux`:** Multiplexes control envelopes, plugin sync streams, and in-band GGML RPC traffic (`RPC_CONTROL` / `RPC_TUNNEL_*`) over a single authenticated connection without `adb forward`.
 
-### 2.2 Explainable Scheduler & Policy Engine
-Before executing any job, the scheduler evaluates:
-1. **Analytical Cost Model:**
-   $$\text{Predicted Speedup} = \frac{\text{Local Compute Time}}{\text{Transfer In} + \text{Remote Compute} + \text{Transfer Out}}$$
-   The job is only offloaded if predicted speedup exceeds a configured safety policy margin (default $1.15\times$).
-2. **Hardware Constraints:**
-   - **Battery Gate:** Phone battery level $> 15\%$ or actively charging over USB.
-   - **Thermal Gate:** Thermal status must be `normal` or `light`. Throttles at `moderate`, rejects at `severe` or `critical`.
-   - **Memory Headroom:** Checks worker free RAM against estimated job memory requirement.
-   - **Link Latency:** Rejects if measured link RTT exceeds configured threshold (default 250 ms).
+### 2.2 Mutual Authentication & Pairing (`protocol/`)
+- First-time pairing uses a rotating 6-digit pairing code shown on Android (or `pocketbridge://pair?...` URI).
+- Mutual HMAC-SHA256 challenge-response (`AUTH_CHALLENGE`, `AUTH_PROOF`, `AUTH_RESULT` at `protocol_version = 2`) derives a persistent 256-bit `paired_token`.
+- Stored in `AndroidKeyStore` (`AES/GCM/NoPadding`) on Android and `~/.pocketbridge/paired_devices.json` (`0600`) on Linux.
 
-### 2.3 Dynamic Capability-Based Co-Processing
-When `--hybrid` is enabled, [`PartitionConfig::from_device_profiles`](file:///media/pirate/Shared/currently%20working/PocketBridge/host/pocketbridge-core/src/coprocessor/partition.rs) auto-calibrates workload allocation:
-- **Host Score:** Laptop CPU cores $\times 2.8 \times$ host capacity factor.
-- **Worker Score:** Phone CPU cores $\times \text{SoC Frequency (4.32 GHz for Snapdragon 8 Elite)} \times \text{Health Multiplier}$.
-- **Workload Split:** E.g., Snapdragon 8 Elite (34.6 pts) + Intel i5 (33.6 pts) yields **50.7% Phone / 49.3% Laptop**, executing concurrently and merging results.
+### 2.3 First-Run Provisioner & Storage Safety
+- **`RuntimeProvisioner` (`pocketbridge setup`):** Creates `~/.pocketbridge/config.json`, extracts bundled plugins into `~/.pocketbridge/plugins/`, validates USB AOA udev rules, and provisions checksummed `llama-cli` (`-DGGML_RPC=ON`) and `ffmpeg` runtimes into `~/.pocketbridge/bin/`.
+- **`StorageGuard` (`storage.rs`):** Destination-aware `statvfs` free-space checks protecting constrained partitions while permitting small config/metadata writes.
 
-### 2.4 Universal Process Partitioning (`pocketbridge exec`)
-Implemented in `host/pocketbridge-core/src/universal/`:
-- **Line Slicing:** Partitions structured streams (CSV, logs, text) across host and phone, preserving header and line boundaries.
-- **Byte Slicing:** Chunks binary streams for parallel processing.
-- **Item Slicing:** Splits itemized argument lists.
-- Merges remote and local stdout streams preserving exact order.
+### 2.4 Adapter Registry & 7 Bundled Runnable Plugins (`adapter/`, `plugin/`)
+- **Built-in Engines:** `chunk_transform.v1` (SIMD benchmark) and `distributed_rendering.v1` (spatial tile and temporal frame slicing/stitching).
+- **7 Bundled Plugins (`plugins/`):** `image-batch`, `data-analytics`, `llm-llama`, `ai-whisper`, `browser-cdp`, `media-ffmpeg`, and `phone-cluster` — each shipped with checksummed `payload.bin` bundles and synced over the authenticated transport (`PLUGIN_SYNC_*` / `PLUGIN_REMOVE`, no `adb run-as`).
 
-### 2.5 Multi-Worker Fleet & Fault-Tolerant Mesh (`pocketbridge fleet`)
-- **Fleet Coordinator:** Auto-discovers all connected Android devices over forwarded ADB ports (`9876`, `9877`, ...).
-- **Work Stealing:** Divides large workloads into chunks; idle or faster workers steal pending chunks from busy nodes.
-- **Hot-Unplug Failover:** Heartbeat timeout detects physical cable disconnection; unfinished chunks on disconnected workers are automatically re-queued and executed on surviving nodes with zero data loss.
+### 2.5 Ollama-Compatible Gateway (`pocketbridge-host/src/gateway/`)
+- Serves `/api/generate` and `/api/chat` on `127.0.0.1:11434` (automatically selecting `11435..=11444` on conflict and proxying unintercepted routes upstream).
+- Parses GGUF weights via `GgufModel`, plans host/worker split via `DistributedLayerPlan`, launches `llama-cli --rpc` over the in-band RPC tunnel, streams real tokens incrementally with no synthetic prefixes, and surfaces offload failures explicitly.
 
-### 2.6 Native Android Worker & Power Integration
-Implemented in `worker-android/`:
-- **Foreground Service:** Runs with `FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE` notification to prevent Android Doze terminations.
-- **WakeLocks:** Acquires `PARTIAL_WAKE_LOCK` for active jobs, releasing immediately upon completion.
-- **Qualcomm Thermal API:** Queries `PowerManager.getThermalHeadroom()` and `OnThermalStatusChangedListener` to report live thermals in Heartbeat frames.
-- **Native SIMD Kernel:** C++ NDK engine compiled with `-O3 -march=armv8.2-a+simd` executing PRNG diffusion and transform kernels.
+### 2.6 Active Rendering Dispatcher (`render`)
+- `RenderDispatcherManager` binds `~/.pocketbridge/render.sock` (`0600`) when toggled ON in the TUI Dashboard.
+- Accepts tile/frame jobs via `pocketbridge render submit`, dispatches slices to connected workers, and stitches verified `TilePacket` outputs.
+
+### 2.7 Scheduler, Hybrid Co-Processor & Fleet (`scheduler/`, `coprocessor/`, `fleet/`)
+- **Cost Model & Policy Gates:** Evaluates `T_local / (T_transfer + T_remote)` against `speedup_margin` (default `1.15x`), battery cutoff, thermal status, memory headroom, and link RTT.
+- **Hybrid Co-Processing:** Auto-calibrates host/worker split ratios from live hardware profiles.
+- **Multi-Worker Fleet:** `FleetWorkQueue` coordinates concurrent chunks with bounded leases, work stealing, deduplication, and failover.
+
+### 2.8 Android Worker (`worker-android/`)
+- **Security:** `WorkerService` is `android:exported="false"`, `android:allowBackup="false"`, and requires mutual authentication before executing jobs.
+- **Lifecycle & Telemetry:** Compose UI (`MainActivity.kt`) displays `BuildConfig.VERSION_NAME` (`1.0.0`), live battery/temperature/thermal status/RAM headroom, Pause/Resume compute toggle, rotating 6-digit pairing code, and LAN toggle, with custom launcher icons and non-debug release signing (`scripts/generate_release_keystore.sh`).
+- **Native Libraries:** Bundles ARM64 SIMD (`libpocketbridge_native.so`) and `libggml_rpc_server.so` executed directly from `nativeLibraryDir`.
+
+### 2.9 9-Screen Ratatui TUI (`pocketbridge-host/src/tui/`)
+`[1] Dashboard`, `[2] Devices`, `[3] Bridge`, `[4] Tasks`, `[5] Scheduler`, `[6] Insights`, `[7] Doctor`, `[8] Settings`, `[9] Logs` — plus global `PairWorker` modal (`p`), Action Palette (`Ctrl+P`/`Space`), and Help overlay (`?`).
 
 ---
 
-## 3. Wire Protocol & Security
+## 3. Wire Protocol Summary
 
-All messages use 8-byte length-prefixed framing containing a JSON-encoded envelope:
-
-```text
-+-----------------------+-----------------------+---------------------------------------+
-|  Payload Length (4B)  |  Magic Header (4B)    |  JSON Envelope (Variable Length)      |
-|  u32 Big-Endian       |  0x50 0x4B 0x54 0x42  |  {"v":1, "k":"SUBMIT_JOB", ...}       |
-+-----------------------+-----------------------+---------------------------------------+
-```
-
-### Security Posture
-- **Localhost Boundary:** Binds strictly to `127.0.0.1`.
-- **No Arbitrary Remote Code Execution:** Worker only executes adapters registered in its `WorkerPluginManager` or built-in engine.
-- **Cryptographic Hashing:** Every output produces an SHA-256 digest verified by the host. Downloaded plugins must match catalog SHA-256 signatures before activation.
+See [PROTOCOL.md](PROTOCOL.md) for the complete specification. Envelopes use a **4-byte big-endian length prefix + UTF-8 JSON** (`MAX_ENVELOPE_SIZE = 4 MB`) carrying `protocol_version`, `message_id`, `session_id`, `kind`, `sent_at_unix_ms`, optional `priority`, and `payload`.

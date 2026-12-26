@@ -19,6 +19,11 @@ PocketBridge `v1.0.0` is consumer-ready with zero-ADB connectivity (USB AOA 2.0 
   - [x] Reconciled `main` with `origin/main`, removed stray `.log` files and hardcoded developer paths.
   - [x] Expanded `.github/workflows/ci.yml` enforcing `cargo fmt --check`, strict `clippy -D warnings`, Rust & Android unit tests, `lintRelease`, signed `assembleRelease`, and checksummed `dist/` release artifacts.
 
+## Remaining Release-Publishing & Hardware Checks
+- [ ] **Live S25 Ultra Verification:** Install `dist/pocketbridge-worker-v1.0.0-release.apk` and run final zero-ADB USB AOA 2.0 + guided LAN pairing tests on physical hardware.
+- [ ] **GitHub Actions Signing Secrets:** Configure `POCKETBRIDGE_KEYSTORE_BASE64`, `POCKETBRIDGE_KEYSTORE_PASSWORD`, `POCKETBRIDGE_KEY_ALIAS`, and `POCKETBRIDGE_KEY_PASSWORD` in repository secrets and verify remote CI passes on `main`.
+- [ ] **Keystore Backup & Release Tag:** Back up `worker-android/release.jks` + `keystore.properties` offline, update the release tag (`refs/tags/v1.0.0` still points to older commit `ddecc0b`), and publish checksummed `dist/` artifacts to GitHub Releases.
+
 ## Optional Post-1.0 Enhancements
 - [ ] **Desktop GUI Companion / System Tray:** Optional lightweight GUI/tray wrapper around `pocketbridge` for users who prefer graphical window management over the terminal TUI.
 - [ ] **RPM / Flatpak / macOS / Windows Packaging:** Expand packaging targets beyond `.deb`, `.tar.gz`, and Arch `PKGBUILD`.

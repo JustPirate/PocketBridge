@@ -302,6 +302,17 @@ MODEL_PATH=/path/to/model.gguf ./scripts/deploy_and_run.sh --run 14
 
 ---
 
+## 📚 Documentation & Website
+
+- **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Wire Protocol (`v1..=2`):** [docs/PROTOCOL.md](docs/PROTOCOL.md)
+- **Security & Privacy:** [docs/SECURITY.md](docs/SECURITY.md) · [SECURITY.md](SECURITY.md)
+- **Roadmap & Release Status:** [docs/ROADMAP.md](docs/ROADMAP.md) · [TODO.md](TODO.md)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Product Website (`website/`):** Static landing page — preview with `cd website && npm run serve` and verify with `npm run verify`.
+
+---
+
 ## 📄 License
 
 Licensed under the MIT License — see [LICENSE](LICENSE).  

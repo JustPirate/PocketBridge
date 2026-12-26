@@ -2,20 +2,38 @@
 
 Thank you for your interest in contributing to PocketBridge!
 
+## Development Checks (Matching CI)
+
+### Rust Host Workspace
+```bash
+cargo fmt --manifest-path host/Cargo.toml --all -- --check
+cargo clippy --manifest-path host/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --manifest-path host/Cargo.toml --workspace
+```
+
+### Android Worker (`worker-android/`)
+```bash
+cd worker-android
+./gradlew testDebugUnitTest lintRelease --no-daemon
+# With release keystore configured:
+./gradlew assembleRelease --no-daemon
+```
+
+### Website (`website/`)
+```bash
+cd website
+npm run verify
+```
+
 ## Guidelines
 
-1. **Measurement First:** Any claims of compute acceleration or performance gains must include reproducible benchmark logs under `benchmarks/results/`.
-2. **Fail-Safe Design:** All network and worker code must handle sudden disconnections gracefully without hanging or corrupting state.
-3. **Rust Code Quality:**
-   - Format with `cargo fmt`.
-   - Ensure all warnings are addressed (`cargo clippy` or `cargo check`).
-   - Run tests: `cargo test --workspace`.
-4. **Android Worker:**
-   - Maintain $O(1)$ memory streaming for data transfers.
-   - Respect Android foreground service and thermal lifecycle restrictions.
+1. **Measurement First:** Performance or acceleration claims must include reproducible benchmark results under `benchmarks/results/`.
+2. **No Hardcoded Local Paths:** Never commit developer-specific paths (e.g., `/home/<user>/`, external mount names) into runtime code or end-user scripts.
+3. **Fail-Safe & Authenticated:** Handle disconnections cleanly without hanging or leaking state, and require mutual authentication for all worker RPC, job, and plugin sync paths.
+4. **Release Hygiene:** Do not commit `.log` files, `node_modules/`, `dist/`, `.jks`/`.keystore` files, or `keystore.properties`.
 
 ## Submitting Pull Requests
 
-1. Fork the repository and create a descriptive feature branch.
-2. Ensure automated tests pass locally.
-3. Submit a pull request with a clear description of changes and test evidence.
+1. Fork [JustPirate/PocketBridge](https://github.com/JustPirate/PocketBridge) and create a descriptive branch.
+2. Verify the relevant checks above pass locally.
+3. Open a pull request describing the change, rationale, and verification output.

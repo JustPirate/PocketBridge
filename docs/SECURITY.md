@@ -1,56 +1,51 @@
-# Security and Privacy
+# Security and Privacy (`v1.0.0`)
 
-## 1. Threat model
+## 1. Threat Model
 
-PocketBridge connects a user-owned Linux computer to a phone and transfers workload inputs and outputs. Risks include an unauthorized client submitting jobs, a compromised host sending unsafe instructions, malicious or malformed inputs, path traversal, unbounded resource consumption, accidental disclosure of files, stale pairing credentials, and a device disconnect leaving partial artifacts behind.
+PocketBridge connects a user-owned Linux host to one or more user-owned Android phones over USB AOA 2.0 or an explicitly enabled local network (LAN) link. Key risks include unauthorized peers attempting to submit jobs, spoofed hosts/workers, tampered plugin payloads, path traversal, unbounded resource consumption, accidental disclosure of pairing secrets, and uncleaned partial artifacts on disconnect.
 
-The initial threat model is a single user pairing their own devices. Do not expose the worker to a public or untrusted network in the initial releases.
+PocketBridge is designed for paired, user-owned devices on USB or trusted local networks — do not expose worker ports directly to the public internet.
 
-## 2. Security principles
+---
 
-- Pairing requires an explicit user action on the device and host.
-- The worker accepts jobs only from an authenticated paired host.
-- ADB debugging authorization is not a substitute for PocketBridge's own application-level authentication and job policy.
-- Bind listeners to loopback or the ADB tunnel unless a later transport design explicitly requires otherwise.
-- Do not run the worker as root.
-- Do not accept shell command strings as a generic job format.
-- Use named adapters and structured parameters, not arbitrary command-line input.
-- Enforce job limits on the worker, even if the host validates them too.
-- Keep network access disabled for remote jobs by default.
-- Validate every path and artifact name; use per-job private temporary directories.
-- Clean partial input/output on cancellation or expiration.
-- Store the minimum telemetry and content necessary for debugging.
-- Provide pause, disconnect, revoke, and data cleanup controls.
+## 2. Implemented Security Controls (`v1.0.0`)
 
-## 3. Sandboxing expectations
+### Mutual Authentication & Pairing (`protocol_version = 2`)
+- **Explicit Pairing Flow:** First-time pairing requires a rotating **6-digit CSPRNG pairing code** displayed on the Android worker (or the full `pocketbridge://pair?...` URI) with a **New Code** rotation button.
+- **Challenge-Response Auth:** Every session executes mutual HMAC-SHA256 authentication (`AUTH_CHALLENGE`, `AUTH_PROOF`, `AUTH_RESULT`) and derives a persistent 256-bit `paired_token`. Unauthenticated peers are rejected before job execution, plugin sync, or RPC tunneling.
+- **Protected Credential Storage:**
+  - Android stores pairing tokens using **`AndroidKeyStore` (`AES/GCM/NoPadding`)**.
+  - Linux stores paired device credentials in **`~/.pocketbridge/paired_devices.json` with `0600` permissions**.
 
-Android and Termux are not equivalent to a strong hostile-code sandbox. For MVP, accept only bundled or explicitly installed adapters, with allowlisted operations and strict resource limits. Do not permit arbitrary user-submitted executable code from remote sources. Before adding script execution, evaluate isolation options, Android process boundaries, storage permissions, and attack surface.
+### Android Application Hardening
+- `WorkerService` is configured with `android:exported="false"` so other Android apps cannot bind to or invoke the service via intents.
+- `android:allowBackup="false"` prevents Android cloud/device backups from extracting pairing state.
+- Release APKs are built with strict `lintRelease` enabled and non-debug signing (`scripts/generate_release_keystore.sh`; keystore and `keystore.properties` are gitignored).
+- Users can **Pause / Resume Compute** or toggle **Allow Local Network (LAN)** at any time (LAN is opt-in and off by default until enabled).
 
-## 4. Authentication and pairing
+### Linux Host & Transport Hardening
+- **Rootless USB AOA 2.0:** `packaging/linux/99-pocketbridge-aoa.rules` grants `MODE="0660", TAG+="uaccess"` so PocketBridge does not run as `root`.
+- **Loopback Services:** The Ollama-compatible gateway binds to `127.0.0.1:11434` (falling back to `11435..=11444` on conflict). The Rendering Dispatcher IPC socket (`~/.pocketbridge/render.sock`) is restricted to `0600`.
+- **Bounded Framing & Validation:** Control envelopes are capped at `4 MB` (`MAX_ENVELOPE_SIZE`). Every plugin and runtime download is verified against its expected **SHA-256** digest before activation; path traversal IDs are rejected.
+- **No Arbitrary Remote Shell Execution:** Protocol jobs target named adapters with structured parameters. `pocketbridge exec` explicitly rejects remote execution of arbitrary host ELF binaries.
+- **Release-Safe Plugin Sync:** Plugins sync over the authenticated `PLUGIN_SYNC_*` protocol stream — no `adb push` or `run-as` required.
 
-Initial pairing should establish a fresh random secret or public-key identity using a short, user-confirmed pairing flow. Store credentials using platform-appropriate protected storage. Support revocation from both sides. Every session authenticates before job data is exchanged. Never print long-lived secrets in logs.
+### Resource, Power & Thermal Safety
+- The host scheduler enforces configurable battery cutoff, thermal throttling/cutoff gates, memory headroom checks, and speedup margins.
+- `StorageGuard` performs destination-aware `statvfs` checks before large model or artifact writes.
+- Android holds `PARTIAL_WAKE_LOCK` only while executing active jobs and releases it immediately on completion, pause, or cancellation.
 
-A later version should use a reviewed authenticated transport or message authentication scheme, with replay protection and explicit key rotation. Do not invent cryptography; use established libraries and obtain review before treating it as production-secure.
+---
 
-## 5. Data handling
+## 3. Data Handling & Operational Guidance
 
-- Show the adapter, paths/artifact categories, sizes, and purpose before sensitive data is sent.
-- Do not scan or upload a user's whole home directory.
-- Never transfer another application's process memory by default.
-- Apply retention limits for artifacts and logs.
-- Permit the user to clear all task artifacts and pairing information.
-- Treat results from the worker as untrusted until size/hash/schema and adapter-specific validation complete.
+- Never commit `worker-android/release.jks`, `worker-android/keystore.properties`, or `~/.pocketbridge/paired_devices.json`.
+- Back up your release signing keystore securely offline to keep signing APK updates under the same identity.
+- Treat worker results as untrusted until length, schema, and SHA-256 digest checks pass.
+- Rotate or revoke pairing credentials whenever a phone is reassigned or no longer trusted.
 
-## 6. Resource-abuse controls
+---
 
-Every job must have maximum input size, output size, memory budget, CPU/process limit where enforceable, and wall-clock deadline. Limit concurrent jobs. Reject requests beyond the worker's advertised policy. Respect thermal and battery safety signals; stop or throttle gracefully rather than keeping the phone at unsafe sustained load.
+## 4. Reporting Security Issues
 
-## 7. Release-blocking risks
-
-- Any unauthenticated route to execution.
-- Arbitrary shell command execution from the protocol.
-- Path traversal outside the task workspace.
-- Secret leakage in logs or crash reports.
-- Unbounded input/output or memory consumption.
-- Silent job duplication for non-idempotent tasks.
-- A remote listener accidentally exposed to the broader network.
+See the root [SECURITY.md](../SECURITY.md) policy for private vulnerability reporting instructions.
